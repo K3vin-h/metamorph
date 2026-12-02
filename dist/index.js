@@ -44,7 +44,6 @@ const PLUGIN_ROOT = process.env.CLAUDE_PLUGIN_ROOT ??
     path.dirname(__dirname);
 const CLAUDE_ROOT = path.join(os.homedir(), ".claude");
 const DATA_ROOT = (0, runtime_js_1.resolveDataRoot)(PLUGIN_ROOT);
-(0, runtime_js_1.ensurePersistentData)(PLUGIN_ROOT, DATA_ROOT);
 function logError(context, err) {
     (0, hookErrors_js_1.logHookError)(DATA_ROOT, context, err);
 }
@@ -269,12 +268,15 @@ async function main() {
         process.exit(1);
     }
 }
-main().catch((err) => {
-    logError("main", err);
-    const [, , cmd] = process.argv;
-    if (cmd === "session-start" || cmd === "session-end") {
-        process.exit(0);
-    }
-    process.exit(1);
-});
+if (require.main === module) {
+    (0, runtime_js_1.ensurePersistentData)(PLUGIN_ROOT, DATA_ROOT);
+    main().catch((err) => {
+        logError("main", err);
+        const [, , cmd] = process.argv;
+        if (cmd === "session-start" || cmd === "session-end") {
+            process.exit(0);
+        }
+        process.exit(1);
+    });
+}
 //# sourceMappingURL=index.js.map
