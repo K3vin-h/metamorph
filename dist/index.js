@@ -38,9 +38,12 @@ const path = __importStar(require("path"));
 const os = __importStar(require("os"));
 const runtime_js_1 = require("./runtime.js");
 const hookErrors_js_1 = require("./hookErrors.js");
+// Root lookup order (keep hooks/hooks.json in sync):
+// CLAUDE_PLUGIN_ROOT, PLUGIN_ROOT, CURSOR_PLUGIN_ROOT, CODEX_PLUGIN_ROOT, then this file's parent dir.
 const PLUGIN_ROOT = process.env.CLAUDE_PLUGIN_ROOT ??
     process.env.PLUGIN_ROOT ??
     process.env.CURSOR_PLUGIN_ROOT ??
+    process.env.CODEX_PLUGIN_ROOT ??
     path.dirname(__dirname);
 const CLAUDE_ROOT = path.join(os.homedir(), ".claude");
 const DATA_ROOT = (0, runtime_js_1.resolveDataRoot)(PLUGIN_ROOT);
@@ -70,7 +73,7 @@ async function runConfigWrite(json) {
         parsed = JSON.parse(json);
     }
     catch {
-        throw new Error(`Invalid JSON for config-write: ${json.slice(0, 80)}`);
+        throw new Error("Invalid JSON for config-write");
     }
     const validated = mergeWithDefaults(parsed);
     writeConfig(DATA_ROOT, validated);
