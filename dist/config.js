@@ -40,6 +40,7 @@ exports.setConfigValue = setConfigValue;
 exports.mergeWithDefaults = mergeWithDefaults;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
+const os = __importStar(require("os"));
 const hookErrors_js_1 = require("./hookErrors.js");
 const DEFAULTS = {
     mode: "suggest",
@@ -55,7 +56,7 @@ const DEFAULTS = {
         trackCodex: true,
     },
     write: {
-        targets: { agents: true, skills: true, claudeMd: "both" },
+        targets: { agents: true, skills: true, claudeMd: false },
         allow: ["agents/*", "skills/*/SKILL.md"],
         deny: [],
     },
@@ -126,11 +127,21 @@ function parseClaudeMdScope(v) {
         return false;
     if (v === true)
         return "both"; // backward-compat
-    return DEFAULTS.write.targets.claudeMd;
+    return false; // unknown value: fail closed
+}
+function cloneDefaults() {
+    return structuredClone(DEFAULTS);
+}
+// Only accept a custom transcript root that lives strictly inside the user's home dir
+function homeRoot(v) {
+    if (typeof v !== "string" || v.length === 0)
+        return false;
+    const rel = path.relative(path.resolve(os.homedir()), path.resolve(v));
+    return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
 }
 function mergeWithDefaults(raw) {
     if (typeof raw !== "object" || raw === null)
-        return { ...DEFAULTS };
+        return cloneDefaults();
     const r = raw;
     const read = (typeof r.read === "object" && r.read !== null ? r.read : {});
     const write = (typeof r.write === "object" && r.write !== null ? r.write : {});
@@ -151,8 +162,8 @@ function mergeWithDefaults(raw) {
             denyGlobs: sanitizeGlobs(read.denyGlobs, DEFAULTS.read.denyGlobs),
             trackCursor: typeof read.trackCursor === "boolean" ? read.trackCursor : DEFAULTS.read.trackCursor,
             trackCodex: typeof read.trackCodex === "boolean" ? read.trackCodex : DEFAULTS.read.trackCodex,
-            ...(typeof read.cursorRoot === "string" ? { cursorRoot: read.cursorRoot } : {}),
-            ...(typeof read.codexRoot === "string" ? { codexRoot: read.codexRoot } : {}),
+            ...(homeRoot(read.cursorRoot) ? { cursorRoot: read.cursorRoot } : {}),
+            ...(homeRoot(read.codexRoot) ? { codexRoot: read.codexRoot } : {}),
         },
         write: {
             targets: {
@@ -191,10 +202,10 @@ function loadConfig(pluginRoot) {
     }
     catch (err) {
         if ((0, hookErrors_js_1.isNodeError)(err, "ENOENT")) {
-            return { ...DEFAULTS };
+            return cloneDefaults();
         }
         (0, hookErrors_js_1.logHookError)(pluginRoot, "load-config", err);
-        return { ...DEFAULTS };
+        return cloneDefaults();
     }
 }
 function writeConfig(pluginRoot, config) {

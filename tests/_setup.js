@@ -44,4 +44,18 @@ function setupProjectClaudeMd(content) {
   };
 }
 
-module.exports = { REAL_TMP_BASE, mkTemp, rmTemp, setupProjectClaudeMd };
+// Shipped DEFAULTS keep claudeMd writes off; tests that exercise the CLAUDE.md write path opt in here.
+const { DEFAULTS } = require("../dist/config.js");
+const CLAUDEMD_CFG = {
+  ...DEFAULTS,
+  write: { ...DEFAULTS.write, targets: { ...DEFAULTS.write.targets, claudeMd: "both" } },
+};
+
+// Temp plugin/data root whose config.jsonc enables claudeMd writes (for code that calls loadConfig).
+function mkPluginRoot() {
+  const root = mkTemp("mm-plugin-");
+  fs.writeFileSync(path.join(root, "config.jsonc"), JSON.stringify(CLAUDEMD_CFG), "utf8");
+  return root;
+}
+
+module.exports = { REAL_TMP_BASE, mkTemp, rmTemp, setupProjectClaudeMd, CLAUDEMD_CFG, mkPluginRoot };
