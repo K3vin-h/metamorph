@@ -142,3 +142,12 @@ test("confinePath accepts a real path inside an allowed root", () => {
   assert.ok(confined !== null);
   assert.ok(confined.endsWith("package.json"));
 });
+
+test("scrubSecrets redacts KEY=VALUE lines that carry a leading diff marker", () => {
+  const val = "hunter" + "2".repeat(10);
+  for (const marker of ["+", "-", " "]) {
+    const out = scrubSecrets(marker + "DB_PASSWORD=" + val);
+    assert.ok(!out.includes(val), JSON.stringify(marker));
+  }
+  assert.ok(!scrubSecrets("x\n+DB_PASSWORD=" + val + "\n").includes(val));
+});

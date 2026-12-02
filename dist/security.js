@@ -50,7 +50,7 @@ const SECRET_PATTERNS = [
     // Generic API keys: alphanumeric + special, 20+ chars after key-like prefix
     /\b(sk|pk|api[_-]?key|token|secret|auth|bearer)[_-]?[\w\-]{16,}/gi,
     // KEY=VALUE .env style (upper and lower case)
-    /^[A-Za-z_][A-Za-z0-9_]{2,}=\S{8,}/gm,
+    /^[+\- ]?[A-Za-z_][A-Za-z0-9_]{2,}=\S{8,}/gm,
     // Bearer tokens in headers
     /bearer\s+[\w\-._~+/]+=*/gi,
     // AWS-style keys
