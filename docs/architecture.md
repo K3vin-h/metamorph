@@ -35,7 +35,7 @@ flowchart TD
   I --> J[Done]
 ```
 
-> `dist/` holds the compiled, ready-to-run JavaScript. The source is TypeScript, compiled down to the plain JS that ships and executes on your machine.
+> `dist/` holds the plugin's JavaScript. It is hand-maintained source (there is no TypeScript source or build step) and it is exactly what ships and executes on your machine.
 
 ## Workflow 1 — the watcher (automatic, zero tokens)
 
