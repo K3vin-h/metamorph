@@ -93,7 +93,7 @@ async function parseTranscript(transcriptPath, sessionId, mode, denyGlobs, claud
                 sessionId,
                 timestamp: normalized.timestamp,
             };
-            const events = (0, privacy_js_1.filterTranscriptEvent)(legacyLine, sessionId, mode, denyGlobs, claudeRoot);
+            const events = (0, privacy_js_1.filterTranscriptEvent)(legacyLine, sessionId, mode, denyGlobs, claudeRoot, profile);
             for (const ev of events) {
                 profile.toolCalls.push(ev);
                 if (ev.agentId) {
