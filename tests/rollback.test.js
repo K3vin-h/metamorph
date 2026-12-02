@@ -21,7 +21,7 @@ test("writeWithBackup then rollbackFile restores the prior content and clears th
     const restore = await rollbackFile(pluginRoot, project.relPath);
     assert.ok(restore.ok, restore.error);
     assert.equal(fs.readFileSync(project.target, "utf8"), "ORIGINAL\n");
-    assert.equal(readManifest(pluginRoot).entries[project.relPath], undefined);
+    assert.deepEqual(readManifest(pluginRoot).entries, {});
   } finally {
     rmTemp(pluginRoot);
     project.restore();
@@ -33,7 +33,7 @@ test("a corrupted backup (unbalanced code fence) is refused", async () => {
   const pluginRoot = mkPluginRoot();
   try {
     await writeWithBackup(project.target, "IMPROVED\n", "run-1", CLAUDEMD_CFG, pluginRoot);
-    const entry = readManifest(pluginRoot).entries[project.relPath];
+    const [entry] = Object.values(readManifest(pluginRoot).entries);
     fs.writeFileSync(entry.backupPath, "```js\nunclosed fence\n", "utf8");
 
     const restore = await rollbackFile(pluginRoot, project.relPath);
