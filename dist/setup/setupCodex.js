@@ -46,14 +46,22 @@ function upsertCodexMarketplace(marketplaceDir) {
         plugins: [],
     };
     if (fs.existsSync(marketplacePath)) {
+        let parsed;
         try {
-            marketplace = JSON.parse(fs.readFileSync(marketplacePath, "utf8"));
-            if (!Array.isArray(marketplace.plugins))
-                marketplace.plugins = [];
+            parsed = JSON.parse(fs.readFileSync(marketplacePath, "utf8"));
         }
-        catch {
-            // Overwrite corrupt marketplace below.
+        catch (err) {
+            const backup = `${marketplacePath}.bak-${Date.now()}`;
+            fs.copyFileSync(marketplacePath, backup);
+            throw new Error(`${marketplacePath} is not valid JSON (${err.message}). Left untouched; copy saved to ${backup}. Fix or remove it and re-run.`);
         }
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed) ||
+            (parsed.plugins !== undefined && !Array.isArray(parsed.plugins))) {
+            throw new Error(`${marketplacePath} has an unexpected shape (expected an object with a "plugins" array). Left untouched.`);
+        }
+        marketplace = parsed;
+        if (!Array.isArray(marketplace.plugins))
+            marketplace.plugins = [];
     }
     const entry = {
         name: "metamorph",

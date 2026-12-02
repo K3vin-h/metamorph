@@ -116,14 +116,17 @@ function resolveDataRoot(pluginRoot) {
         const publisher = parts[cacheIdx + 1];
         const name = parts[cacheIdx + 2];
         const dataDir = [...parts.slice(0, cacheIdx), 'data', `${publisher}-${name}`].join(path.sep);
-        if (fs.existsSync(dataDir))
-            return dataDir;
+        return dataDir; // ensurePersistentData creates it; never strand history in a version dir
     }
     return pluginRoot;
 }
 function ensurePersistentData(pluginRoot, dataRoot) {
     fs.mkdirSync(dataRoot, { recursive: true });
     if (path.resolve(pluginRoot) === path.resolve(dataRoot))
+        return;
+    // One-time migration from sibling version dirs; the marker stops deleted files resurrecting
+    const marker = path.join(dataRoot, ".migrated");
+    if (fs.existsSync(marker))
         return;
     for (const candidate of runtimeCandidates(pluginRoot)) {
         copyPathIfMissing(path.join(candidate, "config.jsonc"), path.join(dataRoot, "config.jsonc"));
@@ -132,5 +135,6 @@ function ensurePersistentData(pluginRoot, dataRoot) {
         copyPathIfMissing(path.join(candidate, "backups"), path.join(dataRoot, "backups"));
         // report.md is always generated from analysis.json — never copy a stale bundle copy
     }
+    fs.writeFileSync(marker, new Date().toISOString(), "utf8");
 }
 //# sourceMappingURL=runtime.js.map

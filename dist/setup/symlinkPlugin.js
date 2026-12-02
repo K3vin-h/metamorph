@@ -38,11 +38,19 @@ const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 function symlinkPlugin(pluginRoot, targetDir) {
     fs.mkdirSync(path.dirname(targetDir), { recursive: true });
-    if (fs.existsSync(targetDir)) {
-        const stat = fs.lstatSync(targetDir);
-        if (stat.isSymbolicLink() || stat.isDirectory()) {
-            fs.rmSync(targetDir, { recursive: true, force: true });
+    let stat = null;
+    try {
+        stat = fs.lstatSync(targetDir);
+    }
+    catch (err) {
+        if (err.code !== "ENOENT")
+            throw err;
+    }
+    if (stat) {
+        if (!stat.isSymbolicLink()) {
+            throw new Error(`${targetDir} exists and is not a symlink; refusing to delete it. Move it aside and re-run.`);
         }
+        fs.unlinkSync(targetDir);
     }
     const linkType = process.platform === "win32" ? "junction" : "dir";
     fs.symlinkSync(path.resolve(pluginRoot), targetDir, linkType);
