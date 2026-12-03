@@ -4,6 +4,47 @@ All notable changes to this project are documented here, following [Keep a Chang
 
 ## [Unreleased]
 
+### Added
+
+- `paths` subcommand prints the resolved plugin, data, and host roots as JSON; slash commands use it instead of re-deriving roots in shell.
+- `improve-review` step: the improver builds the diff itself from a model-written JSON patch ([docs/proposal-contract.md](docs/proposal-contract.md)).
+- File lock (`dist/fileLock.js`) and `atomicWrite` (`dist/atomicWrite.js`) for the profile cache, session counter, backups, manifest, and target writes.
+- Fingerprinted session cache that records the privacy mode, deny-glob hash, mistake-tracking setting, and schema version.
+- CI matrix (Node 18 and 20 on Ubuntu and macOS), manifest version validation, `LICENSE`, `SECURITY.md`, and a `files` whitelist in `package.json`.
+- Proposal contract, `paths` usage, and shared agent rules in the docs.
+
+### Changed
+
+- **`write.targets.claudeMd` now defaults to off** (and a config that fails to load falls back to the safest config). Enable it explicitly to edit `CLAUDE.md`.
+- **Improve is patch-based with hash-bound approval.** A patch of exact `old`/`new` edits is reviewed, and approval is refused if the target or patch changed since review.
+- **Scores can shift.** Tool score is now declared tools that were used, over declared tools; unknown (unparseable) declared tools are excluded and the weights renormalized; skills have no tool evidence, so their tool and section components are excluded.
+- **Dead-section findings are always low confidence**, and the improver only selects `dead-section` (full mode) sections.
+- **Codex `apply_patch` events with relative, denied, unparseable, or outside-root targets are dropped** from analysis, so that activity is no longer scored.
+- **Cursor and Codex targets are shown in reports but improve refuses to write them** (write roots are `~/.claude` and the project directory).
+- The cache is cleared and rebuilt when the privacy mode, deny globs, or mistake tracking change, and derived files are purged. History is kept when a transcript disappears (500 most recent sessions).
+- Plugin root lookup order is `CLAUDE_PLUGIN_ROOT`, `PLUGIN_ROOT`, `CURSOR_PLUGIN_ROOT`, `CODEX_PLUGIN_ROOT`; an empty value falls through.
+- Data migration into the persistent data folder runs once (`.migrated` marker).
+- `cursorRoot` and `codexRoot` are only honored inside the home directory.
+- Docs no longer mention a TypeScript source; `dist/` is the hand-maintained source.
+
+### Fixed
+
+- Backups are byte-exact and unique per write; project-local manifest keys are namespaced by project root hash.
+- Backup manifest is validated and quarantined when corrupt, and the write is refused rather than losing rollback history.
+- The write path checks ids strictly and aborts if the target no longer matches the expected hash.
+- `confinePath` rejects `..` only as a whole path segment.
+- Setup no longer deletes a real directory or overwrites a malformed Codex marketplace.
+- Hook error log is scrubbed and rotated, and stdin is read with a bound.
+- YAML tool lists are parsed, and unknown tools are told apart from none declared.
+- Importing `dist/index.js` has no side effects.
+
+### Security
+
+- Nested tool inputs are scrubbed recursively with a depth and size cap, and values under sensitive keys are redacted.
+- Deny globs now apply to skill-path reads and Codex `apply_patch` targets.
+- `scrubSecrets` handles unprefixed and truncated PEM private keys (in linear time) and diff-prefixed `KEY=VALUE` lines.
+- Hidden, bidi, and tag characters are rejected in patch text and escaped in diffs.
+
 ## [1.2.8]
 
 See git history.

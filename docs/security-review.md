@@ -8,14 +8,20 @@ A security review is warranted because metamorph (1) reads files that may contai
 
 | Threat | Control | Location |
 |------------------------------|------------------------|-------------------|
-| Writing a file *outside* the allowed folders | Reject `..`, resolve the real path, confirm it's inside an allowed folder | `security.js#confinePath` |
+| Writing a file *outside* the allowed folders | Reject a `..` path segment, resolve the real path, confirm it's inside an allowed folder | `security.js#confinePath` |
 | Using a symlink to escape to a forbidden location | Resolve the real location before trusting it | `security.js#confinePath` |
 | Editing files you never permitted | Check the file's category against your allow/deny lists | `permissions.js#checkWritePermission` |
-| Reading secret or off-limits files | Deny-read patterns + stay inside the home folder | `permissions.js#checkReadPermission` |
-| Secrets leaking into saved data or to the model | Find-and-redact secret patterns | `security.js#scrubSecrets` |
+| Reading secret or off-limits files | Deny-read patterns + stay inside `~/.claude` | `permissions.js#checkReadPermission` |
+| Secrets leaking into saved data or to the model | Find-and-redact secret patterns (unprefixed PEM keys, diff-prefixed `KEY=VALUE`), nested tool-input scrubbing with sensitive-key redaction | `security.js#scrubSecrets`, `privacy.js#scrubValue` |
+| Denied files reaching the profile via skill reads or Codex patches | Deny globs on skill-path reads; patch events dropped on any denied, unparseable, relative, or outside-root target | `privacy.js#isSkillReadDenied`, `isPatchDenied` |
 | File content trying to hijack the model | Strip hijack phrases + fence content as data-only | `security.js#stripDirectives`, `wrapUntrusted` |
 | A dangerous setting key corrupting the program | Allow only plain, safe key names | `config.js#setConfigValue` |
-| A broken file replacing a good one | Validate content, then swap atomically | `writer.js#validateContent`, `writeWithBackup` |
+| A custom transcript root pointing outside your home | `cursorRoot`/`codexRoot` accepted only strictly inside the home directory | `config.js#homeRoot` |
+| A broken file replacing a good one | Validate content, then swap atomically | `writer.js#validateContent`, `writeWithBackup`, `atomicWrite.js` |
+| Torn or planted temp files, concurrent hook runs | Random exclusive (`wx`) temp file + rename; cross-process lock for the cache and counter | `atomicWrite.js`, `fileLock.js` |
+| Losing the rollback copy | Byte-exact, unique-per-write backups; validated manifest, quarantined when corrupt | `writer.js` |
+| A patch that changes between review and write, or hides text in the diff | Approval bound to `baseHash`/`proposedHash`; improver regenerates the diff; hidden/bidi/tag characters rejected in new text and escaped in diffs | `improver.js#approveImprovement`, `applyPatch`, `visible` |
+| Setup clobbering your files | Refuses to delete a real directory or overwrite a malformed Codex marketplace | `symlinkPlugin.js`, `setupCodex.js` |
 | Silent or permanent changes you didn't want | Suggest-only approval + automatic backups | `improver.js`, `writer.js`, `rollback.js` |
 
 The organizing principle is **defense-in-depth**: a write passes not one check but several — path safety **and** permission **and** content validity, in that order. If any check fails, the write is refused.
@@ -24,7 +30,7 @@ The organizing principle is **defense-in-depth**: a write passes not one check b
 
 A symlink is a file that acts as a shortcut to somewhere else. Without care, a program told to write `notes.txt` could be fooled if `notes.txt` is secretly a shortcut to a system file. `confinePath` prevents this. It:
 
-1. **Rejects any path containing `..`** outright (the directory-climb trick).
+1. **Rejects any path with a `..` segment** outright (the directory-climb trick). Only a whole segment counts, so a name like `my..notes.md` is not rejected here.
 2. **Resolves the real path** of the target, following shortcuts. If the file doesn't exist yet, it resolves the real path of the *parent folder* first and appends the filename — catching symlink escapes a naive check would miss.
 3. **Requires the real path to sit inside an allowed folder** (`~/.claude`, plus your current project folder). Anything outside is rejected.
 
@@ -33,24 +39,24 @@ A symlink is a file that acts as a shortcut to somewhere else. Without care, a p
 Even for a path inside the allowed folders, metamorph checks whether *that specific file* may be written, returning a clear reason on refusal:
 
 - `path-traversal` — the path still contains a `..` trick.
-- `outside-root` — the file isn't in the home folder (and isn't an approved `CLAUDE.md`).
+- `outside-root` — the file isn't under `~/.claude` (and isn't an approved project-local `CLAUDE.md`).
 - `category-disabled` — edits are turned off for that category (`agents`, `skills`, or `claudeMd`) in your settings.
 - `deny-glob` — the file matches a "never write" pattern.
 - `allow-glob-missing` — an "only write these" list is defined and this file isn't on it.
 
-`CLAUDE.md` files get an extra rule: you choose whether metamorph may edit the **global** one, the **project-local** one, **both**, or neither (`claudeMdScopeAllowed`). The default is `both`, and legacy `true`/`false` settings are translated automatically (`parseClaudeMdScope`).
+`CLAUDE.md` files get an extra rule: you choose whether metamorph may edit the **global** one, the **project-local** one, **both**, or neither (`claudeMdScopeAllowed`). The default is **off** (`false`): `CLAUDE.md` writes must be enabled explicitly. Legacy `true` is translated to `both`, `false` stays off, and an unknown value fails closed to off (`parseClaudeMdScope`).
 
 Glob matching itself is hardened: `**/` compiles to an unambiguous linear-time regex (no catastrophic backtracking), Windows backslash separators are normalized to slashes before matching so deny rules hold on every platform, and glob lists are capped (100 entries, 256 chars each) so a pathological config can't stall permission checks.
 
 ## Control 3 — read permissions (`checkReadPermission`)
 
-The reading side, covered more fully in [privacy-model.md](privacy-model.md). It refuses to read anything that (a) sits outside your home folder or (b) matches a deny-read pattern like `**/*.env*`. The pattern matcher allows neither `..` nor absolute paths, and normalizes Windows separators before matching, so the deny list can't be dodged on any platform.
+The reading side, covered more fully in [privacy-model.md](privacy-model.md). It refuses to read anything that (a) sits outside `~/.claude` or (b) matches a deny-read pattern like `**/*.env*`. The pattern matcher allows neither `..` nor absolute paths, and normalizes Windows separators before matching, so the deny list can't be dodged on any platform.
 
 ## Control 4 — config safety (`setConfigValue`)
 
 Prototype pollution is a JavaScript attack: objects share a hidden parent (the *prototype*), so setting a key named `__proto__` can secretly change behavior for every object in the program.
 
-When you change a setting (e.g. via `/metamorph-config set`), every segment of the setting's name must match a strict plain-identifier rule (`SAFE_KEY_RE` — letters/numbers/underscores, starting with a letter). Dangerous names like `__proto__`, `constructor`, or `prototype` are rejected with `Invalid config key segment`. Loading settings also falls back to safe defaults if the file is missing or broken, and every numeric setting is clamped to a sensible range.
+When you change a setting (e.g. via `/metamorph-config set`), every segment of the setting's name must match a strict plain-identifier rule (`SAFE_KEY_RE` — letters/numbers/underscores, starting with a letter). Dangerous names like `__proto__`, `constructor`, or `prototype` are rejected with `Invalid config key segment`. Loading settings also falls back to a fresh copy of the defaults (the safest configuration, `CLAUDE.md` writes off) if the file is missing or broken, and every numeric setting is clamped to a sensible range. `read.cursorRoot` and `read.codexRoot` are ignored unless they sit strictly inside your home directory.
 
 ## Control 5 — content validation (`validateContent`)
 
@@ -60,7 +66,7 @@ Before `writeWithBackup` writes anything, it inspects the proposed content and r
 - it has a YAML header but is **missing the required `name` or `description`** field, or
 - it has an **unbalanced code fence** — an odd number of ` ``` ` lines, usually meaning the file was cut off.
 
-Only after it passes does metamorph write to a temporary file, **back up the current file**, and atomically rename the temp file into place — an all-or-nothing swap, so you never end up with a half-written file. Rollback uses the same fence check (`validateBackupContent`) to confirm a backup isn't corrupted before restoring it.
+Only after it passes does metamorph confirm the target still matches the hash it was approved against, **back up the current file**, and write the new content with `atomicWrite` (random exclusive temp file, fsync, rename) — an all-or-nothing swap, so you never end up with a half-written file. Backups are byte-exact copies, named uniquely per write, so a retry never overwrites an older backup. Each backup is recorded in `backups/manifest.json`; project-local entries (such as a project's `.claude/CLAUDE.md`) are keyed under a hash of the project root so two projects never share a key. If the manifest cannot be written, the target write is undone. Rollback uses the same fence check (`validateBackupContent`) to confirm a backup isn't corrupted before restoring it, and restores through `atomicWrite`.
 
 ## Control 6 — suggest-only with backups
 
@@ -71,14 +77,35 @@ The strongest protection isn't a single check — it's the shape of the whole sy
 - Typing `/metamorph` only creates *proposals* in a folder. Your real files aren't touched.
 - `/metamorph-improve` is the **only** path to a write, and only on approval. Rejecting deletes the proposal.
 - Every approved write makes a **backup first**, so `/metamorph-rollback` can undo it. metamorph also detects whether you edited the file by hand since its last write and warns before overwriting.
-- If the backup index (`backups/manifest.json`) becomes corrupted, metamorph logs a clear error to `data/hook-errors.log` instead of silently losing your rollback history.
+- If the backup index (`backups/manifest.json`) fails validation, metamorph logs a clear error to `data/hook-errors.log`, refuses to write, and moves the bad file aside as `manifest.json.corrupt-*` instead of silently losing your rollback history. A manifest that merely cannot be read (I/O error) is not moved.
+- **Improve approval is hash-bound.** `improve-review` applies the model's patch in memory and builds the diff itself; the model's text is never shown as the diff. The record stores `baseHash` (the target's bytes at prepare time) and `proposedHash` (the reviewed result). Approval re-reads the target and the patch, and refuses if either hash differs, if the regenerated diff differs from the stored one, or if the suggestion was never reviewed. The write itself repeats the base-hash check. See [proposal-contract.md](proposal-contract.md).
+- **Hidden text.** A patch may not introduce bidi controls, zero-width, tag, variation-selector, or other control characters that the replaced text did not already contain. Any such character in a diff is shown as a visible escape (for example `\u{202E}`).
+- **Improve targets are limited** to agent (`.md`), skill (`SKILL.md`), and `CLAUDE.md` files, and only under `~/.claude` and the project directory.
+- **Setup is non-destructive.** `symlinkPlugin` refuses to delete a real directory (only an existing symlink is replaced), and the Codex setup leaves a malformed or wrongly shaped `marketplace.json` untouched, saving a copy of invalid JSON.
 
 ## Contributor checklist
 
 If you change the code, keep these true:
 
 - [ ] Any new "write a file" path goes through `confinePath` **and** `checkWritePermission`.
+- [ ] Any file that matters for correctness or rollback is written with `atomicWrite` (not `writeFileSync`), and read-modify-write of shared state is wrapped in `withLock`.
+- [ ] Backups stay byte-exact and unique per write; project-local manifest keys stay namespaced by project root hash.
+- [ ] Anything that changes what an approval writes keeps the `baseHash`/`proposedHash` binding and the improver-built diff.
+- [ ] New text shown to a reviewer passes through the hidden-character escaping; new text from a model is checked for hidden characters.
+- [ ] Any new place that reads paths from a transcript applies the deny globs and fails closed when a path cannot be normalized.
 - [ ] Any file content shown to the model is cleaned in order: `scrubSecrets` → `stripDirectives` → `wrapUntrusted`.
 - [ ] Any new setting key is covered by the safe-name guard and clamped to a valid range.
 - [ ] Any new writer validates content and backs up before overwriting.
 - [ ] No code path can write a file without explicit user approval.
+
+## Known limits
+
+These are deliberate or accepted gaps. Do not rely on metamorph beyond them.
+
+- Secret scrubbing and directive stripping are best-effort pattern matching. A secret or hijack phrase in an unrecognized shape can pass through.
+- A millisecond race remains between the final hash check and the rename. A change made inside that window is not detected.
+- A forged `analysis.json` can still choose which allowed editable file is targeted. The diff header always shows the real file, and the write checks still apply.
+- A skill path whose directory name contains a literal `..` (for example `my..dir`) is treated as denied, even if no deny glob matches it.
+- Codex `apply_patch` events with relative targets are dropped from analysis, so that activity is not scored.
+- Cursor and Codex targets can be scored and reported but not written by improve, because the write roots are `~/.claude` and the project directory.
+- `hook-errors.log` rotation is best-effort; concurrent hook runs can interleave or lose a trim.

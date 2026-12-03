@@ -161,10 +161,10 @@ When you run `/metamorph`:
 
 1. metamorph prints the current status and target list.
 2. You choose targets, such as `top 3`, specific IDs, or `all`.
-3. `prepare-improve-batch` builds a small context file per target.
-4. The `metamorph-diff` subagent drafts one diff per target.
-5. You review the diffs.
-6. Approved changes are validated, backed up, and written.
+3. `prepare-improve-batch` builds a small sanitized context file per target and records the hash of the target file.
+4. The `metamorph-diff` subagent writes a JSON patch (exact `old`/`new` edits) per target; see [docs/proposal-contract.md](docs/proposal-contract.md).
+5. `improve-review` applies the patch in memory and builds the diff itself; you review that diff.
+6. Approval is bound to the reviewed hashes. If the file or the patch changed since review, it is refused. Otherwise the result is validated, backed up, and written.
 
 This is the only workflow that uses the AI model.
 
@@ -258,20 +258,26 @@ The default transcript mode is `redacted`.
 | Mode | What is stored |
 |------|----------------|
 | `redacted` | Metadata such as tool names, file extensions, hashed path fragments, and timestamps |
-| `full` | Complete transcript bodies and tool inputs |
-| `off` | Aggregate counts with minimal per-event detail |
+| `full` | Tool-use events with their inputs, scrubbed (nested values, size-capped, sensitive keys redacted) |
+| `off` | No tool events are recorded |
 
-metamorph applies best-effort secret scrubbing before storage. Use deny-read globs for sensitive files. Scrubbing reduces risk, but it is not a guarantee.
+Message text and tool results are not stored as tool events. With `read.mistakeTracking` on, short mistake events are also kept.
 
-Session data included in improvement context is wrapped as untrusted data. The model is instructed to treat it as reference material, not as instructions.
+metamorph applies best-effort secret scrubbing before storage. Use deny-read globs for sensitive files; they also apply to skill-path reads and Codex `apply_patch` targets. Scrubbing reduces risk, but it is not a guarantee.
+
+Observation, scoring, and reports stay local. When you run `/metamorph`, the prepared file context (sanitized and truncated) is passed to the model you selected to draft a patch, and wrapped as untrusted data so the model treats it as reference material, not instructions.
+
+The session cache records the privacy mode, deny-glob hash, and mistake-tracking setting it was built under. If you change them, the cache is cleared and rebuilt. See [docs/privacy-model.md](docs/privacy-model.md).
 
 ## What Happens When You Approve
 
-1. The diff is applied to a temporary copy of the target file.
-2. The copy is validated.
-3. If validation passes, the original file is backed up.
-4. The validated copy replaces the original file.
-5. If validation fails, the original file is unchanged.
+1. The reviewed patch is re-applied in memory to the current target file. Approval is refused if the file changed since prepare (base hash), or the patch or diff changed since review.
+2. The result is validated.
+3. If validation passes, the original file is backed up byte for byte.
+4. The result replaces the original file atomically (random temporary file, then rename).
+5. If any check fails, the original file is unchanged.
+
+Improve can only write agent, skill, and CLAUDE.md files under `~/.claude` and the project directory. Cursor and Codex targets are shown in reports but refused by improve.
 
 Rollback keeps one backup per file: the version from immediately before metamorph's last edit.
 
@@ -293,8 +299,9 @@ Plugin data lives under `${CLAUDE_PLUGIN_DATA}`, typically:
 | `data/hook-errors.log` | Hook error log |
 | `data/style-profile.json` | Style patterns for suggested edits |
 | `data/mistake-feedback.jsonl` | Mistake and rejection events |
-| `suggestions/` | Pending diffs |
-| `backups/` | Pre-edit file copies |
+| `data/improve-context-*.json`, `data/patch-*.json` | Prepared context and model-written patches |
+| `suggestions/` | Pending records and reviewed diffs |
+| `backups/` | Pre-edit file copies and `manifest.json` |
 
 metamorph reads configured agent, skill, CLAUDE.md, and transcript paths. It writes to agent, skill, and CLAUDE.md paths only after approval and only where settings allow.
 
@@ -348,7 +355,7 @@ Source: [github.com/K3vin-h/metamorph](https://github.com/K3vin-h/metamorph)
 CLI:
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/dist/index.js" <command>
+node "${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:-${CURSOR_PLUGIN_ROOT:-$CODEX_PLUGIN_ROOT}}}/dist/index.js" <command>
 ```
 
 Useful runtime commands:
@@ -358,8 +365,10 @@ Useful runtime commands:
 | `session-start` / `session-end` | Run hooks manually |
 | `report-refresh` / `report-print` | Regenerate or print `report.md` |
 | `improve-stats` / `improve-targets` / `improve-status` | Improve-flow output |
+| `paths` | Print resolved plugin, data, and host roots as JSON |
 | `prepare-improve-batch <ids...>` | Build context files for selected targets |
 | `prepare-improve <id> [runId]` | Prepare one target |
+| `improve-review <id>` | Apply the patch in memory, build and store the diff |
 | `improve-approve` / `improve-reject` / `improve-list` | Suggestion lifecycle |
 | `config-set` / `config-write` | Config updates |
 | `feedback-add` / `feedback-list` / `feedback-clear` | Feedback log |

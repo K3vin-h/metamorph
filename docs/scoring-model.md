@@ -51,7 +51,8 @@ Matching ignores case and argument suffixes like `Bash(git:*)`; tools that were 
 
 - Declares 4 tools, uses 2 → `2 ÷ 4 = 50`.
 - Declares no tools → nothing to check, so it scores a neutral **100** (no penalty for something it never claimed).
-- Declared tools that can't be parsed (`declaredToolsKnown: false`), or a target with no tool evidence (skills, `toolEvidence: false`): the tool and section components are left out and the remaining weights are renormalized, instead of awarding 100.
+- Declared tools that can't be parsed (`declaredToolsKnown: false`): the tool component is left out and the remaining weights are renormalized, instead of awarding 100.
+- A target with no tool evidence (skills, `toolEvidence: false`): both the tool and section components are left out and the weights renormalized.
 
 ### Section coverage (20%)
 
