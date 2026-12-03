@@ -37,6 +37,7 @@ exports.readManifest = readManifest;
 exports.loadManifest = loadManifest;
 exports.writeManifest = writeManifest;
 exports.writeWithBackup = writeWithBackup;
+exports.validateContent = validateContent;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const os = __importStar(require("os"));
@@ -130,9 +131,11 @@ function validateContent(content) {
     if (Buffer.byteLength(content, "utf8") > MAX_CONTENT_BYTES) {
         return { ok: false, error: `Proposed content exceeds ${MAX_CONTENT_BYTES} bytes` };
     }
-    const hasFrontmatter = /^---\s*\n[\s\S]*?\n---/.test(content);
+    // A leading BOM must not hide the frontmatter from validation
+    const text = content.replace(/^\uFEFF/, "");
+    const hasFrontmatter = /^---\s*\n[\s\S]*?\n---/.test(text);
     if (hasFrontmatter) {
-        const fm = (0, utils_js_1.parseFrontmatter)(content);
+        const fm = (0, utils_js_1.parseFrontmatter)(text);
         if (!fm.name || !fm.description) {
             return { ok: false, error: "Frontmatter missing required keys: name, description" };
         }
@@ -143,7 +146,8 @@ function validateContent(content) {
     }
     return { ok: true };
 }
-async function writeWithBackup(targetPath, proposedContent, runId, config, pluginRoot) {
+// opts.expectedSha: sha256 of the raw bytes the caller verified; a different file on disk aborts the write
+async function writeWithBackup(targetPath, proposedContent, runId, config, pluginRoot, opts = {}) {
     const claudeRoot = path.join(os.homedir(), ".claude");
     const projectRoot = (0, permissions_js_1.resolveProjectRoot)();
     const allowedRoots = [claudeRoot];
@@ -186,9 +190,11 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
         }
     }
     let currentContent = "";
+    let currentBytes = Buffer.alloc(0);
     let existed = true;
     try {
-        currentContent = fs.readFileSync(confined, "utf8");
+        currentBytes = fs.readFileSync(confined);
+        currentContent = currentBytes.toString("utf8");
     }
     catch (err) {
         // Only ENOENT means "first write"; anything else must not be treated as a new file
@@ -196,6 +202,12 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
             return { ok: false, error: `Cannot read current file ${confined}; aborting without changes: ${err instanceof Error ? err.message : err}` };
         }
         existed = false;
+    }
+    if (opts.expectedSha !== undefined) {
+        const actual = existed ? crypto.createHash("sha256").update(currentBytes).digest("hex") : null;
+        if (actual !== opts.expectedSha) {
+            return { ok: false, error: `Target changed since it was verified; refusing to write ${confined}. Re-run prepare.` };
+        }
     }
     if (existingEntry && existed) {
         const currentChecksum = (0, security_js_1.sha256)(currentContent);
@@ -214,7 +226,7 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
         // Unique per write: a retry or a quarantined manifest can never lose an older backup
         backupPath = path.join(pluginRoot, "backups", `${relPath}.${Date.now()}-${crypto.randomBytes(4).toString("hex")}.metamorph-bak`);
         try {
-            (0, atomicWrite_js_1.atomicWrite)(backupPath, currentContent, { mode: 0o600 });
+            (0, atomicWrite_js_1.atomicWrite)(backupPath, currentBytes, { mode: 0o600 });
         }
         catch (err) {
             return { ok: false, error: `Failed to write backup: ${err}` };
@@ -247,7 +259,7 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
         const reason = err instanceof Error ? err.message : err;
         try {
             if (existed)
-                (0, atomicWrite_js_1.atomicWrite)(confined, currentContent);
+                (0, atomicWrite_js_1.atomicWrite)(confined, currentBytes);
             else
                 fs.unlinkSync(confined);
         }

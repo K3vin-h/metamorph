@@ -38,6 +38,7 @@ exports.localClaudeMdPath = localClaudeMdPath;
 exports.checkWritePermission = checkWritePermission;
 exports.checkReadPermission = checkReadPermission;
 exports.matchGlob = matchGlob;
+exports.getCategory = getCategory;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 function globToRegex(pattern) {

@@ -90,7 +90,7 @@ function parseFrontmatter(content) {
     return result;
 }
 function assertSafeId(id, label) {
-    if (!exports.SAFE_ID_RE.test(id)) {
+    if (typeof id !== "string" || !exports.SAFE_ID_RE.test(id)) {
         throw new Error(`Invalid ${label}: ${id}`);
     }
 }

@@ -148,7 +148,8 @@ async function rollbackFile(pluginRoot, filePath) {
     if (!fs.existsSync(confinedBackup)) {
         return { ok: false, error: `Backup file not found: ${entry.backupPath}. It may have been deleted externally.` };
     }
-    const backupContent = fs.readFileSync(confinedBackup, "utf8");
+    const backupBytes = fs.readFileSync(confinedBackup);
+    const backupContent = backupBytes.toString("utf8");
     if (!validateBackupContent(backupContent)) {
         return { ok: false, error: `Backup file appears corrupted. Cannot restore safely.` };
     }
@@ -166,7 +167,7 @@ async function rollbackFile(pluginRoot, filePath) {
         }
     }
     try {
-        (0, atomicWrite_js_1.atomicWrite)(confinedTarget, backupContent);
+        (0, atomicWrite_js_1.atomicWrite)(confinedTarget, backupBytes);
     }
     catch (err) {
         return { ok: false, error: `Failed to restore: ${err}` };
