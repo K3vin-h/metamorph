@@ -12,11 +12,11 @@ The central setting is `read.transcripts` in `config.jsonc`. It controls how muc
 |---------|----------------------|----------|
 | `full` | Tool names **plus** their inputs — scrubbed first (see "Tool-input scrubbing" below) | Most accurate scores, most confident flags |
 | `redacted` *(default)* | **Metadata only** — tool name, file extensions, a hashed path fingerprint, the category of a shell command, and which agent/skill was used. Never the actual contents. | Strong privacy that's still useful |
-| `off` | **Nothing** — no tool events are recorded | Maximum privacy |
+| `off` | **Nothing** — no tool events or agent call mappings are recorded | Maximum privacy |
 
 What `redacted` trades away is the real value, replaced by a harmless summary:
 
-- `extractFileExtensions` keeps the file *type* you touched (`.ts`), not the path. Only a strict `.ext` shape is kept, and from a shell command only path-like tokens are considered (never URLs, `key=value` or `header:value` text).
+- `extractFileExtensions` keeps the file *type* you touched (`.ts`), not the path. Only extensions on a short allowlist of common file types are kept (`.env` and unknown suffixes are not), and from a shell command only path-like tokens are considered (never URLs, `key=value` or `header:value` text).
 - `hashPathStem` keeps a scrambled fingerprint of the path, not the readable path.
 - `detectCommandCategory` keeps the *category* of a shell command ("git command"), not the command.
 - `extractAgentId` / `extractSkillId` keep *which* agent or skill ran, not what was passed to it.
@@ -59,7 +59,7 @@ In `full` mode each stored tool input is scrubbed recursively (`scrubValue`):
 `data/profile.json` caches one parsed profile per session so unchanged transcripts are not re-read (`dist/capture/incrementalCache.js`).
 
 - Each entry is fingerprinted by transcript path, modification time, and size; a changed transcript is re-parsed and replaces its old data.
-- The cache records the privacy settings it was built under: the transcript mode, a hash of the deny globs, `read.mistakeTracking`, and a schema version. When any of these changes (or an old cache has no fingerprints), the cache is cleared and rebuilt, and derived files that may hold older, less-private data are deleted first: `improve-context-*.json`/`.txt`, `profile.json.corrupt`, and leftover temporary files.
+- The cache records the privacy settings it was built under: the transcript mode, a hash of the deny globs, `read.mistakeTracking`, and a schema version. When any of these changes (or an old cache has no fingerprints), the cache is cleared and rebuilt, and derived files that may hold older, less-private data are deleted first: `improve-context-*.json`/`.txt`, `patch-*.json`, `proposed-*.md`, `suggestions/*.record.json` and `suggestions/*.diff` (pending suggestions can be regenerated), `profile.json.corrupt`, and leftover temporary files.
 - History is kept when a transcript disappears (for example because the host pruned its logs). Only the 500 most recent sessions, ranked by transcript modification time, are retained.
 - Updates are serialized by a file lock (`profile.json.lock`) and written with `atomicWrite` (random exclusive temporary file, then rename). The session counter (`session-counter.json`) uses the same two mechanisms. If the cache lock cannot be taken within 20 seconds the run is skipped and logged; the next run picks up the missed sessions.
 

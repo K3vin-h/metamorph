@@ -4,6 +4,10 @@ All notable changes to this project are documented here, following [Keep a Chang
 
 ## [Unreleased]
 
+### Known follow-ups
+
+- Manifests migrated by an older release may still hold absolute paths into old version dirs (rollback fails closed); `hook-errors.log` written under `~/.claude` by the history parser; CI actions pinned by tag; non-atomic hook-error log truncation; wall-clock thresholds in timing tests.
+
 ### Added
 
 - `paths` subcommand prints the resolved plugin, data, and host roots as JSON; slash commands use it instead of re-deriving roots in shell.
@@ -30,6 +34,16 @@ All notable changes to this project are documented here, following [Keep a Chang
 - Docs no longer mention a TypeScript source; `dist/` is the hand-maintained source.
 
 ### Fixed
+
+- `rollback-file` accepts only an exact manifest key or exact path; a same-named file's backup is never restored (same-name keys are shown as hints), and the CLI prints the real result message.
+- `rollback-run` verifies each entry's run and backup under the lock, so a concurrent write cannot swap the entry between selection and restore.
+- Migration merges every version dir's backup manifest (a newer empty one no longer hides real history) and rebases backup paths.
+- Deny globs use one fail-closed check (`isReadDenied`) for file reads, patch targets and agent/skill definitions: names containing `..` are denied and case is folded on macOS/Windows.
+- A superseded backup is only deleted when no other manifest entry references it.
+- Improve context drops correction text unless the current config is `read.transcripts: "full"` with mistake tracking on.
+- `redacted` mode stores only allowlisted extensions; `off` mode stores no agent call mappings.
+- Cache, analysis, report, improve context and suggestion files are written 0600; a cache with a malformed `fingerprints`/`privacy` is rebuilt; a failed lock-owner write no longer leaves an empty lock.
+- `validate-manifests` reports an error instead of swallowing a failure in its version/path checks.
 
 - Backups are byte-exact and unique per write; project-local manifest keys are namespaced by project root hash.
 - Manifest read-modify-write (write, rollback) is serialised with a cross-process lock (`backups/.manifest.lock`); a held lock returns an error and writes nothing.
