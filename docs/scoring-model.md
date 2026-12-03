@@ -44,11 +44,15 @@ The `× 5` exists because you have many targets sharing the work — without it,
 A target's file lists the tools it expects to use; this checks whether it actually uses them.
 
 ```
-toolScore = (declared tools actually used ÷ declared tools) × 100
+toolScore = (unique declared tools that were used ÷ unique declared tools) × 100
 ```
+
+Matching ignores case and argument suffixes like `Bash(git:*)`; tools that were used but never declared don't count.
 
 - Declares 4 tools, uses 2 → `2 ÷ 4 = 50`.
 - Declares no tools → nothing to check, so it scores a neutral **100** (no penalty for something it never claimed).
+- Declared tools that can't be parsed (`declaredToolsKnown: false`): the tool component is left out and the remaining weights are renormalized, instead of awarding 100.
+- A target with no tool evidence (skills, `toolEvidence: false`): both the tool and section components are left out and the weights renormalized.
 
 ### Section coverage (20%)
 
@@ -101,8 +105,8 @@ Confidence depends on your privacy setting (`read.transcripts`), covered in [pri
 
 Consequently:
 
-- `unused-tool` is **high** confidence in `full` mode, **low** otherwise.
-- A dead section is reported as `dead-section` (high) only in `full` mode; in `redacted`/`off` it's softened to `low-confidence-dead-section` (low).
+- `unused-tool` is **high** confidence in `full` mode (`evidence: "observed-non-use"`), **low** otherwise (`evidence: "no-evidence"`). It is never raised for targets without tool evidence (skills).
+- Section activity is a keyword guess, so a dead section is always **low** confidence with `evidence: "no-evidence"` (absence of evidence, not observed non-use). It is `dead-section` in `full` mode and `low-confidence-dead-section` in `redacted`/`off`, and is not raised at all for targets without tool evidence.
 
 The rule: more privacy → more caution about the claims metamorph makes.
 

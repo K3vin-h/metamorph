@@ -50,7 +50,7 @@ const SECRET_PATTERNS = [
     // Generic API keys: alphanumeric + special, 20+ chars after key-like prefix
     /\b(sk|pk|api[_-]?key|token|secret|auth|bearer)[_-]?[\w\-]{16,}/gi,
     // KEY=VALUE .env style (upper and lower case)
-    /^[A-Za-z_][A-Za-z0-9_]{2,}=\S{8,}/gm,
+    /^[+\- ]?[A-Za-z_][A-Za-z0-9_]{2,}=\S{8,}/gm,
     // Bearer tokens in headers
     /bearer\s+[\w\-._~+/]+=*/gi,
     // AWS-style keys
@@ -66,7 +66,10 @@ const SECRET_PATTERNS = [
     // JWTs (header segment always starts "eyJ"; anchored prefix avoids false positives)
     /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
     // PEM private key blocks
-    /-----BEGIN [A-Z ]+ PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+ PRIVATE KEY-----/g,
+    // Complete blocks: body may contain blank lines, stops only at BEGIN/END markers (linear).
+    /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:(?!-----(?:BEGIN|END) )[\s\S])*-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----/g,
+    // Truncated blocks (no END): redact up to the next blank line (linear).
+    /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:(?!-----(?:BEGIN|END) |\n[^\S\n]*\n)[\s\S])*/g,
 ];
 function scrubSecrets(text) {
     let result = text;
@@ -78,7 +81,7 @@ function scrubSecrets(text) {
 // Returns resolved real path if inside any of the allowed roots, null otherwise
 function confinePath(rawPath, allowedRoots) {
     // Reject obvious path traversal in the raw input
-    if (rawPath.includes(".."))
+    if (rawPath.split(/[\\/]/).includes(".."))
         return null;
     let resolved;
     try {

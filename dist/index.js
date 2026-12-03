@@ -38,13 +38,16 @@ const path = __importStar(require("path"));
 const os = __importStar(require("os"));
 const runtime_js_1 = require("./runtime.js");
 const hookErrors_js_1 = require("./hookErrors.js");
-const PLUGIN_ROOT = process.env.CLAUDE_PLUGIN_ROOT ??
-    process.env.PLUGIN_ROOT ??
-    process.env.CURSOR_PLUGIN_ROOT ??
+// Root lookup order (keep hooks/hooks.json in sync):
+// CLAUDE_PLUGIN_ROOT, PLUGIN_ROOT, CURSOR_PLUGIN_ROOT, CODEX_PLUGIN_ROOT, then this file's parent dir.
+// `||` so an empty value falls through, like the shell `:-` used by the commands
+const PLUGIN_ROOT = process.env.CLAUDE_PLUGIN_ROOT ||
+    process.env.PLUGIN_ROOT ||
+    process.env.CURSOR_PLUGIN_ROOT ||
+    process.env.CODEX_PLUGIN_ROOT ||
     path.dirname(__dirname);
 const CLAUDE_ROOT = path.join(os.homedir(), ".claude");
 const DATA_ROOT = (0, runtime_js_1.resolveDataRoot)(PLUGIN_ROOT);
-(0, runtime_js_1.ensurePersistentData)(PLUGIN_ROOT, DATA_ROOT);
 function logError(context, err) {
     (0, hookErrors_js_1.logHookError)(DATA_ROOT, context, err);
 }
@@ -71,7 +74,7 @@ async function runConfigWrite(json) {
         parsed = JSON.parse(json);
     }
     catch {
-        throw new Error(`Invalid JSON for config-write: ${json.slice(0, 80)}`);
+        throw new Error("Invalid JSON for config-write");
     }
     const validated = mergeWithDefaults(parsed);
     writeConfig(DATA_ROOT, validated);
@@ -104,6 +107,24 @@ async function runPrepareImproveBatch(targetIds, force = false) {
 async function runImproveApprove(id) {
     const { approveImprovement } = await Promise.resolve().then(() => __importStar(require("./improve/improver.js")));
     await approveImprovement(DATA_ROOT, CLAUDE_ROOT, id);
+}
+async function runImproveReview(id) {
+    const { reviewImprovement } = await Promise.resolve().then(() => __importStar(require("./improve/improver.js")));
+    const res = await reviewImprovement(DATA_ROOT, CLAUDE_ROOT, id);
+    console.log(res.noop ? res.message : res.diff);
+}
+async function runPaths() {
+    const { loadConfig } = await Promise.resolve().then(() => __importStar(require("./config.js")));
+    const read = loadConfig(DATA_ROOT).read;
+    console.log(JSON.stringify({
+        pluginRoot: PLUGIN_ROOT,
+        dataRoot: DATA_ROOT,
+        claudeRoot: CLAUDE_ROOT,
+        cursorRoot: read.cursorRoot ?? path.join(os.homedir(), ".cursor"),
+        codexRoot: read.codexRoot ?? path.join(os.homedir(), ".codex"),
+        suggestionsDir: path.join(DATA_ROOT, "suggestions"),
+        reportPath: path.join(DATA_ROOT, "report.md"),
+    }, null, 2));
 }
 async function runImproveReject(id) {
     const { rejectImprovement } = await Promise.resolve().then(() => __importStar(require("./improve/improver.js")));
@@ -162,7 +183,7 @@ async function runRollbackList() {
 async function runRollbackFile(filePath) {
     const { rollbackFile } = await Promise.resolve().then(() => __importStar(require("./rollback/rollback.js")));
     const result = await rollbackFile(DATA_ROOT, filePath);
-    console.log(result.ok ? `Restored: ${filePath}` : `Error: ${result.error}`);
+    console.log(result.ok ? result.message : `Error: ${result.error}`);
 }
 async function runRollbackRun(runId) {
     const { rollbackRun } = await Promise.resolve().then(() => __importStar(require("./rollback/rollback.js")));
@@ -212,6 +233,12 @@ async function main() {
             }
             case "improve-approve":
                 await runImproveApprove(args[0]);
+                break;
+            case "improve-review":
+                await runImproveReview(args[0]);
+                break;
+            case "paths":
+                await runPaths();
                 break;
             case "improve-reject":
                 await runImproveReject(args[0]);
@@ -269,12 +296,15 @@ async function main() {
         process.exit(1);
     }
 }
-main().catch((err) => {
-    logError("main", err);
-    const [, , cmd] = process.argv;
-    if (cmd === "session-start" || cmd === "session-end") {
-        process.exit(0);
-    }
-    process.exit(1);
-});
+if (require.main === module) {
+    (0, runtime_js_1.ensurePersistentData)(PLUGIN_ROOT, DATA_ROOT);
+    main().catch((err) => {
+        logError("main", err);
+        const [, , cmd] = process.argv;
+        if (cmd === "session-start" || cmd === "session-end") {
+            process.exit(0);
+        }
+        process.exit(1);
+    });
+}
 //# sourceMappingURL=index.js.map

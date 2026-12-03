@@ -34,7 +34,12 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.readManifest = readManifest;
+exports.loadManifest = loadManifest;
+exports.writeManifest = writeManifest;
 exports.writeWithBackup = writeWithBackup;
+exports.validateContent = validateContent;
+exports.withManifestLock = withManifestLock;
+exports.confineBackup = confineBackup;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const os = __importStar(require("os"));
@@ -42,38 +47,109 @@ const security_js_1 = require("../security.js");
 const permissions_js_1 = require("../permissions.js");
 const utils_js_1 = require("../utils.js");
 const hookErrors_js_1 = require("../hookErrors.js");
+const atomicWrite_js_1 = require("../atomicWrite.js");
+const fileLock_js_1 = require("../fileLock.js");
+const crypto = __importStar(require("crypto"));
+const isOutside = (rel) => rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel);
 function manifestRelPath(confined, claudeRoot, projectRoot) {
     const relFromClaude = path.relative(claudeRoot, confined);
-    if (!relFromClaude.startsWith(".."))
+    if (!isOutside(relFromClaude))
         return relFromClaude;
     if (projectRoot) {
-        const relFromProject = path.relative(projectRoot, confined);
-        if (!relFromProject.startsWith(".."))
-            return relFromProject;
+        // Canonical root for BOTH the hash and the relative path (confined is already a realpath)
+        let canonical = projectRoot;
+        try {
+            canonical = fs.realpathSync(projectRoot);
+        }
+        catch { /* use as given */ }
+        const relFromProject = path.relative(canonical, confined);
+        if (!isOutside(relFromProject)) {
+            // Namespace by project so two projects' ".claude/CLAUDE.md" never share a key/backup
+            const hash = (0, security_js_1.sha256)(canonical).slice(0, 12);
+            return path.join(`project-${hash}`, relFromProject);
+        }
     }
     return confined;
 }
 const manifestPath = (pluginRoot) => path.join(pluginRoot, "backups", "manifest.json");
-function readManifest(pluginRoot) {
+function isValidManifest(m) {
+    if (!m || typeof m !== "object" || Array.isArray(m))
+        return false;
+    if (!m.entries || typeof m.entries !== "object" || Array.isArray(m.entries))
+        return false;
+    return Object.values(m.entries).every((e) => e && typeof e === "object" &&
+        typeof e.originalPath === "string" && typeof e.runId === "string" &&
+        (typeof e.backupPath === "string" || e.backupPath === null));
+}
+// Returns { manifest, corrupt }. A missing file is an empty, healthy manifest.
+function loadManifest(pluginRoot) {
     const p = manifestPath(pluginRoot);
-    if (!fs.existsSync(p)) {
-        return { entries: {} };
+    let raw;
+    try {
+        raw = fs.readFileSync(p, "utf8");
+    }
+    catch (err) {
+        if ((0, hookErrors_js_1.isNodeError)(err, "ENOENT"))
+            return { manifest: { entries: {} }, corrupt: false };
+        (0, hookErrors_js_1.logHookError)(pluginRoot, "read-manifest", `manifest.json unreadable: ${err instanceof Error ? err.message : err}`);
+        // I/O failure: fail closed but do NOT quarantine (the content may be fine)
+        return { manifest: { entries: {} }, corrupt: true, ioError: true };
     }
     try {
-        return JSON.parse(fs.readFileSync(p, "utf8"));
+        const parsed = JSON.parse(raw);
+        if (isValidManifest(parsed))
+            return { manifest: parsed, corrupt: false };
+        throw new Error("unexpected manifest shape");
     }
     catch (err) {
         // Corrupt manifest = lost rollback history; surface it instead of failing silently
         (0, hookErrors_js_1.logHookError)(pluginRoot, "read-manifest", `manifest.json corrupted — rollback history unavailable: ${err instanceof Error ? err.message : err}`);
-        return { entries: {} };
+        return { manifest: { entries: {} }, corrupt: true };
+    }
+}
+function readManifest(pluginRoot) {
+    return loadManifest(pluginRoot).manifest;
+}
+// Moves a corrupt manifest aside (never overwritten) so history can be recovered by hand.
+function quarantineManifest(pluginRoot) {
+    const p = manifestPath(pluginRoot);
+    const dest = `${p}.corrupt-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
+    try {
+        fs.renameSync(p, dest);
+        return dest;
+    }
+    catch (err) {
+        (0, hookErrors_js_1.logHookError)(pluginRoot, "quarantine-manifest", err);
+        return null;
     }
 }
 function writeManifest(pluginRoot, manifest) {
     const p = manifestPath(pluginRoot);
     fs.mkdirSync(path.dirname(p), { recursive: true });
-    const tmp = p + ".tmp";
-    fs.writeFileSync(tmp, JSON.stringify(manifest, null, 2), "utf8");
-    fs.renameSync(tmp, p);
+    (0, atomicWrite_js_1.atomicWrite)(p, JSON.stringify(manifest, null, 2), { mode: 0o600 });
+}
+// Backups must live under <pluginRoot>/backups and end in .metamorph-bak
+function confineBackup(pluginRoot, backupPath) {
+    const confined = (0, security_js_1.confinePath)(backupPath, [path.join(pluginRoot, "backups")]);
+    return confined && confined.endsWith(".metamorph-bak") ? confined : null;
+}
+// Serialises every manifest load -> modify -> write. Not reentrant: never call it from inside fn.
+// Timeout/stale stay well under the 60s hook limit; a timeout returns ok:false and writes nothing.
+function withManifestLock(pluginRoot, fn) {
+    const lockPath = path.join(pluginRoot, "backups", ".manifest.lock");
+    let held = false;
+    try {
+        return (0, fileLock_js_1.withLock)(lockPath, () => {
+            held = true;
+            return fn();
+        }, { timeoutMs: 10000, staleMs: 30000 });
+    }
+    catch (err) {
+        // Only a timeout while acquiring means nothing ran; one thrown inside fn must propagate
+        if (held || !(0, hookErrors_js_1.isNodeError)(err, "ELOCKTIMEOUT"))
+            throw err;
+        return { ok: false, error: "Another metamorph process is updating the backup manifest; nothing was written. Retry shortly." };
+    }
 }
 // Agents/skills/CLAUDE.md are KB-scale; anything near 1 MB is malformed or hostile
 const MAX_CONTENT_BYTES = 1024 * 1024;
@@ -81,9 +157,11 @@ function validateContent(content) {
     if (Buffer.byteLength(content, "utf8") > MAX_CONTENT_BYTES) {
         return { ok: false, error: `Proposed content exceeds ${MAX_CONTENT_BYTES} bytes` };
     }
-    const hasFrontmatter = /^---\s*\n[\s\S]*?\n---/.test(content);
+    // A leading BOM must not hide the frontmatter from validation
+    const text = content.replace(/^\uFEFF/, "");
+    const hasFrontmatter = /^---\s*\n[\s\S]*?\n---/.test(text);
     if (hasFrontmatter) {
-        const fm = (0, utils_js_1.parseFrontmatter)(content);
+        const fm = (0, utils_js_1.parseFrontmatter)(text);
         if (!fm.name || !fm.description) {
             return { ok: false, error: "Frontmatter missing required keys: name, description" };
         }
@@ -94,7 +172,8 @@ function validateContent(content) {
     }
     return { ok: true };
 }
-async function writeWithBackup(targetPath, proposedContent, runId, config, pluginRoot) {
+// opts.expectedSha: sha256 of the raw bytes the caller verified; a different file on disk aborts the write
+async function writeWithBackup(targetPath, proposedContent, runId, config, pluginRoot, opts = {}) {
     const claudeRoot = path.join(os.homedir(), ".claude");
     const projectRoot = (0, permissions_js_1.resolveProjectRoot)();
     const allowedRoots = [claudeRoot];
@@ -112,75 +191,134 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
     if (!validation.ok) {
         return { ok: false, error: `Validation failed: ${validation.error}` };
     }
-    const tmpPath = confined + ".metamorph-tmp";
+    return withManifestLock(pluginRoot, () => {
+    const loaded = loadManifest(pluginRoot);
+    if (loaded.ioError) {
+        return { ok: false, error: `Backup manifest ${manifestPath(pluginRoot)} could not be read; refusing to write. See the hook error log.` };
+    }
+    if (loaded.corrupt) {
+        const kept = quarantineManifest(pluginRoot);
+        return {
+            ok: false,
+            error: `Backup manifest is corrupt; refusing to write so rollback history is not silently lost.` +
+                (kept ? ` Preserved as ${kept}. Retry to start a fresh history.` : ` Could not preserve it; inspect ${manifestPath(pluginRoot)}.`),
+        };
+    }
+    const manifest = loaded.manifest;
+    const relPath = manifestRelPath(confined, claudeRoot, projectRoot);
+    // After an upgrade the same file may sit under an old-format key; adopt and migrate it
+    let legacyKey = null;
+    let existingEntry = manifest.entries[relPath];
+    if (!existingEntry) {
+        const hit = Object.entries(manifest.entries).find(([, e]) => e.originalPath === confined);
+        if (hit) {
+            legacyKey = hit[0];
+            existingEntry = hit[1];
+        }
+    }
+    let currentContent = "";
+    let currentBytes = Buffer.alloc(0);
+    let existed = true;
     try {
-        fs.writeFileSync(tmpPath, proposedContent, "utf8");
+        currentBytes = fs.readFileSync(confined);
+        currentContent = currentBytes.toString("utf8");
     }
     catch (err) {
-        return { ok: false, error: `Failed to write temp file: ${err}` };
+        // Only ENOENT means "first write"; anything else must not be treated as a new file
+        if (!(0, hookErrors_js_1.isNodeError)(err, "ENOENT")) {
+            return { ok: false, error: `Cannot read current file ${confined}; aborting without changes: ${err instanceof Error ? err.message : err}` };
+        }
+        existed = false;
     }
-    const manifest = readManifest(pluginRoot);
-    const relPath = manifestRelPath(confined, claudeRoot, projectRoot);
-    const existingEntry = manifest.entries[relPath];
-    let currentContent = "";
-    try {
-        currentContent = fs.readFileSync(confined, "utf8");
+    if (opts.expectedSha !== undefined) {
+        const actual = existed ? crypto.createHash("sha256").update(currentBytes).digest("hex") : null;
+        if (actual !== opts.expectedSha) {
+            return { ok: false, error: `Target changed since it was verified; refusing to write ${confined}. Re-run prepare.` };
+        }
     }
-    catch {
-        // File doesn't exist yet — first write
-    }
-    if (existingEntry && currentContent) {
+    if (existingEntry && existed) {
         const currentChecksum = (0, security_js_1.sha256)(currentContent);
         if (currentChecksum !== existingEntry.writtenChecksum) {
             console.warn(`[metamorph] Warning: ${relPath} was manually edited since metamorph's last write. ` +
                 `Treating your version as the new backup point.`);
         }
     }
+    if (existed && (0, security_js_1.sha256)(currentContent) === (0, security_js_1.sha256)(proposedContent)) {
+        return { ok: true, message: `Unchanged: ${relPath}` };
+    }
     let backupPath = null;
-    if (currentContent) {
+    if (existed) {
         const backupDir = path.join(pluginRoot, "backups", path.dirname(relPath));
         fs.mkdirSync(backupDir, { recursive: true });
-        backupPath = path.join(pluginRoot, "backups", relPath + ".metamorph-bak");
-        const backupTmp = backupPath + ".tmp";
+        // Unique per write: a retry or a quarantined manifest can never lose an older backup
+        backupPath = path.join(pluginRoot, "backups", `${relPath}.${Date.now()}-${crypto.randomBytes(4).toString("hex")}.metamorph-bak`);
         try {
-            fs.writeFileSync(backupTmp, currentContent, "utf8");
-            fs.renameSync(backupTmp, backupPath);
+            (0, atomicWrite_js_1.atomicWrite)(backupPath, currentBytes, { mode: 0o600 });
         }
         catch (err) {
-            try {
-                fs.unlinkSync(tmpPath);
-            }
-            catch { /* ignore */ }
             return { ok: false, error: `Failed to write backup: ${err}` };
         }
     }
     const entry = {
         originalPath: confined,
         backupPath,
+        existed,
         runId,
         timestamp: new Date().toISOString(),
         writtenChecksum: (0, security_js_1.sha256)(proposedContent),
     };
     try {
-        fs.renameSync(tmpPath, confined);
+        (0, atomicWrite_js_1.atomicWrite)(confined, proposedContent);
     }
     catch (err) {
-        try {
-            fs.unlinkSync(tmpPath);
-        }
-        catch { /* ignore */ }
+        removeBackup(backupPath);
         return { ok: false, error: `Failed to write file: ${err}` };
     }
     manifest.entries[relPath] = entry;
+    if (legacyKey)
+        delete manifest.entries[legacyKey];
     try {
         writeManifest(pluginRoot, manifest);
     }
     catch (err) {
         (0, hookErrors_js_1.logHookError)(pluginRoot, "write-manifest", err);
-        return {
-            ok: true,
-            message: `Written: ${relPath} (warning: manifest update failed — rollback list may be incomplete)`,
-        };
+        // Make ok:false truthful: undo the target write
+        const reason = err instanceof Error ? err.message : err;
+        try {
+            if (existed)
+                (0, atomicWrite_js_1.atomicWrite)(confined, currentBytes);
+            else
+                fs.unlinkSync(confined);
+        }
+        catch (undoErr) {
+            return {
+                ok: false,
+                error: `File ${confined} was written but the manifest update failed (${reason}) and the automatic undo failed (${undoErr}).` +
+                    (backupPath ? ` Restore manually from backup ${backupPath}.` : " It is a new file; delete it manually."),
+            };
+        }
+        removeBackup(backupPath);
+        return { ok: false, error: `Manifest update failed (${reason}); the write to ${confined} was undone.` };
+    }
+    // Manifest is durable: the superseded backups are no longer referenced
+    if (existingEntry && existingEntry.backupPath !== backupPath) {
+        const old = confineBackup(pluginRoot, existingEntry.backupPath);
+        const stillUsed = Object.values(manifest.entries).some((e) => e.backupPath && confineBackup(pluginRoot, e.backupPath) === old);
+        if (!stillUsed)
+            removeBackup(existingEntry.backupPath);
+    }
+    return { ok: true, message: `Written: ${relPath}` };
+    });
+    function removeBackup(p) {
+        if (!p)
+            return;
+        const safe = (0, security_js_1.confinePath)(p, [path.join(pluginRoot, "backups")]);
+        if (!safe || !safe.endsWith(".metamorph-bak"))
+            return;
+        try {
+            fs.unlinkSync(safe);
+        }
+        catch { /* ignore */ }
     }
     return { ok: true, message: `Written: ${relPath}` };
 }

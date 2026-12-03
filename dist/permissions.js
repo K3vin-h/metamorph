@@ -37,7 +37,9 @@ exports.resolveProjectRoot = resolveProjectRoot;
 exports.localClaudeMdPath = localClaudeMdPath;
 exports.checkWritePermission = checkWritePermission;
 exports.checkReadPermission = checkReadPermission;
+exports.isReadDenied = isReadDenied;
 exports.matchGlob = matchGlob;
+exports.getCategory = getCategory;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 function globToRegex(pattern) {
@@ -167,10 +169,31 @@ function checkWritePermission(resolvedPath, config, claudeRoot, projectRoot = re
     }
     return { allowed: true, reason: "ok" };
 }
-function checkReadPermission(filePath, denyGlobs, claudeRoot) {
+// Normalize to a glob-matchable path relative to claudeRoot (or root-less when outside it).
+// Returns null when no safe form exists, which callers treat as denied (fail closed).
+function normalizeForDeny(filePath, claudeRoot, platform = process.platform) {
+    const posix = path.posix;
+    const clean = (p) => posix.resolve("/", p.replace(/\\/g, "/").replace(/^[A-Za-z]:/, ""));
+    const abs = clean(filePath);
+    const rel = posix.relative(clean(claudeRoot), abs);
+    let candidate = rel.startsWith("..") ? abs.replace(/^\/+/, "") : rel;
+    if (platform === "darwin" || platform === "win32")
+        candidate = candidate.toLowerCase();
+    // matchGlob refuses any ".." substring (even "my..dir"), which would fail open, so such paths are denied
+    return candidate === "" || candidate.includes("..") || candidate.startsWith("/") ? null : candidate;
+}
+// The ONE deny-glob check (glob only, no claudeRoot confinement): fail closed, case-folded on darwin/win32.
+function isReadDenied(filePath, denyGlobs, claudeRoot, platform = process.platform) {
+    const candidate = normalizeForDeny(filePath, claudeRoot, platform);
+    if (candidate === null)
+        return true;
+    const fold = platform === "darwin" || platform === "win32";
+    return (denyGlobs ?? []).some((glob) => matchGlob(fold ? glob.toLowerCase() : glob, candidate));
+}
+function checkReadPermission(filePath, denyGlobs, claudeRoot, platform = process.platform) {
     const rel = path.relative(claudeRoot, filePath);
     if (rel.startsWith(".."))
         return false;
-    return !denyGlobs.some((glob) => matchGlob(glob, rel));
+    return !isReadDenied(filePath, denyGlobs, claudeRoot, platform);
 }
 //# sourceMappingURL=permissions.js.map

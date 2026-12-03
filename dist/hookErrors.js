@@ -37,11 +37,23 @@ exports.logHookError = logHookError;
 exports.isNodeError = isNodeError;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
+const security_js_1 = require("./security.js");
+const MAX_LOG_BYTES = 256 * 1024;
+const KEEP_LINES = 100;
 function logHookError(pluginRoot, context, err) {
-    const msg = `[${new Date().toISOString()}] ${context}: ${err instanceof Error ? err.message : String(err)}\n`;
+    const msg = `[${new Date().toISOString()}] ${context}: ${(0, security_js_1.scrubSecrets)(err instanceof Error ? err.message : String(err))}\n`;
     try {
         const logPath = path.join(pluginRoot, "data", "hook-errors.log");
         fs.mkdirSync(path.dirname(logPath), { recursive: true });
+        try {
+            if (fs.statSync(logPath).size > MAX_LOG_BYTES) {
+                const tail = fs.readFileSync(logPath, "utf8").split("\n").filter(Boolean).slice(-KEEP_LINES);
+                fs.writeFileSync(logPath, tail.join("\n") + "\n", "utf8");
+            }
+        }
+        catch {
+            // No log yet (or unreadable) — append below.
+        }
         fs.appendFileSync(logPath, msg, "utf8");
     }
     catch {

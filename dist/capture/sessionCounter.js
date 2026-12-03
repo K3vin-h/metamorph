@@ -37,6 +37,9 @@ exports.increment = increment;
 exports.getCount = getCount;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
+const atomicWrite_js_1 = require("../atomicWrite.js");
+const fileLock_js_1 = require("../fileLock.js");
+const hookErrors_js_1 = require("../hookErrors.js");
 const counterPath = (pluginRoot) => path.join(pluginRoot, "data", "session-counter.json");
 function read(pluginRoot) {
     const p = counterPath(pluginRoot);
@@ -50,13 +53,23 @@ function read(pluginRoot) {
 function write(pluginRoot, counter) {
     const p = counterPath(pluginRoot);
     fs.mkdirSync(path.dirname(p), { recursive: true });
-    const tmp = p + ".tmp";
-    fs.writeFileSync(tmp, JSON.stringify(counter, null, 2), "utf8");
-    fs.renameSync(tmp, p);
+    (0, atomicWrite_js_1.atomicWrite)(p, JSON.stringify(counter, null, 2));
 }
 const MAX_SEEN_IDS = 2000;
 // Idempotent: returns current count (increments only if sessionId not already seen)
 function increment(pluginRoot, sessionId) {
+    try {
+        return (0, fileLock_js_1.withLock)(counterPath(pluginRoot) + ".lock", () => incrementLocked(pluginRoot, sessionId), { timeoutMs: 10000, staleMs: 30000 });
+    }
+    catch (err) {
+        if (err?.code !== "ELOCKTIMEOUT")
+            throw err;
+        // Skip rather than block the hook; the session is counted on a later run only if re-reported
+        (0, hookErrors_js_1.logHookError)(pluginRoot, "session-counter-lock", err);
+        return read(pluginRoot).count;
+    }
+}
+function incrementLocked(pluginRoot, sessionId) {
     const counter = read(pluginRoot);
     const seenSet = new Set(counter.seenIds);
     if (!seenSet.has(sessionId)) {

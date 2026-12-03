@@ -35,6 +35,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.runSetupCodex = runSetupCodex;
 const fs = __importStar(require("fs"));
+const atomicWrite_js_1 = require("../atomicWrite.js");
 const path = __importStar(require("path"));
 const os = __importStar(require("os"));
 const symlinkPlugin_js_1 = require("./symlinkPlugin.js");
@@ -46,14 +47,22 @@ function upsertCodexMarketplace(marketplaceDir) {
         plugins: [],
     };
     if (fs.existsSync(marketplacePath)) {
+        let parsed;
         try {
-            marketplace = JSON.parse(fs.readFileSync(marketplacePath, "utf8"));
-            if (!Array.isArray(marketplace.plugins))
-                marketplace.plugins = [];
+            parsed = JSON.parse(fs.readFileSync(marketplacePath, "utf8"));
         }
-        catch {
-            // Overwrite corrupt marketplace below.
+        catch (err) {
+            const backup = `${marketplacePath}.bak-${Date.now()}`;
+            fs.copyFileSync(marketplacePath, backup);
+            throw new Error(`${marketplacePath} is not valid JSON (${err.message}). Left untouched; copy saved to ${backup}. Fix or remove it and re-run.`);
         }
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed) ||
+            (parsed.plugins !== undefined && !Array.isArray(parsed.plugins))) {
+            throw new Error(`${marketplacePath} has an unexpected shape (expected an object with a "plugins" array). Left untouched.`);
+        }
+        marketplace = parsed;
+        if (!Array.isArray(marketplace.plugins))
+            marketplace.plugins = [];
     }
     const entry = {
         name: "metamorph",
@@ -74,9 +83,7 @@ function upsertCodexMarketplace(marketplaceDir) {
     else {
         marketplace.plugins.push(entry);
     }
-    const tmp = marketplacePath + ".tmp";
-    fs.writeFileSync(tmp, `${JSON.stringify(marketplace, null, 2)}\n`, "utf8");
-    fs.renameSync(tmp, marketplacePath);
+    (0, atomicWrite_js_1.atomicWrite)(marketplacePath, `${JSON.stringify(marketplace, null, 2)}\n`);
 }
 function runSetupCodex(pluginRoot) {
     const marketplaceDir = path.join(os.homedir(), ".agents", "plugins");

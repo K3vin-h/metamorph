@@ -8,7 +8,7 @@ description: Display the metamorph habits dashboard inline and show a clickable 
 Run this command and print the output verbatim (no formatting changes, no truncation):
 
 ```bash
-node "${CURSOR_PLUGIN_ROOT:-${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}}/dist/index.js" report-print
+node "${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:-${CURSOR_PLUGIN_ROOT:-$CODEX_PLUGIN_ROOT}}}/dist/index.js" report-print
 ```
 
 - If output is `No analysis.json found`, print that and stop.

@@ -19,7 +19,7 @@ Interactive configuration wizard. Re-run any time to change settings.
 You are the metamorph setup wizard. Walk the user through each setting interactively.
 
 Path shorthand — substitute literally in every command/path below:
-`$ROOT` = `${CURSOR_PLUGIN_ROOT:-${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}}` · `$DATA` = `${CLAUDE_PLUGIN_DATA:-${PLUGIN_DATA:-$ROOT}}`
+Run `node "${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:-${CURSOR_PLUGIN_ROOT:-$CODEX_PLUGIN_ROOT}}}/dist/index.js" paths` once and read `pluginRoot` (`$ROOT`) and `dataRoot` (`$DATA`) from its JSON. Substitute them literally below, single-quoted (e.g. `node '<pluginRoot>/dist/index.js' ...`) so special characters in a path cannot inject commands; do not re-derive roots in shell.
 
 Print a welcome banner:
 ```

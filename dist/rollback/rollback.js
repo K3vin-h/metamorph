@@ -44,12 +44,22 @@ const permissions_js_1 = require("../permissions.js");
 const writer_js_1 = require("./writer.js");
 const config_js_1 = require("../config.js");
 const hookErrors_js_1 = require("../hookErrors.js");
+const atomicWrite_js_1 = require("../atomicWrite.js");
 function validateBackupContent(content) {
     const fenceMatches = content.match(/^```/gm) ?? [];
     return fenceMatches.length % 2 === 0;
 }
+const confineBackup = writer_js_1.confineBackup;
+const CORRUPT_MSG = "Backup manifest is corrupt or unreadable; see the hook error log. A preserved copy may exist as manifest.json.corrupt-*.";
 function rollbackList(pluginRoot) {
-    const manifest = (0, writer_js_1.readManifest)(pluginRoot);
+    const loaded = (0, writer_js_1.loadManifest)(pluginRoot);
+    if (loaded.corrupt)
+        return CORRUPT_MSG;
+    const manifest = loaded.manifest;
+    const listRoots = [path.join(os.homedir(), ".claude")];
+    const listProject = (0, permissions_js_1.resolveProjectRoot)();
+    if (listProject)
+        listRoots.push(listProject);
     const entries = Object.entries(manifest.entries);
     if (entries.length === 0)
         return "No backups available.";
@@ -59,7 +69,7 @@ function rollbackList(pluginRoot) {
             lines.push(`  ${relPath} [NEW FILE — no prior version to restore] · Run: ${entry.runId}`);
             continue;
         }
-        const confinedOriginal = (0, security_js_1.confinePath)(entry.originalPath, [path.join(os.homedir(), ".claude")]);
+        const confinedOriginal = (0, security_js_1.confinePath)(entry.originalPath, listRoots);
         let currentChecksum = "";
         try {
             if (!confinedOriginal)
@@ -80,27 +90,46 @@ function rollbackList(pluginRoot) {
     }
     return lines.join("\n");
 }
-async function rollbackFile(pluginRoot, filePath) {
+// expect ({ runId, backupPath }) is verified under the lock so a concurrent write cannot swap the entry.
+async function rollbackFile(pluginRoot, filePath, expect) {
+    return (0, writer_js_1.withManifestLock)(pluginRoot, () => rollbackFileLocked(pluginRoot, filePath, expect));
+}
+function rollbackFileLocked(pluginRoot, filePath, expect) {
     const claudeRoot = path.join(os.homedir(), ".claude");
-    const manifest = (0, writer_js_1.readManifest)(pluginRoot);
+    const loaded = (0, writer_js_1.loadManifest)(pluginRoot);
+    if (loaded.corrupt) {
+        return { ok: false, error: "Backup manifest is corrupt or unreadable; refusing to restore. See the hook error log." };
+    }
+    const manifest = loaded.manifest;
     const config = (0, config_js_1.loadConfig)(pluginRoot);
     let relPath = filePath;
-    let entry = manifest.entries[relPath];
+    // A relative input is resolved against the project root first, so another project's bare key cannot shadow it
+    const relativeFirst = !path.isAbsolute(filePath) && (0, permissions_js_1.resolveProjectRoot)() !== null;
+    let entry = relativeFirst ? undefined : manifest.entries[relPath];
     if (!entry) {
-        const matches = Object.entries(manifest.entries).filter(([k, v]) => v.originalPath === filePath || path.basename(k) === path.basename(filePath));
-        if (matches.length > 1) {
-            return {
-                ok: false,
-                error: `Ambiguous filename — use full path. Matches: ${matches.map(([k]) => k).join(", ")}`,
-            };
+        const roots = [claudeRoot, ...((0, permissions_js_1.resolveProjectRoot)() ? [(0, permissions_js_1.resolveProjectRoot)()] : [])];
+        // A relative path is tried against the project root, then confined; the match must be exact
+        const projectRoot0 = (0, permissions_js_1.resolveProjectRoot)();
+        const asAbs = projectRoot0 && !path.isAbsolute(filePath) ? path.resolve(projectRoot0, filePath) : filePath;
+        const canonical = (0, security_js_1.confinePath)(asAbs, roots);
+        const exact = Object.entries(manifest.entries).filter(([, v]) => v.originalPath === filePath || (canonical !== null && v.originalPath === canonical));
+        // Several entries for one file (e.g. old- and new-format keys): newest wins
+        exact.sort((a, b) => (Date.parse(b[1].timestamp) || 0) - (Date.parse(a[1].timestamp) || 0));
+        if (exact.length > 0) {
+            relPath = exact[0][0];
+            entry = exact[0][1];
         }
-        if (matches.length === 1) {
-            relPath = matches[0][0];
-            entry = matches[0][1];
+        else if (relativeFirst) {
+            entry = manifest.entries[relPath];
         }
     }
     if (!entry) {
-        return { ok: false, error: `No backup found for: ${filePath}` };
+        // Same-named files are only hints: restoring another file's backup would destroy its edits
+        const hints = Object.keys(manifest.entries).filter((k) => path.basename(k) === path.basename(filePath));
+        return { ok: false, error: `No backup found for: ${filePath}` + (hints.length ? `. Entries with the same file name (use the exact key): ${hints.join(", ")}` : "") };
+    }
+    if (expect && (entry.runId !== expect.runId || entry.backupPath !== expect.backupPath)) {
+        return { ok: false, error: `Skipped ${relPath}: entry changed during rollback.` };
     }
     if (!entry.backupPath) {
         return { ok: false, error: `No backup for ${relPath} — metamorph created this file; delete it manually if needed.` };
@@ -117,14 +146,15 @@ async function rollbackFile(pluginRoot, filePath) {
     if (!perm.allowed) {
         return { ok: false, error: `Restore rejected: write permission denied (${perm.reason}) for ${relPath}` };
     }
-    const confinedBackup = (0, security_js_1.confinePath)(entry.backupPath, [pluginRoot]);
+    const confinedBackup = confineBackup(pluginRoot, entry.backupPath);
     if (!confinedBackup) {
-        return { ok: false, error: `Restore rejected: backup path is outside plugin root: ${entry.backupPath}` };
+        return { ok: false, error: `Restore rejected: backup path is not a .metamorph-bak file inside the backups directory: ${entry.backupPath}` };
     }
     if (!fs.existsSync(confinedBackup)) {
         return { ok: false, error: `Backup file not found: ${entry.backupPath}. It may have been deleted externally.` };
     }
-    const backupContent = fs.readFileSync(confinedBackup, "utf8");
+    const backupBytes = fs.readFileSync(confinedBackup);
+    const backupContent = backupBytes.toString("utf8");
     if (!validateBackupContent(backupContent)) {
         return { ok: false, error: `Backup file appears corrupted. Cannot restore safely.` };
     }
@@ -141,40 +171,46 @@ async function rollbackFile(pluginRoot, filePath) {
             return { ok: false, error: `Cannot read current file before restore: ${err instanceof Error ? err.message : err}` };
         }
     }
-    const tmpPath = confinedTarget + ".metamorph-restore-tmp";
     try {
-        fs.writeFileSync(tmpPath, backupContent, "utf8");
-        fs.renameSync(tmpPath, confinedTarget);
+        (0, atomicWrite_js_1.atomicWrite)(confinedTarget, backupBytes);
     }
     catch (err) {
-        try {
-            fs.unlinkSync(tmpPath);
-        }
-        catch { /* ignore */ }
         return { ok: false, error: `Failed to restore: ${err}` };
     }
     delete manifest.entries[relPath];
-    const manifestPath = path.join(pluginRoot, "backups", "manifest.json");
-    fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
-    const tmp = manifestPath + ".tmp";
-    fs.writeFileSync(tmp, JSON.stringify(manifest, null, 2), "utf8");
-    fs.renameSync(tmp, manifestPath);
+    try {
+        (0, writer_js_1.writeManifest)(pluginRoot, manifest);
+    }
+    catch (err) {
+        (0, hookErrors_js_1.logHookError)(pluginRoot, "write-manifest", err);
+        return { ok: false, error: `Restored ${relPath} but the manifest update failed: ${err instanceof Error ? err.message : err}` };
+    }
+    // Best-effort cleanup of the now-unreferenced backup (confinedBackup is inside backups/)
+    if (!Object.values(manifest.entries).some((e) => e.backupPath && confineBackup(pluginRoot, e.backupPath) === confinedBackup)) {
+        try {
+            fs.unlinkSync(confinedBackup);
+        }
+        catch { /* ignore */ }
+    }
     return { ok: true, message: `Restored: ${relPath} from backup (run ${entry.runId})` };
 }
 async function rollbackRun(pluginRoot, runId) {
-    const manifest = (0, writer_js_1.readManifest)(pluginRoot);
+    const loaded = (0, writer_js_1.loadManifest)(pluginRoot);
+    if (loaded.corrupt)
+        return CORRUPT_MSG;
+    const manifest = loaded.manifest;
     const lines = [`Rollback for run: ${runId}`, ""];
     const runEntries = Object.entries(manifest.entries).filter(([, e]) => e.runId === runId);
     if (runEntries.length === 0) {
         return `No backups found for run: ${runId}`;
     }
     for (const [relPath, entry] of runEntries) {
-        const confinedBackup = entry.backupPath ? (0, security_js_1.confinePath)(entry.backupPath, [pluginRoot]) : null;
+        const confinedBackup = entry.backupPath ? confineBackup(pluginRoot, entry.backupPath) : null;
         if (!confinedBackup || !fs.existsSync(confinedBackup)) {
             lines.push(`  SKIP ${relPath} — backup not found (may have been superseded)`);
             continue;
         }
-        const result = await rollbackFile(pluginRoot, relPath);
+        const result = await rollbackFile(pluginRoot, relPath, { runId: entry.runId, backupPath: entry.backupPath });
         if (result.ok) {
             lines.push(`  OK   ${relPath} — restored`);
         }

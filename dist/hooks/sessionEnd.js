@@ -60,9 +60,12 @@ async function sessionEnd(pluginRoot, claudeRoot) {
     const sessionId = (0, sessionId_js_1.resolveSessionId)();
     const failures = [];
     let newSessions = 0;
+    let cacheChanged = false; // new, changed or purged sessions: analysis and report must be recomputed
     await runStage(pluginRoot, "updateCache", async () => {
-        const { updateCache } = await Promise.resolve().then(() => __importStar(require("../capture/incrementalCache.js")));
-        newSessions = await updateCache(pluginRoot, claudeRoot, sessionId);
+        const { updateCacheDetailed } = await Promise.resolve().then(() => __importStar(require("../capture/incrementalCache.js")));
+        const result = await updateCacheDetailed(pluginRoot, claudeRoot);
+        newSessions = result.newSessions;
+        cacheChanged = result.changed;
     }, failures);
     let count = 0;
     await runStage(pluginRoot, "increment", async () => {
@@ -70,7 +73,7 @@ async function sessionEnd(pluginRoot, claudeRoot) {
         count = increment(pluginRoot, sessionId);
     }, failures);
     let analysis = null;
-    if (newSessions > 0) {
+    if (cacheChanged) {
         await runStage(pluginRoot, "runAnalysis", async () => {
             const { runAnalysis } = await Promise.resolve().then(() => __importStar(require("../analyze/analyzer.js")));
             analysis = await runAnalysis(pluginRoot, claudeRoot);
@@ -79,7 +82,7 @@ async function sessionEnd(pluginRoot, claudeRoot) {
     if (!analysis) {
         analysis = loadAnalysisFromDisk(pluginRoot);
     }
-    if (analysis && newSessions > 0) {
+    if (analysis && cacheChanged) {
         const currentAnalysis = analysis;
         await Promise.all([
             runStage(pluginRoot, "deriveStyleProfile", async () => {

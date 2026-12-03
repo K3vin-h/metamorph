@@ -37,6 +37,8 @@ exports.resolveDataRoot = resolveDataRoot;
 exports.ensurePersistentData = ensurePersistentData;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
+const { atomicWrite } = require("./atomicWrite.js");
+const crypto = require("crypto");
 function copyPathIfMissing(src, dest) {
     if (!fs.existsSync(src))
         return;
@@ -116,21 +118,84 @@ function resolveDataRoot(pluginRoot) {
         const publisher = parts[cacheIdx + 1];
         const name = parts[cacheIdx + 2];
         const dataDir = [...parts.slice(0, cacheIdx), 'data', `${publisher}-${name}`].join(path.sep);
-        if (fs.existsSync(dataDir))
-            return dataDir;
+        return dataDir; // ensurePersistentData creates it; never strand history in a version dir
     }
     return pluginRoot;
+}
+const isValidEntry = (e) => e && typeof e === "object" && typeof e.originalPath === "string" && typeof e.runId === "string" &&
+    (typeof e.backupPath === "string" || e.backupPath === null);
+const readEntries = (file) => {
+    try {
+        const m = JSON.parse(fs.readFileSync(file, "utf8"));
+        return m && typeof m.entries === "object" && !Array.isArray(m.entries) ? m.entries ?? {} : {};
+    }
+    catch {
+        return {};
+    }
+};
+// Repoint a backup path from the old version dir to the copy in the data root (only when that copy exists).
+function rebaseEntry(entry, oldBackups, newBackups) {
+    if (typeof entry.backupPath !== "string")
+        return entry;
+    const rel = path.relative(path.resolve(oldBackups), path.resolve(entry.backupPath));
+    if (!rel || rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel))
+        return entry;
+    const moved = path.join(newBackups, rel);
+    try {
+        const src = fs.readFileSync(entry.backupPath);
+        // Old-format names are fixed, so a same-named file may belong to another version: point at it only
+        // when the bytes are identical, else keep this entry's own bytes under a unique name.
+        if (fs.existsSync(moved) && fs.readFileSync(moved).equals(src))
+            return { ...entry, backupPath: moved };
+        const unique = path.join(newBackups, `${rel.replace(/\.metamorph-bak$/, "")}.${Date.now()}-${crypto.randomBytes(4).toString("hex")}.metamorph-bak`);
+        fs.mkdirSync(path.dirname(unique), { recursive: true });
+        fs.copyFileSync(entry.backupPath, unique, fs.constants.COPYFILE_EXCL);
+        fs.chmodSync(unique, 0o600);
+        return { ...entry, backupPath: unique };
+    }
+    catch {
+        return entry; // source unreadable or copy failed: fail closed
+    }
+}
+// Merge every candidate's manifest (each version dir ships an empty one, so "first wins" loses history).
+// Existing data-root entries win; otherwise the newest timestamp per key (missing = oldest) wins.
+function mergeManifests(dataRoot, existing, candidates) {
+    const newBackups = path.join(dataRoot, "backups");
+    const merged = { ...existing };
+    const ts = (e) => Date.parse(e.timestamp) || 0;
+    const fromCandidates = {};
+    for (const candidate of candidates) {
+        const oldBackups = path.join(candidate, "backups");
+        for (const [key, e] of Object.entries(readEntries(path.join(oldBackups, "manifest.json")))) {
+            if (!isValidEntry(e) || Object.hasOwn(existing, key))
+                continue;
+            const entry = rebaseEntry(e, oldBackups, newBackups);
+            if (!fromCandidates[key] || ts(entry) > ts(fromCandidates[key]))
+                fromCandidates[key] = entry;
+        }
+    }
+    Object.assign(merged, fromCandidates);
+    if (Object.keys(merged).length > 0)
+        atomicWrite(path.join(newBackups, "manifest.json"), JSON.stringify({ entries: merged }, null, 2), { mode: 0o600 });
 }
 function ensurePersistentData(pluginRoot, dataRoot) {
     fs.mkdirSync(dataRoot, { recursive: true });
     if (path.resolve(pluginRoot) === path.resolve(dataRoot))
         return;
-    for (const candidate of runtimeCandidates(pluginRoot)) {
+    // One-time migration from sibling version dirs; the marker stops deleted files resurrecting
+    const marker = path.join(dataRoot, ".migrated");
+    if (fs.existsSync(marker))
+        return;
+    const existingEntries = readEntries(path.join(dataRoot, "backups", "manifest.json"));
+    const candidates = runtimeCandidates(pluginRoot);
+    for (const candidate of candidates) {
         copyPathIfMissing(path.join(candidate, "config.jsonc"), path.join(dataRoot, "config.jsonc"));
         copyPathIfMissing(path.join(candidate, "data"), path.join(dataRoot, "data"));
         copyPathIfMissing(path.join(candidate, "suggestions"), path.join(dataRoot, "suggestions"));
         copyPathIfMissing(path.join(candidate, "backups"), path.join(dataRoot, "backups"));
         // report.md is always generated from analysis.json — never copy a stale bundle copy
     }
+    mergeManifests(dataRoot, existingEntries, candidates);
+    fs.writeFileSync(marker, new Date().toISOString(), "utf8");
 }
 //# sourceMappingURL=runtime.js.map

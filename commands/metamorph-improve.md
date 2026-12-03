@@ -18,11 +18,11 @@ Approve or reject a pending improvement suggestion.
 ```
 
 Path shorthand — substitute literally in every command/path below:
-`$ROOT` = `${CURSOR_PLUGIN_ROOT:-${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT}}}` · `$DATA` = `${CLAUDE_PLUGIN_DATA:-${PLUGIN_DATA:-$ROOT}}`
+Run `node "${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:-${CURSOR_PLUGIN_ROOT:-$CODEX_PLUGIN_ROOT}}}/dist/index.js" paths` once and read `pluginRoot` (`$ROOT`) and `dataRoot` (`$DATA`) from its JSON. Substitute them literally below, single-quoted (e.g. `node '<pluginRoot>/dist/index.js' ...`) so special characters in a path cannot inject commands; do not re-derive roots in shell.
 
 ## What happens on approval
 
-The CLI applies the diff to a temp copy, validates it (frontmatter keys, balanced code fences), backs up the current file to `$DATA/backups/`, then writes atomically and updates the backup manifest. Validation failure leaves the original untouched.
+The suggestion must have been through `improve-review`. The CLI re-applies the patch in memory, refuses if the target or patch changed since prepare/review, validates the result (frontmatter keys, balanced code fences), backs up the current file to `$DATA/backups/`, then writes atomically and updates the backup manifest. Any failure leaves the original untouched.
 
 ---
 

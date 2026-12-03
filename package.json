@@ -14,5 +14,20 @@
     "test:package": "node --test tests/packageValidation.test.js",
     "test:smoke": "node --test tests/pluginStructure.test.js"
   },
+  "files": [
+    "dist",
+    "agents",
+    "commands",
+    "docs",
+    "hooks",
+    "codex-skills",
+    ".claude-plugin",
+    ".codex-plugin",
+    ".cursor-plugin",
+    "config.jsonc",
+    "backups/manifest.json",
+    "README.md",
+    "LICENSE"
+  ],
   "license": "MIT"
 }

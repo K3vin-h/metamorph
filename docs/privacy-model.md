@@ -1,6 +1,6 @@
 # Privacy Model
 
-What metamorph reads, what it deliberately doesn't, and how it protects you. metamorph is local-first and privacy-first: observation and measurement run entirely on your machine, with no network calls and no telemetry. The only moment it talks to the model is when you explicitly request an improvement — and even then, everything is sanitized first.
+What metamorph reads, what it deliberately doesn't, and how it protects you. metamorph is local-first and privacy-first: observation, scoring, and reports run entirely on your machine, with no network calls and no telemetry. The only moment file content reaches a model is when you explicitly run `/metamorph` — and the context it prepares is sanitized and truncated first.
 
 A **transcript** is the session log your tool keeps, one event per line. **Metadata** is a description of something rather than its contents ("a `.ts` file was read" is metadata; the file's code is the data). A **glob** is a filename pattern: `*` matches anything except a slash, `**` matches anything including slashes, so `**/*.env` matches any `.env` file anywhere.
 
@@ -10,16 +10,18 @@ The central setting is `read.transcripts` in `config.jsonc`. It controls how muc
 
 | Setting | What metamorph keeps | Best for |
 |---------|----------------------|----------|
-| `full` | Tool names **plus** their inputs — but every text value passes through the secret-remover first | Most accurate scores, most confident flags |
+| `full` | Tool names **plus** their inputs — scrubbed first (see "Tool-input scrubbing" below) | Most accurate scores, most confident flags |
 | `redacted` *(default)* | **Metadata only** — tool name, file extensions, a hashed path fingerprint, the category of a shell command, and which agent/skill was used. Never the actual contents. | Strong privacy that's still useful |
-| `off` | **Nothing** — no tool events are recorded | Maximum privacy |
+| `off` | **Nothing** — no tool events or agent call mappings are recorded | Maximum privacy |
 
 What `redacted` trades away is the real value, replaced by a harmless summary:
 
-- `extractFileExtensions` keeps the file *type* you touched (`.ts`), not the path.
+- `extractFileExtensions` keeps the file *type* you touched (`.ts`), not the path. Only extensions on a short allowlist of common file types are kept (`.env` and unknown suffixes are not), and from a shell command only path-like tokens are considered (never URLs, `key=value` or `header:value` text).
 - `hashPathStem` keeps a scrambled fingerprint of the path, not the readable path.
 - `detectCommandCategory` keeps the *category* of a shell command ("git command"), not the command.
 - `extractAgentId` / `extractSkillId` keep *which* agent or skill ran, not what was passed to it.
+
+Tool events come only from assistant `tool_use` blocks; message text and tool results are not stored as tool events. When `read.mistakeTracking` is on, short mistake events are also kept: in `redacted` mode just "after <tool>: user fix", in `full` mode a brief summary of the user's correction. Codex `function_call` and `apply_patch` entries are normalized into the same tool-use events (`dist/capture/transcriptLine.js`).
 
 Because `redacted` and `off` can't see real tool activity, the scorer becomes more cautious and marks some findings as low-confidence — see [scoring-model.md](scoring-model.md).
 
@@ -39,12 +41,34 @@ Two details make this hard to bypass:
 - The matcher (`matchGlob`) rejects any path containing `..` (the directory-climb trick) and rejects absolute paths.
 - `checkReadPermission` rejects any path pointing outside `~/.claude`. metamorph stays in its lane.
 
+Deny globs are applied to more than plain file reads (`dist/privacy.js`):
+
+- **Skill-path reads.** A `Read` of a skill file is checked against the deny globs (`isSkillReadDenied`) before the skill is credited. A path that cannot be put in a safe form, including one whose directory name contains a literal `..` (such as `my..dir`), is treated as denied.
+- **Codex `apply_patch` targets.** Patches are recognised by content (an `apply_patch` call, or a `Bash`/shell call containing a patch). The whole event is dropped when any target is denied, relative, outside `~/.claude`, or when a header line is unparseable or the input is too large to inspect. Other tools (Agent, Write, ...) keep their event, with any patch-looking string replaced by `[REDACTED]`.
+
+## Tool-input scrubbing (`full` mode)
+
+In `full` mode each stored tool input is scrubbed recursively (`scrubValue`):
+
+- Every string goes through `scrubSecrets`, then is clipped. The scrub runs first so a clip cannot leave a partial secret that the patterns no longer match.
+- Nesting is limited to 6 levels, cycles are tolerated, and the total string size per input is capped at 20,000 characters; anything beyond is replaced with `[truncated]`.
+- Values under sensitive keys (`password`, `secret`, `token`, `api_key`, `authorization`, `cookie`, `credentials`, `private_key`, and camelCase forms such as `accessToken`) are replaced with `[REDACTED]` whatever they contain.
+
+## The profile cache
+
+`data/profile.json` caches one parsed profile per session so unchanged transcripts are not re-read (`dist/capture/incrementalCache.js`).
+
+- Each entry is fingerprinted by transcript path, modification time, and size; a changed transcript is re-parsed and replaces its old data.
+- The cache records the privacy settings it was built under: the transcript mode, a hash of the deny globs, `read.mistakeTracking`, and a schema version. When any of these changes (or an old cache has no fingerprints), the cache is cleared and rebuilt, and derived files that may hold older, less-private data are deleted first: `improve-context-*.json`/`.txt`, `patch-*.json`, `proposed-*.md`, `suggestions/*.record.json` and `suggestions/*.diff` (pending suggestions can be regenerated), `profile.json.corrupt`, and leftover temporary files.
+- History is kept when a transcript disappears (for example because the host pruned its logs). Only the 500 most recent sessions, ranked by transcript modification time, are retained.
+- Updates are serialized by a file lock (`profile.json.lock`) and written with `atomicWrite` (random exclusive temporary file, then rename). The session counter (`session-counter.json`) uses the same two mechanisms. If the cache lock cannot be taken within 20 seconds the run is skipped and logged; the next run picks up the missed sessions.
+
 ## Secret scrubbing
 
 Even when reading is allowed, metamorph scrubs secrets from the text before storing it or showing it to the model. `scrubSecrets` (in `dist/security.js`) finds secret-shaped strings and replaces them with `[REDACTED]`. It matches patterns including:
 
 - API keys and tokens (`sk`, `api_key`, `token`, `secret`, `bearer`, etc.)
-- `.env`-style `NAME=value` lines
+- `.env`-style `NAME=value` lines (also when prefixed by a diff `+` or `-`)
 - Bearer tokens in headers
 - AWS keys (`AKIA…`, `ASIA…`, `AROA…`)
 - GitHub tokens (`ghp_…`, `gho_…`, …)
@@ -52,7 +76,9 @@ Even when reading is allowed, metamorph scrubs secrets from the text before stor
 - npm login tokens
 - Google API keys (`AIza…`)
 - JWTs (always start with `eyJ`)
-- Private-key blocks (`-----BEGIN … PRIVATE KEY-----`)
+
+Scrubbing is best-effort pattern matching, not a guarantee.
+- Private-key blocks (`-----BEGIN … PRIVATE KEY-----`), including blocks with no algorithm prefix and truncated blocks with no `END` line
 
 ## Prompt-injection defense
 
@@ -71,8 +97,9 @@ Two defenses handle this, both in `dist/security.js`:
 
 When metamorph prepares an improvement (`buildContext`), file content always runs through all three in order: **scrub secrets → strip directives → wrap untrusted.** Your feedback notes get the same treatment (`wrapUserSnippet`), and mistake summaries are secret-scrubbed once more at write time, before they ever touch `mistake-feedback.jsonl` on disk.
 
-## What never leaves your machine
+## What leaves your machine
 
-- No transcript, file, score, or report is ever uploaded to any server or the internet.
-- The coding model is involved only when you run `/metamorph`, and even then it sees only the cleaned up output from `improve-context-*.json` — never your raw files.
+- Observation, scoring, and reports are local. No transcript, score, or report is uploaded by metamorph, and it makes no network calls and sends no telemetry.
+- When you run `/metamorph`, the prepared `improve-context-*.json` (sanitized and truncated file content, flagged sections, feedback, and mistake summaries) is handed to the model you selected so it can draft a patch. That is the one point where file-derived text reaches a model, and it goes wherever that model runs.
+- The patch step may also read the original target file (`originalPath`) to copy exact `old` text; the model is told never to rewrite the whole file. Keep denied files out of agent, skill, and `CLAUDE.md` content you put under improvement.
 - Your settings, backups, and approval history are plain files on your machine, and you can review them anytime.

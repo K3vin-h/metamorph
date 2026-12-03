@@ -34,6 +34,7 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.filterTranscriptEvent = filterTranscriptEvent;
+exports.isSkillReadDenied = isSkillReadDenied;
 const crypto = __importStar(require("crypto"));
 const path = __importStar(require("path"));
 const security_js_1 = require("./security.js");
@@ -49,13 +50,30 @@ function detectCommandCategory(command) {
     }
     return "other";
 }
+// Allowlist: only well-known file types are stored, so no secret fragment can pose as an extension.
+const KNOWN_EXTENSIONS = new Set(("ts tsx js jsx mjs cjs json jsonc md mdx py rb go rs java kt kts c h cc cpp hpp cs php sh bash zsh yml yaml toml ini " +
+    "html css scss sass less sql txt csv tsv xml lock gz tgz zip svg png jpg jpeg gif webp pdf ipynb swift vue svelte lua r scala dart ex exs " +
+    "tf proto graphql gradle log").split(" ").map((e) => "." + e));
+function extOf(token) {
+    const ext = path.extname(token).toLowerCase();
+    return KNOWN_EXTENSIONS.has(ext) ? ext : null;
+}
+// Only plain file-path-looking tokens count: never URLs, key=value or auth-looking text.
 function extractFileExtensions(input) {
     const exts = new Set();
-    const filePath = input.file_path ?? input.path ?? input.command;
-    if (typeof filePath === "string") {
-        const ext = path.extname(filePath);
-        if (ext)
-            exts.add(ext.toLowerCase());
+    const add = (t) => {
+        const e = extOf(t);
+        if (e)
+            exts.add(e);
+    };
+    const filePath = input.file_path ?? input.path;
+    if (typeof filePath === "string")
+        add(filePath);
+    else if (typeof input.command === "string") {
+        for (const tok of input.command.split(/\s+/)) {
+            if (tok && !tok.startsWith("-") && !/[:=]/.test(tok) && (0, security_js_1.scrubSecrets)(tok) === tok)
+                add(tok.replace(/^["'`(]+|["'`);,]+$/g, ""));
+        }
     }
     return [...exts];
 }
@@ -84,7 +102,109 @@ function attachToolMetadata(event, toolName, input, filePath) {
         event.skillId = (0, skillPath_js_1.extractSkillIdFromPath)(filePath);
     }
 }
-function filterTranscriptEvent(line, sessionId, mode, denyGlobs, claudeRoot) {
+const MAX_SCRUB_DEPTH = 6;
+const MAX_SCRUB_CHARS = 20000;
+// Recursively scrub strings in nested inputs; caps depth and total string size, tolerates cycles.
+const SENSITIVE_KEY = /(^|[_-])(pass(word)?|passwd|secret|token|api[_-]?key|auth(orization)?|cookie|credentials?|private[_-]?key)$/i;
+// camelCase keys (accessToken, dbPassword) are split into segments before matching
+const isSensitiveKey = (k) => SENSITIVE_KEY.test(k) || SENSITIVE_KEY.test(k.replace(/([a-z0-9])([A-Z])/g, "$1_$2"));
+function scrubValue(value, budget = { left: MAX_SCRUB_CHARS }, depth = 0, seen = new WeakSet()) {
+    if (typeof value === "string") {
+        // Scrub first, then clip: clipping first could leave a partial secret the patterns no longer match.
+        // The pre-clip keeps scrubbing cheap for huge strings; its margin is far beyond what survives the final clip.
+        const scrubbed = (0, security_js_1.scrubSecrets)(value.slice(0, Math.max(budget.left, 0) + 100000));
+        const left = budget.left;
+        budget.left -= value.length;
+        return scrubbed.length > left ? scrubbed.slice(0, Math.max(left, 0)) + "[truncated]" : scrubbed;
+    }
+    if (value === null || typeof value !== "object")
+        return value;
+    if (depth >= MAX_SCRUB_DEPTH || seen.has(value) || budget.left <= 0)
+        return "[truncated]";
+    seen.add(value);
+    if (Array.isArray(value))
+        return value.map((v) => scrubValue(v, budget, depth + 1, seen));
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+        // defineProperty so a "__proto__" key stays an own property instead of replacing the prototype
+        Object.defineProperty(out, (0, security_js_1.scrubSecrets)(k), {
+            value: isSensitiveKey(k) ? "[REDACTED]" : scrubValue(v, budget, depth + 1, seen),
+            enumerable: true, writable: true, configurable: true,
+        });
+    }
+    return out;
+}
+// Alias: skill reads, patch targets, file reads and definitions all share permissions.isReadDenied.
+function isSkillReadDenied(...args) {
+    return (0, permissions_js_1.isReadDenied)(...args);
+}
+const PATCH_HEADER = /^\s*\*\*\*\s*(?:(?:Add|Update|Delete)\s+File|Move\s+to)\s*:\s*(.+?)\s*$/i;
+const PATCH_LIKE_LINE = /^\s*\*\*\*.*\b(?:File|Move|Add|Update|Delete)\b/i;
+const PATCH_BEGIN = /\*\*\*\s*Begin\s+Patch/i;
+const END_OF_FILE = /^\s*\*\*\*\s*End\s+of\s+File/i;
+const MAX_PATCH_STRINGS = 2000;
+// Every string anywhere in a tool input (bounded). out.capped is set when a cap is hit so callers fail closed.
+function collectStrings(value, out = [], depth = 0) {
+    if (out.length >= MAX_PATCH_STRINGS || depth > MAX_SCRUB_DEPTH + 2) {
+        out.capped = true;
+        return out;
+    }
+    if (typeof value === "string")
+        out.push(value);
+    else if (Array.isArray(value))
+        value.forEach((v) => collectStrings(v, out, depth + 1));
+    else if (value && typeof value === "object")
+        Object.values(value).forEach((v) => collectStrings(v, out, depth + 1));
+    return out;
+}
+// Only these tools can carry a real patch; for them a suspicious input drops the whole event.
+const isPatchCapableTool = (toolName) => toolName === "apply_patch" || toolName === "Bash" || /^shell/i.test(toolName);
+const looksLikePatch = (text) => PATCH_BEGIN.test(text) || text.split(/\r?\n/).some((l) => PATCH_LIKE_LINE.test(l) && !END_OF_FILE.test(l));
+// For other tools (Agent, Write, ...) keep the event but blank any patch-looking string, so a quoted
+// patch or a "*** Update the README file" prompt neither leaks nor costs the agent/skill metadata.
+function redactPatchStrings(value, depth = 0, seen = new WeakSet()) {
+    if (typeof value === "string")
+        return looksLikePatch(value) ? "[REDACTED]" : value;
+    if (value === null || typeof value !== "object")
+        return value;
+    if (depth > MAX_SCRUB_DEPTH + 2 || seen.has(value))
+        return "[truncated]";
+    seen.add(value);
+    if (Array.isArray(value))
+        return value.map((v) => redactPatchStrings(v, depth + 1, seen));
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+        Object.defineProperty(out, k, { value: redactPatchStrings(v, depth + 1, seen), enumerable: true, writable: true, configurable: true });
+    }
+    return out;
+}
+// Patches are detected by content, whatever the tool (apply_patch, shell heredoc, Bash, ...).
+// True when the event must be dropped: a target is relative, outside claudeRoot or denied (same rule
+// as Claude Edit/Write), or a header line is malformed/missing.
+function isPatchDenied(toolName, input, denyGlobs, claudeRoot) {
+    if (!isPatchCapableTool(toolName))
+        return false;
+    const strings = collectStrings(input);
+    if (strings.capped)
+        return true; // cannot inspect everything: fail closed
+    const text = strings.join("\n");
+    const lines = text.split(/\r?\n/);
+    const isPatch = toolName === "apply_patch" || PATCH_BEGIN.test(text) || lines.some((l) => PATCH_LIKE_LINE.test(l) && !END_OF_FILE.test(l));
+    if (!isPatch)
+        return false;
+    const targets = [];
+    for (const line of lines) {
+        if (!PATCH_LIKE_LINE.test(line) || END_OF_FILE.test(line))
+            continue;
+        const m = PATCH_HEADER.exec(line);
+        if (!m)
+            return true; // looks like a header but does not parse: fail closed
+        targets.push(m[1]);
+    }
+    return targets.length === 0 || targets.some((t) => !path.isAbsolute(t) || !(0, permissions_js_1.checkReadPermission)(t, denyGlobs, claudeRoot));
+}
+// stats (optional): non-object content blocks are counted in stats.skippedLines
+function filterTranscriptEvent(line, sessionId, mode, denyGlobs, claudeRoot, stats) {
     if (mode === "off")
         return [];
     if (line.role !== "assistant" || !Array.isArray(line.content))
@@ -92,22 +212,28 @@ function filterTranscriptEvent(line, sessionId, mode, denyGlobs, claudeRoot) {
     const events = [];
     const timestamp = line.timestamp ?? new Date().toISOString();
     for (const block of line.content) {
+        if (typeof block !== "object" || block === null) {
+            if (stats)
+                stats.skippedLines = (stats.skippedLines ?? 0) + 1;
+            continue;
+        }
         if (block.type !== "tool_use" || typeof block.name !== "string")
             continue;
         const toolName = block.name;
         const input = block.input ?? {};
         const filePath = input.file_path ?? input.path;
+        if (isPatchDenied(toolName, input, denyGlobs, claudeRoot))
+            continue;
         if (typeof filePath === "string") {
             const isSkillPathRead = toolName === "Read" && !!(0, skillPath_js_1.extractSkillIdFromPath)(filePath);
-            if (!isSkillPathRead && !(0, permissions_js_1.checkReadPermission)(filePath, denyGlobs, claudeRoot)) {
+            const denied = isSkillPathRead
+                ? isSkillReadDenied(filePath, denyGlobs, claudeRoot)
+                : !(0, permissions_js_1.checkReadPermission)(filePath, denyGlobs, claudeRoot);
+            if (denied)
                 continue;
-            }
         }
         if (mode === "full") {
-            const scrubbedInput = {};
-            for (const [k, v] of Object.entries(input)) {
-                scrubbedInput[k] = typeof v === "string" ? (0, security_js_1.scrubSecrets)(v) : v;
-            }
+            const scrubbedInput = scrubValue(isPatchCapableTool(toolName) ? input : redactPatchStrings(input));
             const event = { sessionId, toolName, timestamp, toolInput: scrubbedInput };
             attachToolMetadata(event, toolName, input, filePath);
             events.push(event);
@@ -118,8 +244,9 @@ function filterTranscriptEvent(line, sessionId, mode, denyGlobs, claudeRoot) {
         if (typeof filePath === "string") {
             event.pathStems = [hashPathStem(filePath)];
         }
-        if (toolName === "Bash" && typeof input.command === "string") {
-            event.commandCategory = detectCommandCategory(input.command);
+        const cmdText = Array.isArray(input.command) ? input.command.join(" ") : input.command;
+        if ((toolName === "Bash" || toolName === "shell") && typeof cmdText === "string") {
+            event.commandCategory = detectCommandCategory(cmdText);
         }
         attachToolMetadata(event, toolName, input, filePath);
         events.push(event);

@@ -35,6 +35,30 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.resolveSessionId = resolveSessionId;
 const fs = __importStar(require("fs"));
+const MAX_STDIN_BYTES = 64 * 1024;
+// Read at most MAX_STDIN_BYTES from fd 0 without blocking on a host that keeps stdin open.
+function readStdinBounded() {
+    const chunks = [];
+    let total = 0;
+    const buf = Buffer.alloc(8192);
+    for (let i = 0; i < 64 && total < MAX_STDIN_BYTES; i++) {
+        let n;
+        try {
+            n = fs.readSync(0, buf, 0, buf.length, null);
+        }
+        catch (err) {
+            if (err.code === "EAGAIN" || err.code === "EOF")
+                break;
+            throw err;
+        }
+        if (n === 0)
+            break;
+        chunks.push(Buffer.from(buf.subarray(0, n)));
+        total += n;
+    }
+    // Oversized input is not a valid hook payload; truncated JSON fails to parse and falls back.
+    return Buffer.concat(chunks).toString("utf8");
+}
 /** Stable session id for warm-up counting across Claude Code, Cursor, and Codex hooks. */
 function resolveSessionId() {
     if (process.env.CLAUDE_SESSION_ID) {
@@ -48,7 +72,7 @@ function resolveSessionId() {
     }
     try {
         if (!process.stdin.isTTY) {
-            const raw = fs.readFileSync(0, "utf8").trim();
+            const raw = readStdinBounded().trim();
             if (raw) {
                 const payload = JSON.parse(raw);
                 if (typeof payload.session_id === "string" && payload.session_id.length > 0) {

@@ -61,7 +61,7 @@ test("dead sections are suppressed below 5 invocations", () => {
   assert.ok(!hasFlag(result, "low-confidence-dead-section"));
 });
 
-test("dead section flagged high-confidence in full mode at 5+ invocations", () => {
+test("dead section flagged in full mode at 5+ invocations (low confidence, no-evidence)", () => {
   const result = scoreTarget(
     makeData({ invocations: 5, sections: ["## Security"], rawContent: "## Security\nstuff" }),
     TOTALS,
@@ -69,6 +69,9 @@ test("dead section flagged high-confidence in full mode at 5+ invocations", () =
     "agent",
   );
   assert.ok(hasFlag(result, "dead-section"));
+  const flag = result.flags.find((f) => f.type === "dead-section");
+  assert.equal(flag.confidence, "low");
+  assert.equal(flag.evidence, "no-evidence");
 });
 
 test("dead section downgraded to low-confidence in redacted mode", () => {
