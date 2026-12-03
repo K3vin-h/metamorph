@@ -25,6 +25,8 @@ All notable changes to this project are documented here, following [Keep a Chang
 - Plugin root lookup order is `CLAUDE_PLUGIN_ROOT`, `PLUGIN_ROOT`, `CURSOR_PLUGIN_ROOT`, `CODEX_PLUGIN_ROOT`; an empty value falls through.
 - Data migration into the persistent data folder runs once (`.migrated` marker).
 - `cursorRoot` and `codexRoot` are only honored inside the home directory.
+- Config, `analysis.json`, `report.md`, style profile, Codex marketplace and improver files are written with `atomicWrite` instead of plain writes or a fixed `.tmp` name.
+- `hooks/hooks.json` now falls back through `CURSOR_PLUGIN_ROOT` and `CODEX_PLUGIN_ROOT` too, matching `dist/index.js` and the slash commands.
 - Docs no longer mention a TypeScript source; `dist/` is the hand-maintained source.
 
 ### Fixed

@@ -17,8 +17,8 @@ Every manifest lists the **same version number**. An automated test, `tests/pack
 Each hooks file runs the same command, with a host-specific way of naming the install location. `hooks/hooks.json` (Claude Code and Codex) uses:
 
 ```
-node "${CLAUDE_PLUGIN_ROOT:-$PLUGIN_ROOT}/dist/index.js" session-start    # when a session begins
-node "${CLAUDE_PLUGIN_ROOT:-$PLUGIN_ROOT}/dist/index.js" session-end      # when a session ends
+node "${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:-${CURSOR_PLUGIN_ROOT:-$CODEX_PLUGIN_ROOT}}}/dist/index.js" session-start    # when a session begins
+node "${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:-${CURSOR_PLUGIN_ROOT:-$CODEX_PLUGIN_ROOT}}}/dist/index.js" session-end      # when a session ends
 ```
 
 `hooks/cursor-hooks.json` uses `${CURSOR_PLUGIN_ROOT}` instead.

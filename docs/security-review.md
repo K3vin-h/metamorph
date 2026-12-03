@@ -88,7 +88,7 @@ The strongest protection isn't a single check — it's the shape of the whole sy
 If you change the code, keep these true:
 
 - [ ] Any new "write a file" path goes through `confinePath` **and** `checkWritePermission`.
-- [ ] Any file that matters for correctness or rollback is written with `atomicWrite` (not `writeFileSync`), and read-modify-write of shared state is wrapped in `withLock`.
+- [ ] Any file that matters for correctness or rollback is written with `atomicWrite` (not `writeFileSync` or a fixed `.tmp` name). That covers the config, `analysis.json`, `report.md`, the style profile, the Codex marketplace file, and the improver context, record and diff files; only append-only logs and the `.migrated` marker use plain writes, and read-modify-write of shared state is wrapped in `withLock`.
 - [ ] Backups stay byte-exact and unique per write; project-local manifest keys stay namespaced by project root hash.
 - [ ] Anything that changes what an approval writes keeps the `baseHash`/`proposedHash` binding and the improver-built diff.
 - [ ] New text shown to a reviewer passes through the hidden-character escaping; new text from a model is checked for hidden characters.
