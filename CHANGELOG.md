@@ -32,6 +32,11 @@ All notable changes to this project are documented here, following [Keep a Chang
 ### Fixed
 
 - Backups are byte-exact and unique per write; project-local manifest keys are namespaced by project root hash.
+- Manifest read-modify-write (write, rollback) is serialised with a cross-process lock (`backups/.manifest.lock`); a held lock returns an error and writes nothing.
+- Migrated backup manifests are rewritten to point at the permanent data folder; an entry whose backup is missing still fails closed, and a restore never deletes a backup another entry references.
+- `redacted` mode records file extensions only from a strict `.ext` shape and only from path-like tokens of a shell command, never arbitrary text (a command with a token no longer leaks fragments).
+- `improve-list` shows suggestions left by the previous release (`.diff` without a record) as legacy; they can be rejected, and approve tells you to re-run prepare.
+- A change to the privacy settings now also discards pending suggestions and patch/proposal copies derived from the old data (they can be regenerated).
 - Backup manifest is validated and quarantined when corrupt, and the write is refused rather than losing rollback history.
 - The write path checks ids strictly and aborts if the target no longer matches the expected hash.
 - `confinePath` rejects `..` only as a whole path segment.

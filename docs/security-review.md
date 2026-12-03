@@ -66,7 +66,7 @@ Before `writeWithBackup` writes anything, it inspects the proposed content and r
 - it has a YAML header but is **missing the required `name` or `description`** field, or
 - it has an **unbalanced code fence** — an odd number of ` ``` ` lines, usually meaning the file was cut off.
 
-Only after it passes does metamorph confirm the target still matches the hash it was approved against, **back up the current file**, and write the new content with `atomicWrite` (random exclusive temp file, fsync, rename) — an all-or-nothing swap, so you never end up with a half-written file. Backups are byte-exact copies, named uniquely per write, so a retry never overwrites an older backup. Each backup is recorded in `backups/manifest.json`; project-local entries (such as a project's `.claude/CLAUDE.md`) are keyed under a hash of the project root so two projects never share a key. If the manifest cannot be written, the target write is undone. Rollback uses the same fence check (`validateBackupContent`) to confirm a backup isn't corrupted before restoring it, and restores through `atomicWrite`.
+Only after it passes does metamorph confirm the target still matches the hash it was approved against, **back up the current file**, and write the new content with `atomicWrite` (random exclusive temp file, fsync, rename) — an all-or-nothing swap, so you never end up with a half-written file. Backups are byte-exact copies, named uniquely per write, so a retry never overwrites an older backup. Each backup is recorded in `backups/manifest.json`; project-local entries (such as a project's `.claude/CLAUDE.md`) are keyed under a hash of the project root so two projects never share a key. If the manifest cannot be written, the target write is undone. The manifest update is serialised by `backups/.manifest.lock`, so two concurrent approvals or rollbacks cannot overwrite each other's entry; if the lock cannot be taken within 10 s the operation fails without writing. Rollback uses the same fence check (`validateBackupContent`) to confirm a backup isn't corrupted before restoring it, and restores through `atomicWrite`.
 
 ## Control 6 — suggest-only with backups
 
@@ -89,6 +89,7 @@ If you change the code, keep these true:
 
 - [ ] Any new "write a file" path goes through `confinePath` **and** `checkWritePermission`.
 - [ ] Any file that matters for correctness or rollback is written with `atomicWrite` (not `writeFileSync` or a fixed `.tmp` name). That covers the config, `analysis.json`, `report.md`, the style profile, the Codex marketplace file, and the improver context, record and diff files; only append-only logs and the `.migrated` marker use plain writes, and read-modify-write of shared state is wrapped in `withLock`.
+- [ ] A change to the privacy settings purges derived artifacts, including pending suggestion records/diffs and patch copies.
 - [ ] Backups stay byte-exact and unique per write; project-local manifest keys stay namespaced by project root hash.
 - [ ] Anything that changes what an approval writes keeps the `baseHash`/`proposedHash` binding and the improver-built diff.
 - [ ] New text shown to a reviewer passes through the hidden-character escaping; new text from a model is checked for hidden characters.

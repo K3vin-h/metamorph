@@ -16,7 +16,7 @@ The central setting is `read.transcripts` in `config.jsonc`. It controls how muc
 
 What `redacted` trades away is the real value, replaced by a harmless summary:
 
-- `extractFileExtensions` keeps the file *type* you touched (`.ts`), not the path.
+- `extractFileExtensions` keeps the file *type* you touched (`.ts`), not the path. Only a strict `.ext` shape is kept, and from a shell command only path-like tokens are considered (never URLs, `key=value` or `header:value` text).
 - `hashPathStem` keeps a scrambled fingerprint of the path, not the readable path.
 - `detectCommandCategory` keeps the *category* of a shell command ("git command"), not the command.
 - `extractAgentId` / `extractSkillId` keep *which* agent or skill ran, not what was passed to it.

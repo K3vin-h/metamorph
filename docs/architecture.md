@@ -75,12 +75,12 @@ Workflow 2 runs only when you type `/metamorph`. It is the one place metamorph c
 Scores, settings, pending suggestions, and backups must survive plugin updates — and updates replace the program files. `dist/runtime.js` handles this:
 
 - `resolveDataRoot` resolves a stable data folder, kept separate from the program files that get replaced on every update. From an install under `plugins/cache/<publisher>/<name>/<version>/` it derives `plugins/data/<publisher>-<name>/`.
-- `ensurePersistentData` copies existing settings and history from sibling version folders into that folder once. It writes a `.migrated` marker afterwards, so files you later delete are not resurrected.
+- `ensurePersistentData` copies existing settings and history from sibling version folders into that folder once. It writes a `.migrated` marker afterwards, so files you later delete are not resurrected. The migrated backup manifest is rewritten so `backupPath` entries point into the new folder.
 
 Shared write primitives:
 
 - `dist/atomicWrite.js` (`atomicWrite`) writes to a random sibling temp file opened exclusively (`wx`), fsyncs, then renames over the target, keeping the existing file mode. It is used for the target write, backups, the backup manifest, rollback restores, the profile cache, and the session counter. It is also used for the config, `analysis.json`, `report.md`, the style profile, the Codex marketplace file, and the improver context, record and diff files. Only append-only logs and the `.migrated` marker use plain writes.
-- `dist/fileLock.js` (`withLock`) is a cross-process lock file (`wx` create, owner pid and nonce, stale-lock breaking). It serializes updates to `profile.json` and `session-counter.json`.
+- `dist/fileLock.js` (`withLock`) is a cross-process lock file (`wx` create, owner pid and nonce, stale-lock breaking). It serializes updates to `profile.json` and `session-counter.json`, and every backup-manifest read-modify-write (`backups/.manifest.lock`, 10 s timeout) in `writeWithBackup` and `rollbackFile`.
 
 Details in [plugin-runtime.md](plugin-runtime.md).
 
