@@ -3,18 +3,89 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.SAFE_ID_RE = void 0;
 exports.parseFrontmatter = parseFrontmatter;
 exports.assertSafeId = assertSafeId;
+exports.splitList = splitList;
 /** Safe identifier for suggestion ids, target ids, and config key segments. */
 exports.SAFE_ID_RE = /^[\w\-]+$/;
+const unquote = (v) => v.replace(/^(["'])(.*)\1$/, "$2");
+/** Drops a trailing YAML comment: a "#" preceded by whitespace and outside quotes. */
+function stripComment(v) {
+    let quote = "";
+    for (let i = 0; i < v.length; i++) {
+        const c = v[i];
+        if (quote) {
+            if (c === quote)
+                quote = "";
+        }
+        else if (c === '"' || c === "'")
+            quote = c;
+        else if (c === "#" && i > 0 && /\s/.test(v[i - 1]))
+            return v.slice(0, i).trim();
+    }
+    return v;
+}
+/** Splits on commas at paren depth 0 and outside quotes; items trimmed, unquoted, empties dropped. */
+function splitList(v) {
+    const out = [];
+    let depth = 0, quote = "", cur = "";
+    for (const c of v) {
+        if (quote) {
+            if (c === quote)
+                quote = "";
+        }
+        else if (c === '"' || c === "'")
+            quote = c;
+        else if (c === "(")
+            depth++;
+        else if (c === ")")
+            depth = Math.max(0, depth - 1);
+        else if (c === "," && depth === 0) {
+            out.push(cur);
+            cur = "";
+            continue;
+        }
+        cur += c;
+    }
+    out.push(cur);
+    return out.map((t) => unquote(t.trim())).filter(Boolean);
+}
+/**
+ * Minimal frontmatter reader. Scalars -> string; `key:` followed by `- item` lines
+ * (block list) or `[a, b]` (inline list) -> string[]. CRLF-safe; surrounding quotes stripped.
+ */
 function parseFrontmatter(content) {
-    const match = content.match(/^---\s*\n([\s\S]*?)\n---/);
+    const match = content.replace(/\r/g, "").match(/^---[ \t]*\n([\s\S]*?)\n---/);
     if (!match)
         return {};
     const result = {};
-    for (const line of match[1].split("\n")) {
-        const sep = line.indexOf(":");
+    const lines = match[1].split("\n");
+    for (let i = 0; i < lines.length; i++) {
+        const sep = lines[i].indexOf(":");
         if (sep < 0)
             continue;
-        result[line.slice(0, sep).trim()] = line.slice(sep + 1).trim();
+        const key = lines[i].slice(0, sep).trim();
+        const value = stripComment(lines[i].slice(sep + 1).trim());
+        if (value === "") {
+            const items = [];
+            while (i + 1 < lines.length && /^\s*-(\s|$)/.test(lines[i + 1])) {
+                i++;
+                const item = unquote(stripComment(lines[i].replace(/^\s*-\s*/, "").trim()));
+                if (item)
+                    items.push(item);
+            }
+            // Indented "k: v" lines under a bare key are its nested map, not top-level keys.
+            let nested = false;
+            while (items.length === 0 && i + 1 < lines.length && /^\s+\S/.test(lines[i + 1])) {
+                i++;
+                nested = true;
+            }
+            result[key] = items.length > 0 ? items : nested ? "{}" : "";
+        }
+        else if (/^\[.*\]$/.test(value)) {
+            result[key] = splitList(value.slice(1, -1));
+        }
+        else {
+            result[key] = unquote(value);
+        }
     }
     return result;
 }
