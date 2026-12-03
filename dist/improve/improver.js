@@ -692,6 +692,9 @@ async function reviewImprovement(pluginRoot, claudeRoot, id) {
 }
 async function approveImprovement(pluginRoot, claudeRoot, id) {
     (0, utils_js_1.assertSafeId)(id, "suggestion id");
+    if (!fs.existsSync(recordPathFor(pluginRoot, id)) && fs.existsSync(path.join(suggestionsDir(pluginRoot), `${id}.diff`))) {
+        throw new Error(`Suggestion ${id} is in the old format and cannot be approved; re-run prepare to regenerate it (or reject it).`);
+    }
     const diffPath = path.join(suggestionsDir(pluginRoot), `${id}.diff`);
     const l = loadApplied(pluginRoot, claudeRoot, id);
     if (l.applied.noop)
@@ -747,7 +750,12 @@ function listImprovements(pluginRoot) {
         .map((f) => f.replace(/\.record\.json$/, ""))
         .filter((id) => utils_js_1.SAFE_ID_RE.test(id))
         .sort();
-    if (ids.length === 0)
+    const legacy = fs.readdirSync(dir)
+        .filter((f) => f.endsWith(".diff"))
+        .map((f) => f.replace(/\.diff$/, ""))
+        .filter((id) => utils_js_1.SAFE_ID_RE.test(id) && !ids.includes(id))
+        .sort();
+    if (ids.length === 0 && legacy.length === 0)
         return "No pending suggestions. Run /metamorph to generate new ones.";
     const groups = new Map();
     for (const id of ids) {
@@ -772,6 +780,14 @@ function listImprovements(pluginRoot) {
             lines.push(`  ${suggestionId.padEnd(50)}  target: ${target}${reviewed ? "" : "  (not reviewed: run improve-review first)"}`);
             lines.push(`  Approve: /metamorph-improve --approve ${suggestionId}`);
             lines.push(`  Reject:  /metamorph-improve --reject  ${suggestionId}`);
+        }
+        lines.push("");
+    }
+    if (legacy.length > 0) {
+        lines.push("Legacy suggestions (old format): re-run prepare to regenerate them, or reject:", "");
+        for (const id of legacy) {
+            lines.push(`  ${id}  legacy suggestion (old format): re-run prepare to regenerate`);
+            lines.push(`  Reject:  /metamorph-improve --reject  ${id}`);
         }
         lines.push("");
     }

@@ -50,13 +50,28 @@ function detectCommandCategory(command) {
     }
     return "other";
 }
+const EXT_SHAPE = /^\.[a-z0-9]{1,6}$/i;
+function extOf(token) {
+    const ext = path.extname(token);
+    // Mixed-case extensions (".Q9z8") look like secret fragments, not file types
+    return EXT_SHAPE.test(ext) && !(/[a-z]/.test(ext) && /[A-Z]/.test(ext)) ? ext.toLowerCase() : null;
+}
+// Only plain file-path-looking tokens count: never URLs, key=value or auth-looking text.
 function extractFileExtensions(input) {
     const exts = new Set();
-    const filePath = input.file_path ?? input.path ?? input.command;
-    if (typeof filePath === "string") {
-        const ext = path.extname(filePath);
-        if (ext)
-            exts.add(ext.toLowerCase());
+    const add = (t) => {
+        const e = extOf(t);
+        if (e)
+            exts.add(e);
+    };
+    const filePath = input.file_path ?? input.path;
+    if (typeof filePath === "string")
+        add(filePath);
+    else if (typeof input.command === "string") {
+        for (const tok of input.command.split(/\s+/)) {
+            if (tok && !tok.startsWith("-") && !/[:=]/.test(tok) && (0, security_js_1.scrubSecrets)(tok) === tok)
+                add(tok.replace(/^["'`(]+|["'`);,]+$/g, ""));
+        }
     }
     return [...exts];
 }

@@ -236,23 +236,29 @@ async function ingestTranscripts(cache, list, config, claudeRoot, pluginRoot, la
 }
 // Bump when the shape or scrubbing of cached profiles changes; a mismatch rebuilds the cache.
 const CACHE_SCHEMA_VERSION = 2;
-const DERIVED_FILE = /^(improve-context-.*\.(?:json|txt)|profile\.json\.corrupt|\.profile\.json\..*\.tmp)$/;
+const DERIVED_FILE = /^(improve-context-.*\.(?:json|txt)|patch-.*\.json|proposed-.*\.md|profile\.json\.corrupt|\.profile\.json\..*\.tmp)$/;
 // Delete artifacts derived from the old (possibly less-private) cache data.
 function purgeDerivedArtifacts(pluginRoot) {
-    const dir = path.join(pluginRoot, "data");
-    let names = [];
-    try {
-        names = fs.readdirSync(dir);
-    }
-    catch { /* no data dir yet */ }
-    for (const n of names) {
-        if (!DERIVED_FILE.test(n))
-            continue;
+    const targets = [
+        [path.join(pluginRoot, "data"), DERIVED_FILE],
+        // Pending suggestions (records and reviewed diffs) embed text derived from the old data
+        [path.join(pluginRoot, "suggestions"), /\.(?:record\.json|diff)$/],
+    ];
+    for (const [dir, re] of targets) {
+        let names = [];
         try {
-            fs.unlinkSync(path.join(dir, n));
+            names = fs.readdirSync(dir);
         }
-        catch (err) {
-            (0, hookErrors_js_1.logHookError)(pluginRoot, "purge-derived", err);
+        catch { /* dir not created yet */ }
+        for (const n of names) {
+            if (!re.test(n))
+                continue;
+            try {
+                fs.unlinkSync(path.join(dir, n));
+            }
+            catch (err) {
+                (0, hookErrors_js_1.logHookError)(pluginRoot, "purge-derived", err);
+            }
         }
     }
 }
