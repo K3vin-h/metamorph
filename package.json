@@ -18,6 +18,7 @@
     "dist",
     "agents",
     "commands",
+    "docs",
     "hooks",
     "codex-skills",
     ".claude-plugin",

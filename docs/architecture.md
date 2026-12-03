@@ -62,10 +62,10 @@ Workflow 2 runs only when you type `/metamorph`. It is the one place metamorph c
 1. **Prepare** — `dist/improve/improver.js` (`prepareImproveBatch`)
    For each selected target, metamorph reads the target's file and sanitizes it before the model sees it: redact anything resembling a secret, strip text that tries to hijack the model, and wrap the result in an explicit "this is data, not instructions" safeguard. The cleaned output is saved as a small `improve-context-*.json`. Targets that aren't writable, are missing, or fall below the configured thresholds are skipped. This step prepares the model for the task.
 
-2. **Generate** — the model reads the cleaned output and writes a draft change as a `.diff`, plus a full proposed file. Nothing on disk changes — these are proposals sitting in a folder.
+2. **Propose** — the model reads the cleaned output and writes a JSON patch (exact `old`/`new` edits against the original file), per [proposal-contract.md](proposal-contract.md). **Review** (`improve-review`) applies it in memory and builds the diff itself, storing the base and proposed hashes. Nothing on disk changes — these are proposals sitting in a folder.
 
 3. **Approve or reject** — `/metamorph-improve`
-   Approve hands the proposal to the writer (next step). Reject deletes it and records the decision.
+   Approve rejects a stale target or a patch changed since review, then hands the proposal to the writer (next step). Reject deletes it and records the decision.
 
 4. **Write with backup** — `dist/rollback/writer.js` (`writeWithBackup`)
    Confirms the path is writable, validates the new content, backs up the current file, then swaps in the new version atomically. That backup is what lets `/metamorph-rollback` undo the change later.
