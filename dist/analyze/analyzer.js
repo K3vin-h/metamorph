@@ -47,20 +47,38 @@ const sessionCounter_js_1 = require("../capture/sessionCounter.js");
 const utils_js_1 = require("../utils.js");
 const hookErrors_js_1 = require("../hookErrors.js");
 const feedback_js_1 = require("../feedback.js");
+const permissions_js_1 = require("../permissions.js");
+// True when the definition file matches a read.denyGlobs entry (matched relative to its root, case-folded: fail closed).
+function isDefinitionDenied(filePath, root, denyGlobs) {
+    const rel = path.relative(root, filePath).split(path.sep).join("/").toLowerCase();
+    return (denyGlobs ?? []).some((g) => (0, permissions_js_1.matchGlob)(g.toLowerCase(), rel));
+}
 function extractSections(content) {
     return content
         .split("\n")
         .filter((l) => l.startsWith("#"))
         .map((l) => l.trim());
 }
+/**
+ * Declared tools for a definition file.
+ *   string[] (possibly empty) - tools parsed, or none declared
+ *   null                      - UNKNOWN: a frontmatter `tools` key exists but could not be parsed
+ *                               (mapping, block scalar, "*", empty) and no body fallback matched.
+ */
 function extractDeclaredTools(content) {
+    content = content.replace(/\r/g, "");
     const fm = (0, utils_js_1.parseFrontmatter)(content);
-    if (fm.tools) {
-        return fm.tools
-            .replace(/[\[\]]/g, "")
-            .split(",")
-            .map((t) => t.trim())
-            .filter(Boolean);
+    let unknown = false;
+    if ("tools" in fm) {
+        const raw = fm.tools;
+        if (Array.isArray(raw))
+            return raw; // an empty array means "none declared"
+        const list = typeof raw === "string" && raw !== "" && !/^[{|>&*!]/.test(raw)
+            ? (0, utils_js_1.splitList)(raw)
+            : [];
+        if (list.length > 0)
+            return list;
+        unknown = true;
     }
     const toolMatch = content.match(/\*\*Tools[:\s]+\*\*(.*?)(?:\n|$)/);
     if (toolMatch) {
@@ -70,9 +88,9 @@ function extractDeclaredTools(content) {
     if (parenMatch) {
         return parenMatch[1].split(",").map((t) => t.trim()).filter(Boolean);
     }
-    return [];
+    return unknown ? null : [];
 }
-function loadSkillsFromDirectory(skillsDir, relativePrefix, allowedRoot, pluginRoot, seen) {
+function loadSkillsFromDirectory(skillsDir, relativePrefix, allowedRoot, pluginRoot, seen, host = "claude", denyGlobs = []) {
     const defs = [];
     if (!fs.existsSync(skillsDir))
         return defs;
@@ -87,6 +105,8 @@ function loadSkillsFromDirectory(skillsDir, relativePrefix, allowedRoot, pluginR
             (0, hookErrors_js_1.logHookError)(pluginRoot, `load-skill-def:${skillDir.name}`, "path outside allowed roots");
             continue;
         }
+        if (isDefinitionDenied(confined, allowedRoot, denyGlobs))
+            continue;
         try {
             const content = fs.readFileSync(confined, "utf8");
             const fm = (0, utils_js_1.parseFrontmatter)(content);
@@ -96,6 +116,8 @@ function loadSkillsFromDirectory(skillsDir, relativePrefix, allowedRoot, pluginR
             seen.add(id);
             defs.push({
                 id,
+                host,
+                absPath: confined,
                 filePath: confined,
                 relativePath: path.join(relativePrefix, skillDir.name, "SKILL.md"),
                 declaredTools: extractDeclaredTools(content),
@@ -109,7 +131,7 @@ function loadSkillsFromDirectory(skillsDir, relativePrefix, allowedRoot, pluginR
     }
     return defs;
 }
-function loadDefinitionFiles(claudeRoot, category, pluginRoot, seen) {
+function loadDefinitionFiles(claudeRoot, category, pluginRoot, seen, denyGlobs = []) {
     const defs = [];
     const baseDir = path.join(claudeRoot, category === "agents" ? "agents" : "skills");
     if (!fs.existsSync(baseDir))
@@ -124,12 +146,16 @@ function loadDefinitionFiles(claudeRoot, category, pluginRoot, seen) {
                 (0, hookErrors_js_1.logHookError)(pluginRoot, `load-agent-def:${file}`, "path outside allowed roots");
                 continue;
             }
+            if (isDefinitionDenied(confined, claudeRoot, denyGlobs))
+                continue;
             try {
                 const content = fs.readFileSync(confined, "utf8");
                 const fm = (0, utils_js_1.parseFrontmatter)(content);
                 const id = fm.name ?? file.replace(".md", "");
                 defs.push({
                     id,
+                    host: "claude",
+                    absPath: confined,
                     filePath: confined,
                     relativePath: path.join("agents", file),
                     declaredTools: extractDeclaredTools(content),
@@ -143,7 +169,7 @@ function loadDefinitionFiles(claudeRoot, category, pluginRoot, seen) {
         }
     }
     else {
-        return loadSkillsFromDirectory(baseDir, "skills", claudeRoot, pluginRoot, seen ?? new Set());
+        return loadSkillsFromDirectory(baseDir, "skills", claudeRoot, pluginRoot, seen ?? new Set(), "claude", denyGlobs);
     }
     return defs;
 }
@@ -220,12 +246,17 @@ async function runAnalysis(pluginRoot, claudeRoot) {
     const feedback = (0, feedback_js_1.readFeedbackEntries)(pluginRoot);
     const sessionCount = (0, sessionCounter_js_1.getCount)(pluginRoot);
     const agg = aggregateProfiles(cache.sessions);
+    // History and transcripts can both record the same load. parseHistory exposes no per-session ids,
+    // so overlap is deduped per skill by taking the larger count (a load seen by both counts once).
+    // ponytail: undercounts when the two sources record disjoint loads of one skill; needs sessionId from parseHistory.
     for (const [k, v] of Object.entries(history.skillLoads)) {
-        agg.skillLoads[k] = (agg.skillLoads[k] ?? 0) + v;
+        agg.skillLoads[k] = Math.max(agg.skillLoads[k] ?? 0, v);
     }
     for (const [k, v] of Object.entries(history.skillApplied)) {
-        agg.skillApplied[k] = (agg.skillApplied[k] ?? 0) + v;
+        agg.skillApplied[k] = Math.max(agg.skillApplied[k] ?? 0, v);
     }
+    // Denominator must cover exactly the loads counted per skill.
+    agg.totalSkillLoads = Object.values(agg.skillLoads).reduce((s, n) => s + n, 0);
     for (const [k, v] of Object.entries(history.fileExtensions)) {
         agg.fileExtensions[k] = (agg.fileExtensions[k] ?? 0) + v;
     }
@@ -244,7 +275,8 @@ async function runAnalysis(pluginRoot, claudeRoot) {
         sessionsByTool,
     };
     const languages = computeLanguages(agg.fileExtensions);
-    const agentDefs = loadDefinitionFiles(claudeRoot, "agents", pluginRoot);
+    const denyGlobs = config.read.denyGlobs;
+    const agentDefs = loadDefinitionFiles(claudeRoot, "agents", pluginRoot, undefined, denyGlobs);
     const agents = agentDefs.map((def) => {
         const invocations = agg.agentInvocations[def.id] ?? 0;
         const usedTools = [...(agg.agentUsedTools[def.id] ?? new Set())];
@@ -261,20 +293,20 @@ async function runAnalysis(pluginRoot, claudeRoot) {
             applied: 0,
             mistakePatterns,
         }, totals, config, "agent");
-        return mistakePatterns.length > 0 ? { ...profile, mistakePatterns } : profile;
+        return { ...profile, host: def.host, absPath: def.absPath, ...(mistakePatterns.length > 0 ? { mistakePatterns } : {}) };
     });
     // Load skills from all tools — de-duplicate by ID (Claude Code wins)
     const seenSkillIds = new Set();
-    const skillDefs = loadDefinitionFiles(claudeRoot, "skills", pluginRoot, seenSkillIds);
+    const skillDefs = loadDefinitionFiles(claudeRoot, "skills", pluginRoot, seenSkillIds, denyGlobs);
     if (config.read.trackCursor) {
         const cursorRoot = config.read.cursorRoot ?? path.join(os.homedir(), ".cursor");
         const cursorSkillsDir = path.join(cursorRoot, "skills-cursor");
-        skillDefs.push(...loadSkillsFromDirectory(cursorSkillsDir, "skills-cursor", cursorRoot, pluginRoot, seenSkillIds));
+        skillDefs.push(...loadSkillsFromDirectory(cursorSkillsDir, "skills-cursor", cursorRoot, pluginRoot, seenSkillIds, "cursor", denyGlobs));
     }
     if (config.read.trackCodex) {
         const codexRoot = config.read.codexRoot ?? path.join(os.homedir(), ".codex");
         const codexSkillsDir = path.join(codexRoot, "skills");
-        skillDefs.push(...loadSkillsFromDirectory(codexSkillsDir, "codex-skills", codexRoot, pluginRoot, seenSkillIds));
+        skillDefs.push(...loadSkillsFromDirectory(codexSkillsDir, "codex-skills", codexRoot, pluginRoot, seenSkillIds, "codex", denyGlobs));
     }
     const skills = skillDefs.map((def) => {
         const loads = agg.skillLoads[def.id] ?? 0;
@@ -285,14 +317,14 @@ async function runAnalysis(pluginRoot, claudeRoot) {
             path: def.relativePath,
             invocations: loads,
             declaredTools: def.declaredTools,
-            usedTools: [],
+            usedTools: null, // skills have no per-skill tool evidence; scorer marks toolEvidence:false
             sections: def.sections,
             rawContent: def.rawContent,
             loads,
             applied,
             mistakePatterns,
         }, totals, config, "skill");
-        return mistakePatterns.length > 0 ? { ...profile, mistakePatterns } : profile;
+        return { ...profile, host: def.host, absPath: def.absPath, ...(mistakePatterns.length > 0 ? { mistakePatterns } : {}) };
     });
     const result = {
         generatedAt: new Date().toISOString(),
