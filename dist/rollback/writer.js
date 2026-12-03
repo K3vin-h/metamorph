@@ -38,6 +38,7 @@ exports.loadManifest = loadManifest;
 exports.writeManifest = writeManifest;
 exports.writeWithBackup = writeWithBackup;
 exports.validateContent = validateContent;
+exports.withManifestLock = withManifestLock;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const os = __importStar(require("os"));
@@ -46,6 +47,7 @@ const permissions_js_1 = require("../permissions.js");
 const utils_js_1 = require("../utils.js");
 const hookErrors_js_1 = require("../hookErrors.js");
 const atomicWrite_js_1 = require("../atomicWrite.js");
+const fileLock_js_1 = require("../fileLock.js");
 const crypto = __importStar(require("crypto"));
 const isOutside = (rel) => rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel);
 function manifestRelPath(confined, claudeRoot, projectRoot) {
@@ -125,6 +127,24 @@ function writeManifest(pluginRoot, manifest) {
     fs.mkdirSync(path.dirname(p), { recursive: true });
     (0, atomicWrite_js_1.atomicWrite)(p, JSON.stringify(manifest, null, 2), { mode: 0o600 });
 }
+// Serialises every manifest load -> modify -> write. Not reentrant: never call it from inside fn.
+// Timeout/stale stay well under the 60s hook limit; a timeout returns ok:false and writes nothing.
+function withManifestLock(pluginRoot, fn) {
+    const lockPath = path.join(pluginRoot, "backups", ".manifest.lock");
+    let held = false;
+    try {
+        return (0, fileLock_js_1.withLock)(lockPath, () => {
+            held = true;
+            return fn();
+        }, { timeoutMs: 10000, staleMs: 30000 });
+    }
+    catch (err) {
+        // Only a timeout while acquiring means nothing ran; one thrown inside fn must propagate
+        if (held || !(0, hookErrors_js_1.isNodeError)(err, "ELOCKTIMEOUT"))
+            throw err;
+        return { ok: false, error: "Another metamorph process is updating the backup manifest; nothing was written. Retry shortly." };
+    }
+}
 // Agents/skills/CLAUDE.md are KB-scale; anything near 1 MB is malformed or hostile
 const MAX_CONTENT_BYTES = 1024 * 1024;
 function validateContent(content) {
@@ -165,6 +185,7 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
     if (!validation.ok) {
         return { ok: false, error: `Validation failed: ${validation.error}` };
     }
+    return withManifestLock(pluginRoot, () => {
     const loaded = loadManifest(pluginRoot);
     if (loaded.ioError) {
         return { ok: false, error: `Backup manifest ${manifestPath(pluginRoot)} could not be read; refusing to write. See the hook error log.` };
@@ -277,6 +298,7 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
     if (existingEntry && existingEntry.backupPath !== backupPath)
         removeBackup(existingEntry.backupPath);
     return { ok: true, message: `Written: ${relPath}` };
+    });
     function removeBackup(p) {
         if (!p)
             return;

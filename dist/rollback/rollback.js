@@ -95,6 +95,9 @@ function rollbackList(pluginRoot) {
     return lines.join("\n");
 }
 async function rollbackFile(pluginRoot, filePath) {
+    return (0, writer_js_1.withManifestLock)(pluginRoot, () => rollbackFileLocked(pluginRoot, filePath));
+}
+function rollbackFileLocked(pluginRoot, filePath) {
     const claudeRoot = path.join(os.homedir(), ".claude");
     const loaded = (0, writer_js_1.loadManifest)(pluginRoot);
     if (loaded.corrupt) {
@@ -181,7 +184,7 @@ async function rollbackFile(pluginRoot, filePath) {
         return { ok: false, error: `Restored ${relPath} but the manifest update failed: ${err instanceof Error ? err.message : err}` };
     }
     // Best-effort cleanup of the now-unreferenced backup (confinedBackup is inside backups/)
-    if (!Object.values(manifest.entries).some((e) => e.backupPath === entry.backupPath)) {
+    if (!Object.values(manifest.entries).some((e) => e.backupPath && confineBackup(pluginRoot, e.backupPath) === confinedBackup)) {
         try {
             fs.unlinkSync(confinedBackup);
         }

@@ -37,6 +37,7 @@ exports.resolveDataRoot = resolveDataRoot;
 exports.ensurePersistentData = ensurePersistentData;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
+const { atomicWrite } = require("./atomicWrite.js");
 function copyPathIfMissing(src, dest) {
     if (!fs.existsSync(src))
         return;
@@ -120,6 +121,30 @@ function resolveDataRoot(pluginRoot) {
     }
     return pluginRoot;
 }
+// A copied manifest still points into the old version dir; repoint entries whose backup file was copied.
+function rebaseManifestBackups(manifestFile, oldBackups, newBackups) {
+    try {
+        const m = JSON.parse(fs.readFileSync(manifestFile, "utf8"));
+        let changed = false;
+        for (const e of Object.values(m.entries ?? {})) {
+            if (!e || typeof e.backupPath !== "string")
+                continue;
+            const rel = path.relative(path.resolve(oldBackups), path.resolve(e.backupPath));
+            if (!rel || rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel))
+                continue;
+            const moved = path.join(newBackups, rel);
+            if (fs.existsSync(moved)) {
+                e.backupPath = moved;
+                changed = true;
+            }
+        }
+        if (changed)
+            atomicWrite(manifestFile, JSON.stringify(m, null, 2), { mode: 0o600 });
+    }
+    catch {
+        // Missing or malformed manifest: leave as copied; rollback fails closed.
+    }
+}
 function ensurePersistentData(pluginRoot, dataRoot) {
     fs.mkdirSync(dataRoot, { recursive: true });
     if (path.resolve(pluginRoot) === path.resolve(dataRoot))
@@ -132,7 +157,11 @@ function ensurePersistentData(pluginRoot, dataRoot) {
         copyPathIfMissing(path.join(candidate, "config.jsonc"), path.join(dataRoot, "config.jsonc"));
         copyPathIfMissing(path.join(candidate, "data"), path.join(dataRoot, "data"));
         copyPathIfMissing(path.join(candidate, "suggestions"), path.join(dataRoot, "suggestions"));
+        const newManifest = path.join(dataRoot, "backups", "manifest.json");
+        const hadManifest = fs.existsSync(newManifest);
         copyPathIfMissing(path.join(candidate, "backups"), path.join(dataRoot, "backups"));
+        if (!hadManifest)
+            rebaseManifestBackups(newManifest, path.join(candidate, "backups"), path.join(dataRoot, "backups"));
         // report.md is always generated from analysis.json — never copy a stale bundle copy
     }
     fs.writeFileSync(marker, new Date().toISOString(), "utf8");
