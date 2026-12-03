@@ -38,6 +38,7 @@ exports.loadStyleProfile = loadStyleProfile;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const config_js_1 = require("./config.js");
+const atomicWrite_js_1 = require("./atomicWrite.js");
 const hookErrors_js_1 = require("./hookErrors.js");
 const styleProfilePath = (pluginRoot) => path.join(pluginRoot, "data", "style-profile.json");
 function detectBulletStyle(content) {
@@ -151,10 +152,8 @@ async function deriveStyleProfile(pluginRoot, claudeRoot, _analysis) {
     };
     const p = styleProfilePath(pluginRoot);
     fs.mkdirSync(path.dirname(p), { recursive: true });
-    const tmp = p + ".tmp";
     try {
-        fs.writeFileSync(tmp, JSON.stringify(profile, null, 2), "utf8");
-        fs.renameSync(tmp, p);
+        (0, atomicWrite_js_1.atomicWrite)(p, JSON.stringify(profile, null, 2));
     }
     catch (err) {
         (0, hookErrors_js_1.logHookError)(pluginRoot, "write-style-profile", err);

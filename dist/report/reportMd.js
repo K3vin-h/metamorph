@@ -36,6 +36,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.refreshReportFromDisk = refreshReportFromDisk;
 exports.generateReportMd = generateReportMd;
 const fs = __importStar(require("fs"));
+const atomicWrite_js_1 = require("../atomicWrite.js");
 const path = __importStar(require("path"));
 const config_js_1 = require("../config.js");
 const targetTable_js_1 = require("./targetTable.js");
@@ -109,6 +110,6 @@ function generateReportMd(pluginRoot, analysis) {
         : `Warming up — ${remaining} more session${remaining === 1 ? "" : "s"} until improvement suggestions unlock · /metamorph-report to view`);
     lines.push("```");
     const reportPath = path.join(pluginRoot, "report.md");
-    fs.writeFileSync(reportPath, lines.join("\n"), "utf8");
+    (0, atomicWrite_js_1.atomicWrite)(reportPath, lines.join("\n"));
 }
 //# sourceMappingURL=reportMd.js.map

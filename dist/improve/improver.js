@@ -52,6 +52,7 @@ const style_js_1 = require("../style.js");
 const security_js_1 = require("../security.js");
 const writer_js_1 = require("../rollback/writer.js");
 const utils_js_1 = require("../utils.js");
+const atomicWrite_js_1 = require("../atomicWrite.js");
 const hookErrors_js_1 = require("../hookErrors.js");
 const mistakeFeedback_js_1 = require("../mistakeFeedback.js");
 const mistakeCompact_js_1 = require("../analyze/mistakeCompact.js");
@@ -284,9 +285,9 @@ function buildContext(runId, resolved, shared, pluginRoot, claudeRoot) {
     }
     fs.mkdirSync(dataDir(pluginRoot), { recursive: true });
     fs.mkdirSync(suggestionsDir(pluginRoot), { recursive: true });
-    fs.writeFileSync(contextPath, JSON.stringify(context), "utf8");
+    (0, atomicWrite_js_1.atomicWrite)(contextPath, JSON.stringify(context));
     const recordPath = recordPathFor(pluginRoot, suggestionId);
-    fs.writeFileSync(recordPath, JSON.stringify({
+    (0, atomicWrite_js_1.atomicWrite)(recordPath, JSON.stringify({
         suggestionId,
         target: resolved.id,
         host: resolved.host,
@@ -294,7 +295,7 @@ function buildContext(runId, resolved, shared, pluginRoot, claudeRoot) {
         baseHash,
         createdAt: new Date().toISOString(),
         runId,
-    }), "utf8");
+    }));
     return {
         id: resolved.id,
         contextPath,
@@ -685,8 +686,8 @@ async function reviewImprovement(pluginRoot, claudeRoot, id) {
         return { noop: true, message: NOTHING_TO_APPLY };
     const diff = diffTextFor(l);
     fs.mkdirSync(suggestionsDir(pluginRoot), { recursive: true });
-    fs.writeFileSync(path.join(suggestionsDir(pluginRoot), `${id}.diff`), diff, "utf8");
-    fs.writeFileSync(recordPathFor(pluginRoot, id), JSON.stringify({ ...l.rec, proposedHash: l.proposedHash, reviewedAt: new Date().toISOString() }), "utf8");
+    (0, atomicWrite_js_1.atomicWrite)(path.join(suggestionsDir(pluginRoot), `${id}.diff`), diff);
+    (0, atomicWrite_js_1.atomicWrite)(recordPathFor(pluginRoot, id), JSON.stringify({ ...l.rec, proposedHash: l.proposedHash, reviewedAt: new Date().toISOString() }));
     return { noop: false, diff, proposedHash: l.proposedHash, baseHash: l.rec.baseHash };
 }
 async function approveImprovement(pluginRoot, claudeRoot, id) {

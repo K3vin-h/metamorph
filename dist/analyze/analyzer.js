@@ -45,6 +45,7 @@ const scorer_js_1 = require("../score/scorer.js");
 const mistakeAggregator_js_1 = require("./mistakeAggregator.js");
 const sessionCounter_js_1 = require("../capture/sessionCounter.js");
 const utils_js_1 = require("../utils.js");
+const atomicWrite_js_1 = require("../atomicWrite.js");
 const hookErrors_js_1 = require("../hookErrors.js");
 const feedback_js_1 = require("../feedback.js");
 const permissions_js_1 = require("../permissions.js");
@@ -338,9 +339,7 @@ async function runAnalysis(pluginRoot, claudeRoot) {
     };
     const analysisPath = path.join(pluginRoot, "data", "analysis.json");
     fs.mkdirSync(path.dirname(analysisPath), { recursive: true });
-    const tmp = analysisPath + ".tmp";
-    fs.writeFileSync(tmp, JSON.stringify(result, null, 2), "utf8");
-    fs.renameSync(tmp, analysisPath);
+    (0, atomicWrite_js_1.atomicWrite)(analysisPath, JSON.stringify(result, null, 2));
     return result;
 }
 //# sourceMappingURL=analyzer.js.map

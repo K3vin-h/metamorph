@@ -41,6 +41,7 @@ exports.mergeWithDefaults = mergeWithDefaults;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const os = __importStar(require("os"));
+const atomicWrite_js_1 = require("./atomicWrite.js");
 const hookErrors_js_1 = require("./hookErrors.js");
 const DEFAULTS = {
     mode: "suggest",
@@ -212,9 +213,7 @@ function writeConfig(pluginRoot, config) {
     const configPath = path.join(pluginRoot, "config.jsonc");
     const json = JSON.stringify(config, null, 2);
     fs.mkdirSync(path.dirname(configPath), { recursive: true });
-    const tmp = configPath + ".tmp";
-    fs.writeFileSync(tmp, json, "utf8");
-    fs.renameSync(tmp, configPath);
+    (0, atomicWrite_js_1.atomicWrite)(configPath, json);
 }
 const SAFE_KEY_RE = /^[a-zA-Z][a-zA-Z0-9_]*$/;
 function setConfigValue(pluginRoot, keyPath, rawValue) {
