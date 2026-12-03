@@ -81,7 +81,7 @@ async function parseTranscript(transcriptPath, sessionId, mode, denyGlobs, claud
                     typeof block.id === "string") {
                     const input = (block.input ?? {});
                     const agentType = input.subagent_type;
-                    if (typeof agentType === "string") {
+                    if (typeof agentType === "string" && mode !== "off") {
                         profile.agentCallMappings[block.id] = agentType;
                     }
                 }

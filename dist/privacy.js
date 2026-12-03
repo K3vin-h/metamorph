@@ -50,11 +50,13 @@ function detectCommandCategory(command) {
     }
     return "other";
 }
-const EXT_SHAPE = /^\.[a-z0-9]{1,6}$/i;
+// Allowlist: only well-known file types are stored, so no secret fragment can pose as an extension.
+const KNOWN_EXTENSIONS = new Set(("ts tsx js jsx mjs cjs json jsonc md mdx py rb go rs java kt kts c h cc cpp hpp cs php sh bash zsh yml yaml toml ini " +
+    "html css scss sass less sql txt csv tsv xml lock gz tgz zip svg png jpg jpeg gif webp pdf ipynb swift vue svelte lua r scala dart ex exs " +
+    "tf proto graphql gradle log").split(" ").map((e) => "." + e));
 function extOf(token) {
-    const ext = path.extname(token);
-    // Mixed-case extensions (".Q9z8") look like secret fragments, not file types
-    return EXT_SHAPE.test(ext) && !(/[a-z]/.test(ext) && /[A-Z]/.test(ext)) ? ext.toLowerCase() : null;
+    const ext = path.extname(token).toLowerCase();
+    return KNOWN_EXTENSIONS.has(ext) ? ext : null;
 }
 // Only plain file-path-looking tokens count: never URLs, key=value or auth-looking text.
 function extractFileExtensions(input) {
@@ -132,26 +134,9 @@ function scrubValue(value, budget = { left: MAX_SCRUB_CHARS }, depth = 0, seen =
     }
     return out;
 }
-// Normalize to a glob-matchable path relative to claudeRoot (or root-less when outside it).
-// Returns null when no safe form exists, which callers treat as denied (fail closed).
-function normalizeForDeny(filePath, claudeRoot, platform = process.platform) {
-    const posix = path.posix;
-    const clean = (p) => posix.resolve("/", p.replace(/\\/g, "/").replace(/^[A-Za-z]:/, ""));
-    const abs = clean(filePath);
-    const rel = posix.relative(clean(claudeRoot), abs);
-    let candidate = rel.startsWith("..") ? abs.replace(/^\/+/, "") : rel;
-    if (platform === "darwin" || platform === "win32")
-        candidate = candidate.toLowerCase();
-    // matchGlob refuses any ".." substring (even "my..dir"), which would fail open, so such paths are denied
-    return candidate === "" || candidate.includes("..") || candidate.startsWith("/") ? null : candidate;
-}
-// Glob-only deny check (no claudeRoot confinement); used for skill reads and patch targets.
-function isSkillReadDenied(filePath, denyGlobs, claudeRoot, platform = process.platform) {
-    const candidate = normalizeForDeny(filePath, claudeRoot, platform);
-    if (candidate === null)
-        return true;
-    const fold = platform === "darwin" || platform === "win32";
-    return denyGlobs.some((glob) => (0, permissions_js_1.matchGlob)(fold ? glob.toLowerCase() : glob, candidate));
+// Alias: skill reads, patch targets, file reads and definitions all share permissions.isReadDenied.
+function isSkillReadDenied(...args) {
+    return (0, permissions_js_1.isReadDenied)(...args);
 }
 const PATCH_HEADER = /^\s*\*\*\*\s*(?:(?:Add|Update|Delete)\s+File|Move\s+to)\s*:\s*(.+?)\s*$/i;
 const PATCH_LIKE_LINE = /^\s*\*\*\*.*\b(?:File|Move|Add|Update|Delete)\b/i;

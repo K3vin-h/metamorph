@@ -49,10 +49,9 @@ const atomicWrite_js_1 = require("../atomicWrite.js");
 const hookErrors_js_1 = require("../hookErrors.js");
 const feedback_js_1 = require("../feedback.js");
 const permissions_js_1 = require("../permissions.js");
-// True when the definition file matches a read.denyGlobs entry (matched relative to its root, case-folded: fail closed).
+// True when the definition file matches a read.denyGlobs entry (shared fail-closed check, relative to its root).
 function isDefinitionDenied(filePath, root, denyGlobs) {
-    const rel = path.relative(root, filePath).split(path.sep).join("/").toLowerCase();
-    return (denyGlobs ?? []).some((g) => (0, permissions_js_1.matchGlob)(g.toLowerCase(), rel));
+    return (0, permissions_js_1.isReadDenied)(filePath, denyGlobs ?? [], root);
 }
 function extractSections(content) {
     return content
@@ -339,7 +338,7 @@ async function runAnalysis(pluginRoot, claudeRoot) {
     };
     const analysisPath = path.join(pluginRoot, "data", "analysis.json");
     fs.mkdirSync(path.dirname(analysisPath), { recursive: true });
-    (0, atomicWrite_js_1.atomicWrite)(analysisPath, JSON.stringify(result, null, 2));
+    (0, atomicWrite_js_1.atomicWrite)(analysisPath, JSON.stringify(result, null, 2), { mode: 0o600 });
     return result;
 }
 //# sourceMappingURL=analyzer.js.map

@@ -110,6 +110,6 @@ function generateReportMd(pluginRoot, analysis) {
         : `Warming up — ${remaining} more session${remaining === 1 ? "" : "s"} until improvement suggestions unlock · /metamorph-report to view`);
     lines.push("```");
     const reportPath = path.join(pluginRoot, "report.md");
-    (0, atomicWrite_js_1.atomicWrite)(reportPath, lines.join("\n"));
+    (0, atomicWrite_js_1.atomicWrite)(reportPath, lines.join("\n"), { mode: 0o600 });
 }
 //# sourceMappingURL=reportMd.js.map

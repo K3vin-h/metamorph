@@ -79,8 +79,8 @@ try {
       errors.push(`.claude-plugin/marketplace.json: source ${plugin.source} does not exist`);
     }
   }
-} catch {
-  // parse failures are already reported above
+} catch (err) {
+  errors.push(`version/path checks could not run: ${err.message}`);
 }
 
 if (errors.length > 0) {

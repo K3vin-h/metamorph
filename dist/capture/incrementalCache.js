@@ -48,6 +48,7 @@ const hookErrors_js_1 = require("../hookErrors.js");
 const cachePath = (pluginRoot) => path.join(pluginRoot, "data", "profile.json");
 const MAX_CACHE_SESSIONS = 500;
 const MAX_FAILED_SESSIONS = 200;
+const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 function readCache(pluginRoot) {
     const p = cachePath(pluginRoot);
     try {
@@ -55,12 +56,13 @@ function readCache(pluginRoot) {
         return {
             sessions: raw.sessions ?? {},
             failedSessions: raw.failedSessions ?? {},
-            fingerprints: raw.fingerprints,
-            privacy: raw.privacy,
+            // Not a plain object -> treat as absent so the rebuild path runs
+            fingerprints: isPlainObject(raw.fingerprints) ? raw.fingerprints : undefined,
+            privacy: isPlainObject(raw.privacy) ? raw.privacy : undefined,
         };
     }
     catch (err) {
-        // Keep the corrupt file for forensics; cache self-heals by re-parsing transcripts
+        // Set the corrupt file aside; the cache self-heals by re-parsing transcripts, and the copy is deleted after the rebuild (privacy)
         if (fs.existsSync(p)) {
             try {
                 fs.renameSync(p, p + ".corrupt");
@@ -89,7 +91,7 @@ function writeCache(pluginRoot, cache) {
     trimCache(cache);
     const p = cachePath(pluginRoot);
     fs.mkdirSync(path.dirname(p), { recursive: true });
-    (0, atomicWrite_js_1.atomicWrite)(p, JSON.stringify(cache, null, 2));
+    (0, atomicWrite_js_1.atomicWrite)(p, JSON.stringify(cache, null, 2), { mode: 0o600 });
 }
 function recordParseFailure(cache, sessionId, err, pluginRoot, label) {
     if (!cache.failedSessions)
