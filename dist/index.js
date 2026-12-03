@@ -183,7 +183,7 @@ async function runRollbackList() {
 async function runRollbackFile(filePath) {
     const { rollbackFile } = await Promise.resolve().then(() => __importStar(require("./rollback/rollback.js")));
     const result = await rollbackFile(DATA_ROOT, filePath);
-    console.log(result.ok ? `Restored: ${filePath}` : `Error: ${result.error}`);
+    console.log(result.ok ? result.message : `Error: ${result.error}`);
 }
 async function runRollbackRun(runId) {
     const { rollbackRun } = await Promise.resolve().then(() => __importStar(require("./rollback/rollback.js")));

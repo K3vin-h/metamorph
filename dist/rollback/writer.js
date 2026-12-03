@@ -39,6 +39,7 @@ exports.writeManifest = writeManifest;
 exports.writeWithBackup = writeWithBackup;
 exports.validateContent = validateContent;
 exports.withManifestLock = withManifestLock;
+exports.confineBackup = confineBackup;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const os = __importStar(require("os"));
@@ -126,6 +127,11 @@ function writeManifest(pluginRoot, manifest) {
     const p = manifestPath(pluginRoot);
     fs.mkdirSync(path.dirname(p), { recursive: true });
     (0, atomicWrite_js_1.atomicWrite)(p, JSON.stringify(manifest, null, 2), { mode: 0o600 });
+}
+// Backups must live under <pluginRoot>/backups and end in .metamorph-bak
+function confineBackup(pluginRoot, backupPath) {
+    const confined = (0, security_js_1.confinePath)(backupPath, [path.join(pluginRoot, "backups")]);
+    return confined && confined.endsWith(".metamorph-bak") ? confined : null;
 }
 // Serialises every manifest load -> modify -> write. Not reentrant: never call it from inside fn.
 // Timeout/stale stay well under the 60s hook limit; a timeout returns ok:false and writes nothing.
@@ -295,8 +301,12 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
         return { ok: false, error: `Manifest update failed (${reason}); the write to ${confined} was undone.` };
     }
     // Manifest is durable: the superseded backups are no longer referenced
-    if (existingEntry && existingEntry.backupPath !== backupPath)
-        removeBackup(existingEntry.backupPath);
+    if (existingEntry && existingEntry.backupPath !== backupPath) {
+        const old = confineBackup(pluginRoot, existingEntry.backupPath);
+        const stillUsed = Object.values(manifest.entries).some((e) => e.backupPath && confineBackup(pluginRoot, e.backupPath) === old);
+        if (!stillUsed)
+            removeBackup(existingEntry.backupPath);
+    }
     return { ok: true, message: `Written: ${relPath}` };
     });
     function removeBackup(p) {

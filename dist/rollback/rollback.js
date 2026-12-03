@@ -49,11 +49,7 @@ function validateBackupContent(content) {
     const fenceMatches = content.match(/^```/gm) ?? [];
     return fenceMatches.length % 2 === 0;
 }
-// Backups must live under <pluginRoot>/backups and end in .metamorph-bak
-function confineBackup(pluginRoot, backupPath) {
-    const confined = (0, security_js_1.confinePath)(backupPath, [path.join(pluginRoot, "backups")]);
-    return confined && confined.endsWith(".metamorph-bak") ? confined : null;
-}
+const confineBackup = writer_js_1.confineBackup;
 const CORRUPT_MSG = "Backup manifest is corrupt or unreadable; see the hook error log. A preserved copy may exist as manifest.json.corrupt-*.";
 function rollbackList(pluginRoot) {
     const loaded = (0, writer_js_1.loadManifest)(pluginRoot);
@@ -94,10 +90,11 @@ function rollbackList(pluginRoot) {
     }
     return lines.join("\n");
 }
-async function rollbackFile(pluginRoot, filePath) {
-    return (0, writer_js_1.withManifestLock)(pluginRoot, () => rollbackFileLocked(pluginRoot, filePath));
+// expect ({ runId, backupPath }) is verified under the lock so a concurrent write cannot swap the entry.
+async function rollbackFile(pluginRoot, filePath, expect) {
+    return (0, writer_js_1.withManifestLock)(pluginRoot, () => rollbackFileLocked(pluginRoot, filePath, expect));
 }
-function rollbackFileLocked(pluginRoot, filePath) {
+function rollbackFileLocked(pluginRoot, filePath, expect) {
     const claudeRoot = path.join(os.homedir(), ".claude");
     const loaded = (0, writer_js_1.loadManifest)(pluginRoot);
     if (loaded.corrupt) {
@@ -106,28 +103,33 @@ function rollbackFileLocked(pluginRoot, filePath) {
     const manifest = loaded.manifest;
     const config = (0, config_js_1.loadConfig)(pluginRoot);
     let relPath = filePath;
-    let entry = manifest.entries[relPath];
+    // A relative input is resolved against the project root first, so another project's bare key cannot shadow it
+    const relativeFirst = !path.isAbsolute(filePath) && (0, permissions_js_1.resolveProjectRoot)() !== null;
+    let entry = relativeFirst ? undefined : manifest.entries[relPath];
     if (!entry) {
-        const canonical = (0, security_js_1.confinePath)(filePath, [claudeRoot, ...((0, permissions_js_1.resolveProjectRoot)() ? [(0, permissions_js_1.resolveProjectRoot)()] : [])]);
+        const roots = [claudeRoot, ...((0, permissions_js_1.resolveProjectRoot)() ? [(0, permissions_js_1.resolveProjectRoot)()] : [])];
+        // A relative path is tried against the project root, then confined; the match must be exact
+        const projectRoot0 = (0, permissions_js_1.resolveProjectRoot)();
+        const asAbs = projectRoot0 && !path.isAbsolute(filePath) ? path.resolve(projectRoot0, filePath) : filePath;
+        const canonical = (0, security_js_1.confinePath)(asAbs, roots);
         const exact = Object.entries(manifest.entries).filter(([, v]) => v.originalPath === filePath || (canonical !== null && v.originalPath === canonical));
         // Several entries for one file (e.g. old- and new-format keys): newest wins
         exact.sort((a, b) => (Date.parse(b[1].timestamp) || 0) - (Date.parse(a[1].timestamp) || 0));
-        const matches = exact.length > 0
-            ? exact.slice(0, 1)
-            : Object.entries(manifest.entries).filter(([k]) => path.basename(k) === path.basename(filePath));
-        if (matches.length > 1) {
-            return {
-                ok: false,
-                error: `Ambiguous filename — use full path. Matches: ${matches.map(([k]) => k).join(", ")}`,
-            };
+        if (exact.length > 0) {
+            relPath = exact[0][0];
+            entry = exact[0][1];
         }
-        if (matches.length === 1) {
-            relPath = matches[0][0];
-            entry = matches[0][1];
+        else if (relativeFirst) {
+            entry = manifest.entries[relPath];
         }
     }
     if (!entry) {
-        return { ok: false, error: `No backup found for: ${filePath}` };
+        // Same-named files are only hints: restoring another file's backup would destroy its edits
+        const hints = Object.keys(manifest.entries).filter((k) => path.basename(k) === path.basename(filePath));
+        return { ok: false, error: `No backup found for: ${filePath}` + (hints.length ? `. Entries with the same file name (use the exact key): ${hints.join(", ")}` : "") };
+    }
+    if (expect && (entry.runId !== expect.runId || entry.backupPath !== expect.backupPath)) {
+        return { ok: false, error: `Skipped ${relPath}: entry changed during rollback.` };
     }
     if (!entry.backupPath) {
         return { ok: false, error: `No backup for ${relPath} — metamorph created this file; delete it manually if needed.` };
@@ -208,7 +210,7 @@ async function rollbackRun(pluginRoot, runId) {
             lines.push(`  SKIP ${relPath} — backup not found (may have been superseded)`);
             continue;
         }
-        const result = await rollbackFile(pluginRoot, relPath);
+        const result = await rollbackFile(pluginRoot, relPath, { runId: entry.runId, backupPath: entry.backupPath });
         if (result.ok) {
             lines.push(`  OK   ${relPath} — restored`);
         }
