@@ -262,6 +262,10 @@ function presentTitle(text, { denied, head, paths, pick } = {}) {
     return (pick && !denied ? pick(safe).trim().split("\n")[0] : safe).replace(/\s+/g, " ").slice(0, MAX_TITLE);
 }
 
+// Token openings that take no "_" after their own, for a name whose separators left a stray one there.
+const TOKEN_HEAD = /(?<![A-Za-z0-9])(?:github_pat_[A-Za-z0-9_]{22}|npm_[A-Za-z0-9]{36}|hf_[A-Za-z0-9]{30}|whsec_[A-Za-z0-9+/=]{16}|lin_api_[A-Za-z0-9]{32}|sbp_[A-Za-z0-9]{32}|[rsp]k_(?:live|test)_[A-Za-z0-9]{16})/;
+// "sk", "pk_lookup", "sk-learn": words, which the "sk-" rule would read as a key once "__" joins more to them.
+const KEY_WORD = /^[sp]k(?:[_-][a-z_-]*)?$/;
 const MAX_NAME_PARTS = 16;
 // Far above any real name: a longer one is withheld unscanned, so a crafted log cannot stall or crash the scan.
 const MAX_NAME_LENGTH = 2000;
@@ -274,16 +278,23 @@ const PIECE_END = "\uE002";
 function presentName(name) {
     if (String(name).length > MAX_NAME_LENGTH)
         return "[withheld]";
-    const parts = String(name).split(/__|:/);
-    // The whole name too: a token may hold "__" itself.
-    const hidden = parts.length > MAX_NAME_PARTS || hasTokenShape(String(name)) || parts.some((part, i) => {
-        if (scrubStrict(part) !== part)
-            return true;
+    // Pieces at even places, the separators between them at odd ones.
+    const cut = String(name).split(/(__|:)/);
+    const parts = cut.filter((_, i) => i % 2 === 0);
+    // Does a run of neighbouring pieces, joined, look like a token? keep: "__" stays, since a token may hold it.
+    const joins = (pieces, keep) => pieces.some((part, i) => {
         let run = part;
-        return parts.slice(i + 1).some((next) => hasTokenShape(run += next));
+        return pieces.slice(i + 1).some((next, k) =>
+            hasTokenShape(run += (keep && cut[2 * (i + k) + 1] === "__" ? "__" : "") + next));
     });
+    // The whole name too: a token may hold "__" itself. Trimmed pieces catch a stray "_" beside a separator.
+    const hidden = parts.length > MAX_NAME_PARTS || hasTokenShape(String(name))
+        || parts.some((part) => scrubStrict(part) !== part)
+        || joins(parts) || joins(parts.map((part) => KEY_WORD.test(part) ? "" : part), true)
+        || joins(parts.map((part) => part.replace(/^_+|_+$/g, "")))
+        || TOKEN_HEAD.test(String(name).replace(/_+:[_:]*|:_[_:]*|_{3,}[_:]*/g, "_"));
     return hidden ? "[withheld]"
         : presentTitle(String(name).replaceAll("__", PIECE_END)).replaceAll(PIECE_END, "__");
 }
 
-module.exports = { presentName, loadPrivacy, decide, isDeniedPath, isPartDenied, crossesSplit, shellGuard, present, presentTitle };
+module.exports = { MAX_NAME_LENGTH, presentName, loadPrivacy, decide, isDeniedPath, isPartDenied, crossesSplit, shellGuard, present, presentTitle };

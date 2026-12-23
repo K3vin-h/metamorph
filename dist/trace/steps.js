@@ -6,7 +6,7 @@ const { shellFiles } = require("./shellFiles.js");
 const HUMAN_SOURCES = new Set(["typed", "queued", "suggestion_accepted", "sdk"]);
 const FILE_TOOLS = new Set(["Read", "Edit", "MultiEdit", "Write", "NotebookEdit", "Grep", "Glob"]);
 const SKILL_BODY = /^Base directory for this skill: (.+)/;
-const COMMAND = /<command-name>\/?([^<]+)<\/command-name>/;
+const COMMAND = /<command-name(?:\s[^<>]*)?>\/?([^<]+)<\/command-name>/i;
 const INTERRUPTED = "[Request interrupted by user";
 const LOCAL_OUTPUT = /^\s*<(?:local-command-(?:stdout|stderr|caveat)|bash-(?:stdout|stderr))>/;
 const MAX_RESULT_DEPTH = 6;
@@ -173,7 +173,7 @@ function buildSteps(rows) {
     const onApiError = (row, index) => {
         const detail = [row.apiErrorType ?? row.error, row.apiErrorStatus]
             .filter((v) => typeof v === "string" || Number.isFinite(v));
-        add(row, index, { type: "error", title: ["API error", ...detail].join(" · "),
+        add(row, index, { type: "error", quoted: detail.map(String).filter((v) => /__|:/.test(v)), title: ["API error", ...detail].join(" · "),
             result: textOf(row.message.content) || str(row.error, "") });
     };
     const onAssistant = (row, index) => {
@@ -197,9 +197,11 @@ function buildSteps(rows) {
         const line = type === "notice" ? noticeTitle(text) : text.trim();
         const commandOf = (value) => type === "prompt" ? value.match(COMMAND)?.[1] : undefined;
         const command = commandOf(text);
+        // A title can show any of the names the text quotes, so each is checked.
+        const quoted = Array.from(text.matchAll(new RegExp(COMMAND, "gi")), (m) => m[1]);
         add(row, index, { type, title: command ?? line.split("\n")[0], input: text,
             titlePick: (safe) => commandOf(safe) ?? (type === "notice" ? noticeTitle(safe) : safe),
-            ...(command ? { command } : {}), ...extra });
+            ...(command ? { command } : {}), ...(quoted.length > 0 ? { quoted } : {}), ...extra });
     };
     const onUser = (row, index) => {
         const blocks = blocksOf(row.message.content);

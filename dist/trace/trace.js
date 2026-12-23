@@ -8,7 +8,7 @@ const { buildSteps } = require("./steps.js");
 const { createClassifier } = require("./classify.js");
 const { skillStates, canonicalizer } = require("./skills.js");
 const { buildFindings } = require("./findings.js");
-const { decide, isDeniedPath, isPartDenied, crossesSplit, shellGuard, present, presentName, presentTitle }
+const { decide, isDeniedPath, isPartDenied, crossesSplit, shellGuard, present, presentName, presentTitle, MAX_NAME_LENGTH }
     = require("./privacy.js");
 
 const RUNNING_MS = 5 * 60 * 1000;
@@ -21,6 +21,30 @@ const KINDS = ["instructions", "memory", "hooks", "files", "results", "conversat
 const FILE_OPENERS = new Set(["Read", "Edit", "MultiEdit", "Write", "NotebookEdit"]);
 // shortcut: each one rebuilds its whole context, so only the latest summaries are measured; raise if more are common.
 const MAX_CHECKPOINTS = 20;
+// Kinds of denial one call gets full titles for; a real call has one or two.
+const MAX_KINDS = 16;
+// Characters of names checked per session, far above any real one; a name first seen after that is withheld.
+const NAME_BUDGET = 1e6;
+
+// A type, denial kind or error value is judged as a name only when a separator could split a token in it: whole,
+// an ordinary "authentication_error" would be withheld with its title, not only redacted in place.
+const SEPARATOR = /__|:/;
+
+// Every string anywhere in a value. A loop, not recursion: a crafted log can nest very deeply.
+function stringsIn(value) {
+    const found = [];
+    const open = [value];
+    while (open.length > 0) {
+        const next = open.pop();
+        if (typeof next === "string")
+            found.push(next);
+        else if (next !== null && typeof next === "object") {
+            for (const inner of Object.values(next))
+                open.push(inner);
+        }
+    }
+    return found;
+}
 
 // The system prompt and tool definitions of one logged request shape.
 function shapeParts(key, shape) {
@@ -119,7 +143,7 @@ function blocksOfParts(parts, sources, share, unknown) {
     });
 }
 
-function summarize(file, rows, stats, steps, clean) {
+function summarize(file, rows, stats, steps, clean, nameOf) {
     const strings = (key, type) => rows.filter((r) => (!type || r.type === type) && typeof r[key] === "string")
         .map((r) => r[key]);
     const counts = {};
@@ -129,7 +153,7 @@ function summarize(file, rows, stats, steps, clean) {
         title: clean(strings("customTitle", "custom-title").pop() ?? strings("aiTitle", "ai-title").pop()),
         counts,
         skipped: stats.skipped,
-        unknownTypes: Object.fromEntries(Object.entries(stats.unknownTypes).map(([k, v]) => [clean(k), v])),
+        unknownTypes: Object.fromEntries(Object.entries(stats.unknownTypes).map(([k, v]) => [SEPARATOR.test(k) ? nameOf(k) : clean(k), v])),
         maybeRunning: Date.now() - fs.statSync(file).mtimeMs < RUNNING_MS,
     };
 }
@@ -152,32 +176,49 @@ async function buildTrace(file, privacy, { history = null } = {}) {
     const clean = (value) => typeof value === "string" ? presentTitle(value) : null;
     // Names repeat across steps, so each is checked once.
     const names = new Map();
+    let nameBudget = NAME_BUDGET;
     const nameOf = (value) => {
         if (typeof value !== "string")
             return null;
         if (!names.has(value))
-            names.set(value, presentName(value));
+            names.set(value, (nameBudget -= Math.min(value.length, MAX_NAME_LENGTH + 1)) < 0 ? "[withheld]" : presentName(value));
         return names.get(value);
     };
     // The names a step's title quotes that hide a secret. A result's step quotes the title of its call.
-    const secretNames = (s) => [s.tool, s.command, s.skill ?? steps[s.linkTo]?.skill].filter((n) => n && nameOf(n) === "[withheld]");
+    const secretNames = (s) => [s.tool, s.command, SEPARATOR.test(s.denialKind) ? s.denialKind : null, ...(s.quoted ?? []),
+        s.skill ?? steps[s.linkTo]?.skill].filter((n) => n && nameOf(n) === "[withheld]");
     const unnamed = (s, text) => secretNames(s).reduce((out, n) => out.split(n).join("[withheld]"), String(text ?? ""));
+    // headOnly: the rest of the title is withheld without being read.
+    const titleOf = (s, headOnly) => presentTitle(headOnly ? "" : s.titlePick ? s.input : unnamed(s, s.title),
+        // Without such a name the scrubber can miss the rest of the title, so the rest goes too.
+        s.unlinked ? {} : { denied: headOnly || byStep.get(s.n) || secretNames(s).length > 0,
+            head: s.head && unnamed(s, s.head), paths: headOnly ? [] : s.paths, pick: s.titlePick });
+    // call n -> denial kind -> title. A result's title quotes its call's, so scrubbing it for every result
+    // would cost the title's length times the number of results.
+    const titles = new Map();
+    function stepTitle(s) {
+        if (s.linkTo === null)
+            return titleOf(s);
+        if (!titles.has(s.linkTo))
+            titles.set(s.linkTo, new Map());
+        const kinds = titles.get(s.linkTo);
+        if (!kinds.has(s.denialKind))
+            kinds.set(s.denialKind, titleOf(s, kinds.size >= MAX_KINDS));
+        return kinds.get(s.denialKind);
+    }
     const lightSteps = steps.map((s) => ({ n: s.n, type: s.type, time: clean(s.time),
         // A call with no logged source has a title that quotes nothing.
-        title: presentTitle(s.titlePick ? s.input : unnamed(s, s.title),
-            // Without such a name the scrubber can miss the rest of the title, so the rest goes too.
-            s.unlinked ? {} : { denied: byStep.get(s.n) || secretNames(s).length > 0, head: s.head && unnamed(s, s.head), paths: s.paths,
-                pick: s.titlePick }),
+        title: stepTitle(s),
         linkTo: s.linkTo,
         ...(s.promptLabel ? { label: s.promptLabel } : {}) }));
-    const summary = summarize(file, rows, stats, steps, clean);
+    const summary = summarize(file, rows, stats, steps, clean, nameOf);
     // Rows that parsed but had an unfamiliar shape are skipped rows to the reader too.
     summary.skipped += malformed;
     const listings = rows.map((r, index) => ({ r, index }))
         .filter(({ r }) => !r.isSidechain && r.type === "attachment" && r.attachment.type === "skill_listing"
             && Array.isArray(r.attachment.names))
         // A list that quotes a denied file is withheld from the page, so its names are not shown either.
-        .filter(({ r }) => ![r.attachment.content].flat().some((t) => typeof t === "string" && decisions.quotes(t)))
+        .filter(({ r }) => !stringsIn(r.attachment.content).some((t) => decisions.quotes(t)))
         .map(({ r, index }) => ({ index, names: r.attachment.names.filter((v) => typeof v === "string" && v),
             content: r.attachment.content }));
     // Skill calls that ended in an error or a denial loaded nothing.
@@ -221,14 +262,28 @@ async function buildTrace(file, privacy, { history = null } = {}) {
         return classified.get(hash);
     }
 
+    // part title -> call, denied and paths -> title shown. A call's title is in every one of its result parts.
+    const partTitles = new Map();
+
     // A withheld call's part title keeps "Input: Tool"; other titles name a source, not its content.
     function partTitle(part) {
         if (nameOf(part.skill) === "[withheld]")
             return "Skill · [withheld]";
+        if (part.named && SEPARATOR.test(part.title) && nameOf(part.title) === "[withheld]")
+            return "[withheld]";
         const call = part.toolUseId === undefined ? undefined : calls.get(part.toolUseId);
-        const head = call && `${part.title.split(":")[0]}: ${unnamed(call, call.tool)}`;
-        return presentTitle(part.title, call
-            ? { denied: part.denied || secretNames(call).length > 0, head, paths: part.paths } : {});
+        const head = call && `${part.title.split(":", 1)[0]}: ${unnamed(call, call.tool)}`;
+        if (!call)
+            return presentTitle(part.title);
+        // The long title is the outer key, so it is hashed once. A part without paths never shares with one that has.
+        const key = `${call.n} ${Boolean(part.denied)} ${Boolean(part.paths)}`;
+        if (!partTitles.has(part.title))
+            partTitles.set(part.title, new Map());
+        const shown = partTitles.get(part.title);
+        if (!shown.has(key))
+            shown.set(key, presentTitle(part.title,
+                { denied: part.denied || secretNames(call).length > 0, head, paths: part.paths }));
+        return shown.get(key);
     }
 
     // Only logged shapes are cached: entry() takes the key from the client.
@@ -315,7 +370,9 @@ async function buildTrace(file, privacy, { history = null } = {}) {
         return { ...lightSteps[n],
             input: s.input === null ? null : shown(s.input, s.rawInput),
             result: result === null ? missing : { ...present({ text: result, denied: resultDenied }), label: "logged" },
-            paths: s.paths.map((p) => ({ path: clean(p.path), label: p.label })),
+            // A withheld call keeps only a file tool's own path, not those read out of a command.
+            paths: s.paths.filter((p) => !denied || p.label === "logged")
+                .map((p) => ({ path: clean(p.path), label: p.label })),
             skillTag: nameOf(fullName(s.skillTag)) };
     }
 
