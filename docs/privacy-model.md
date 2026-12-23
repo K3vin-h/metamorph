@@ -29,7 +29,7 @@ Because `redacted` and `off` can't see real tool activity, the scorer becomes mo
 
 ## Deny-read globs
 
-Some files should never be read — passwords, environment files. `read.denyGlobs` lists patterns for exactly those, enforced by `checkReadPermission` in `dist/permissions.js`. (`trace` does read session logs, which may already quote these files; see [Session trace](#session-trace).) The default list:
+Some files should never be read — passwords, environment files. `read.denyGlobs` lists patterns for exactly those, enforced by `checkReadPermission` in `dist/permissions.js`. Improving a CLAUDE.md file does not check this list. (`trace` does read session logs, which may already quote these files; see [Session trace](#session-trace).) The default list:
 
 ```
 projects/**/secrets*      ← any "secrets…" file inside a projects folder

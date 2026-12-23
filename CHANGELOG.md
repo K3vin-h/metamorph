@@ -22,6 +22,7 @@ All notable changes to this project are documented here, following [Keep a Chang
 
 ### Changed
 
+- README shortened to a quick start; Session Trace and configuration reference moved to [docs/session-trace.md](docs/session-trace.md) and [docs/configuration.md](docs/configuration.md).
 - **`write.targets.claudeMd` now defaults to off** (and a config that fails to load falls back to the safest config). Enable it explicitly to edit `CLAUDE.md`.
 - **Improve is patch-based with hash-bound approval.** A patch of exact `old`/`new` edits is reviewed, and approval is refused if the target or patch changed since review.
 - **Scores can shift.** Tool score is now declared tools that were used, over declared tools; unknown (unparseable) declared tools are excluded and the weights renormalized; skills have no tool evidence, so their tool and section components are excluded.
