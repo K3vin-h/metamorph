@@ -21,7 +21,8 @@ const ADVICE = {
     summary: "Split long tasks into separate sessions or hand heavy reading to subagents. "
         + "In a live session, /context shows what is loaded.",
     tools: "These were not called by the main agent, though other sessions may need them. "
-        + "A bare tool name in permissions.deny, or /mcp disable <server>, removes one; /context shows the live cost.",
+        + "A bare tool name in permissions.deny removes one tool; "
+        + "/mcp disable <server> turns off a whole server. /context shows the live cost.",
     skills: "These were not called by the main agent, though other sessions may need them. Set "
         + "skillOverrides (it doesn't work for marketplace plugin skills), or run claude plugin disable "
         + "<name>@<market> --scope local for a plugin; /context and /skill-doctor show the live cost.",
@@ -205,7 +206,11 @@ function skillCards({ steps, last, before, listings, own, history }) {
     const total = at ? sizeOfParts(at.parts) : 0;
     if (!at || size < 0.15 * total)
         return [];
-    const sent = listings.filter((l) => l.index <= at.row);
+    const logged = listings.filter((l) => l.index <= at.row);
+    // A summary or a newer list can drop an older one; a list that can't be matched by text is counted.
+    const texts = new Set(at.parts.map((p) => p.text?.trim()));
+    const present = logged.filter((l) => typeof l.content === "string" && texts.has(l.content.trim()));
+    const sent = present.length > 0 ? present : logged;
     const names = new Set(sent.flatMap((l) => l.names).filter((n) => typeof n === "string" && n && n.length <= MAX_NAME));
     const canonical = canonicalizer(names);
     const used = new Set(steps.flatMap((s) => [s.skill, s.skillTag]).filter((n) => typeof n === "string" && n)

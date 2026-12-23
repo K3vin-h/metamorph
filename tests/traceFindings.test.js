@@ -10,6 +10,7 @@ const { buildFindings } = require("../dist/trace/findings.js");
 const { presentName, presentTitle } = require("../dist/trace/privacy.js");
 const { canonicalizer } = require("../dist/trace/skills.js");
 const { loadHistory } = require("../dist/trace/history.js");
+const { updateCache } = require("../dist/capture/incrementalCache.js");
 
 const part = (kind, size, title = kind, id = "e.0") => ({ kind, size, title, id });
 const defs = (size) => part("tools", size, "2 tool definitions", "shape-x.tools");
@@ -146,6 +147,14 @@ test("skills: measured where the list is largest, with the names listed by then"
     const found = card(run({ listings: [listingOf(skillNames(20)), listingOf(["late"], 50)], before,
         last: checkpoint([list(10), rest(90)]) }), "skills");
     assert.match(found.fact, /^20 of 20 .* 30% of/);
+});
+
+test("skills: only lists still in the measured context are counted, or all when none can be matched", () => {
+    const [old, now] = [listingOf(skillNames(20)), listingOf(["late"], 50)];
+    const input = (text) => ({ listings: [old, now], last: checkpoint([{ ...list(2000), text }, rest(100)]) });
+    assert.equal(card(run(input(`${now.content}\n`)), "skills"), undefined);
+    assert.match(card(run(input(old.content)), "skills").fact, /^20 of 20 /);
+    assert.match(card(run(input("something else")), "skills").fact, /^21 of 21 /);
 });
 
 test("skills: of two equally large lists, the one in the fuller context is measured", () => {
@@ -374,6 +383,32 @@ test("a secret split by : or __, or a name of too many pieces, is withheld from 
     }
 });
 
+test("a withheld name takes the rest of its title with it", async () => {
+    const pass = "Zq8vLw3kTn5r";
+    const name = "secret-manager-integration:mysql";
+    const trace = await traceOf([f.assistant([f.toolUse("t", name, { command: `run -p${pass} now` })]),
+        f.toolResult("t", "no", { isError: true }), f.assistant([f.toolUse("u", "Bash", { command: "ls -la" })])]);
+    const titles = trace.steps.map((s) => s.title);
+    assert.ok(!titles.join().includes(pass), titles.join());
+    assert.deepEqual(titles.slice(0, 2), ["[withheld] · [withheld]", "[withheld] · [withheld]"]);
+    assert.match(titles[2], /^Bash · ls -la/);
+});
+
+test("a split secret in a name is withheld from error titles and the context panel", async () => {
+    const secret = `ghp_${"AbCd".repeat(4)}:${"EfGh".repeat(5)}`;
+    const sent = [["t", secret, {}], ["s", "Skill", { skill: secret }]].map(([id, name, input]) =>
+        [f.blob("assistant", [f.toolUse(id, name, input)]), f.blob("user", [f.toolResultBlock(id, "no", true)])]).flat();
+    const trace = await traceOf([
+        f.assistant([f.toolUse("t", secret, {})]), f.toolResult("t", "no", { isError: true }),
+        f.assistant([f.toolUse("s", "Skill", { skill: secret })]), f.toolResult("s", "no", { isError: true }),
+        ...sent.map((b) => b.row), f.request("q", sent.map((b) => b.hash)),
+        f.assistant([f.text("ok")], { requestRef: "q" })]);
+    const context = trace.context(trace.steps.length - 1);
+    assert.equal(context.parts.length, 4);
+    const shown = JSON.stringify([trace.steps, context.parts.map((p) => [p.title, trace.entry(p.id).title])]);
+    assert.ok(!shown.includes(secret), shown);
+});
+
 test("ordinary names stay readable, and a title is not treated as a name", async () => {
     const names = ["mcp__1password__get_item", "kit:api-key-rotation"];
     const trace = await traceOf([...f.heavySession({ tools: names.map((name) => ({ name, d: "x".repeat(3000) })) }),
@@ -455,6 +490,25 @@ test("loadHistory reads names per session and skips sub- sessions and bad entrie
         assert.deepEqual([...history.tools.get("constructor")], ["__proto__"]);
         assert.equal(history.sessions, 3);
     });
+});
+
+test("loadHistory reads what the capture code really saves", async () => {
+    const root = mkTemp("mm-real-");
+    try {
+        const projects = path.join(root, "projects");
+        // Without this the capture code would read the real Cursor and Codex logs.
+        fs.writeFileSync(path.join(root, "config.jsonc"), JSON.stringify({ read: { trackCursor: false, trackCodex: false } }));
+        f.writeSession(projects, [f.prompt("go"), f.assistant([f.toolUse("a", "WebFetch", { url: "https://example.com" }),
+            f.toolUse("b", "Skill", { skill: "kit:test" })]), f.toolResult("a", "x"), f.toolResult("b", "x")]);
+        await updateCache(root, root);
+        const history = loadHistory(root);
+        assert.deepEqual([...history.ids], [f.SESSION_ID]);
+        assert.deepEqual([...history.tools.keys()], ["WebFetch", "Skill"]);
+        assert.deepEqual([...history.skills.keys()], ["kit:test"]);
+    }
+    finally {
+        rmTemp(root);
+    }
 });
 
 test("loadHistory gives null and changes nothing when the file is missing, corrupt, odd, large or a link", () => {

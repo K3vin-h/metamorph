@@ -130,13 +130,14 @@ async function buildTrace(file, privacy, { history = null } = {}) {
             names.set(value, presentName(value));
         return names.get(value);
     };
-    // A step's title quotes its tool and skill names; one that hides a secret is cut out before the title is scrubbed.
-    const unnamed = (s, text) => [s.tool, s.skill].filter((n) => n && nameOf(n) === "[withheld]")
-        .reduce((out, n) => out.split(n).join("[withheld]"), String(text ?? ""));
+    // The names a step's title quotes that hide a secret. A result's step quotes the title of its call.
+    const secretNames = (s) => [s.tool, s.skill ?? steps[s.linkTo]?.skill].filter((n) => n && nameOf(n) === "[withheld]");
+    const unnamed = (s, text) => secretNames(s).reduce((out, n) => out.split(n).join("[withheld]"), String(text ?? ""));
     const lightSteps = steps.map((s) => ({ n: s.n, type: s.type, time: clean(s.time),
         // A call with no logged source has a title that quotes nothing.
         title: presentTitle(s.titlePick ? s.input : unnamed(s, s.title),
-            s.unlinked ? {} : { denied: byStep.get(s.n), head: s.head && unnamed(s, s.head), paths: s.paths,
+            // Without such a name the scrubber can miss the rest of the title, so the rest goes too.
+            s.unlinked ? {} : { denied: byStep.get(s.n) || secretNames(s).length > 0, head: s.head && unnamed(s, s.head), paths: s.paths,
                 pick: s.titlePick }),
         linkTo: s.linkTo,
         ...(s.promptLabel ? { label: s.promptLabel } : {}) }));
@@ -190,8 +191,9 @@ async function buildTrace(file, privacy, { history = null } = {}) {
     // A withheld call's part title keeps "Input: Tool"; other titles name a source, not its content.
     function partTitle(part) {
         const call = part.toolUseId === undefined ? undefined : calls.get(part.toolUseId);
-        const head = call && `${part.title.split(":")[0]}: ${call.tool}`;
-        return presentTitle(part.title, call ? { denied: part.denied, head, paths: part.paths } : {});
+        const head = call && `${part.title.split(":")[0]}: ${unnamed(call, call.tool)}`;
+        return presentTitle(part.title, call
+            ? { denied: part.denied || secretNames(call).length > 0, head, paths: part.paths } : {});
     }
 
     // Only logged shapes are cached: entry() takes the key from the client.

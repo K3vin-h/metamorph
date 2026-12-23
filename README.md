@@ -211,7 +211,7 @@ It makes five suggestions. It only suggests: nothing is edited or turned off.
 | Tools were sent but never called | Unused tool definitions are 20% or more of the context, over 10 or more requests |
 | Skill list is large and mostly unused | The list is 15% or more of the context and 20 or more listed skills were not used |
 
-"Not used" means not by the main agent in this session; another session may need it. If metamorph has saved history, an unused tool or skill that other sessions used is marked with how many.
+"Not used" means not by the main agent in this session; another session may need it. If metamorph has saved history, an unused tool or skill that other sessions used is marked with how many. Saved history leaves out file tools used outside `~/.claude`, so for those the count is too low.
 
 The page marks facts with one of three labels:
 
