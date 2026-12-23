@@ -297,6 +297,16 @@ async function main() {
     }
 }
 if (require.main === module) {
+    // Before ensurePersistentData and without logError: trace writes nothing to disk.
+    if (process.argv[2] === "trace") {
+        const { runTrace, errorText } = require("./trace/cli.js");
+        runTrace(process.argv.slice(3), { dataRoot: DATA_ROOT, pluginRoot: PLUGIN_ROOT, claudeRoot: CLAUDE_ROOT })
+            .catch((err) => {
+                console.error(errorText(err));
+                process.exitCode = 1;
+            });
+        return;
+    }
     (0, runtime_js_1.ensurePersistentData)(PLUGIN_ROOT, DATA_ROOT);
     main().catch((err) => {
         logError("main", err);

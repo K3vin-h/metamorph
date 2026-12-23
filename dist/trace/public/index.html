@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>metamorph trace</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1 id="title">metamorph trace</h1>
+  <span id="counts"></span>
+  <span id="running" hidden>May still be running: snapshot</span>
+  <span id="pop" class="pop">
+    <button type="button" id="help" aria-expanded="false" aria-controls="help-panel">About</button>
+    <span id="help-panel" class="pop-panel" hidden>
+      <span id="full-title"></span>
+      <span>Up and Down move one step, Page Up and Page Down ten, Home and End jump. Enter shows the step.</span>
+      <span>If you reload, open the URL from the terminal again.</span>
+    </span>
+  </span>
+  <p id="session" title="Used means tagged by Claude Code (the skill tag on a step)."></p>
+  <p id="disconnected" role="alert" hidden>Disconnected. Run the command again.</p>
+  <p id="status">Loading session…</p>
+</header>
+<main id="main" hidden>
+  <section class="trace" aria-labelledby="trace-title">
+    <h2 id="trace-title">Trace</h2>
+    <ul id="steps" role="listbox" tabindex="0" aria-labelledby="trace-title"></ul>
+  </section>
+  <section id="chip" class="chip" aria-labelledby="chip-title">
+    <h2 id="chip-title">In the agent's context</h2>
+    <p id="basis"></p>
+    <p id="totals"></p>
+    <div id="die" class="die">
+      <div class="floor">
+        <button type="button" class="block" data-kind="instructions"></button>
+        <button type="button" class="block" data-kind="memory"></button>
+        <button type="button" class="block" data-kind="hooks"></button>
+        <button type="button" class="block" data-kind="conversation"></button>
+        <button type="button" class="block" data-kind="skills"></button>
+        <button type="button" class="block" data-kind="results"></button>
+        <button type="button" class="block" data-kind="files"></button>
+        <button type="button" class="block" data-kind="tools"></button>
+        <button type="button" class="block" data-kind="system"></button>
+        <button type="button" class="block" data-kind="unknown"></button>
+      </div>
+    </div>
+    <details class="legend">
+      <summary>Key</summary>
+      <p>
+      <span class="key logged">logged</span>
+      <span class="key inferred">inferred</span>
+      <span class="key unknown">unknown</span>
+      <span>Fill: share of known text</span>
+      <span>Skills: ● used</span>
+      <span>◐ loaded only</span>
+      <span>○ used earlier, now gone</span>
+      <span>? used, context unknown</span>
+      </p>
+    </details>
+  </section>
+  <section id="inspector" class="inspector" aria-labelledby="shown">
+    <div class="bar">
+      <button type="button" id="back" hidden>Back</button>
+      <h2 id="shown">Step</h2>
+      <span id="used" class="pop" hidden>
+        <button type="button" id="used-help" aria-expanded="false" aria-controls="used-tip">What does "used" mean?</button>
+        <span id="used-tip" class="pop-panel" hidden>Tagged by Claude Code. Does not prove the instructions were followed.</span>
+      </span>
+      <p id="size"></p>
+    </div>
+    <div id="view" tabindex="0" role="region" aria-labelledby="shown"></div>
+  </section>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>
