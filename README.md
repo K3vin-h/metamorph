@@ -21,6 +21,8 @@ It has two workflows:
 - **Watcher** - runs from hooks, parses local session activity, updates scores, and writes `report.md`. This uses zero tokens.
 - **Improver** - runs when you type `/metamorph`, prepares a small context for selected targets, and asks the model to draft diffs. This is the only token-using step.
 
+There is also a separate command, [Session Trace](#session-trace), that opens one finished Claude Code session in a local web page so you can see what the agent did.
+
 ## Guarantees
 
 - **Local-first** - observation, scoring, and report generation happen on your machine.
@@ -48,6 +50,7 @@ It has two workflows:
 | Improve agents or skills | `/metamorph` |
 | Check status | `/metamorph --status` |
 | Undo an approved change | `/metamorph-rollback --list` |
+| See what happened in one session | `node dist/index.js trace <session-id \| path>` ([Session Trace](#session-trace)) |
 
 ## Requirements
 
@@ -121,6 +124,8 @@ The setup wizard configures:
 | Flag threshold | Score threshold for the `underused` flag |
 | Deny-read globs | File patterns metamorph must never read |
 
+`trace` reads the whole session log, which can already hold text from these files. It withholds tool calls that name them or show lines from them in search or diff output; see [Privacy Model](docs/privacy-model.md#session-trace).
+
 Shipped defaults:
 
 - Transcripts: `redacted`
@@ -167,6 +172,61 @@ When you run `/metamorph`:
 6. Approval is bound to the reviewed hashes. If the file or the patch changed since review, it is refused. Otherwise the result is validated, backed up, and written.
 
 This is the only workflow that uses the AI model.
+
+## Session Trace
+
+`trace` shows one **finished Claude Code session**: every move in order, the input and result of the step you click, and a panel of what the agent could see at that step. Run it from the installed plugin folder (`~/.claude/plugins/cache/<publisher>/metamorph/<version>/`), so that it reads your saved settings. Run from a copy elsewhere (such as a git clone), it reads that folder's `config.jsonc` instead, unless `CLAUDE_PLUGIN_DATA` points to your data folder.
+
+```bash
+node dist/index.js trace <session-id | path> [--port N]
+```
+
+Give it a session ID, or the path to a `.jsonl` log under `~/.claude/projects` (`CLAUDE_CONFIG_DIR` is not followed). The first 8 or more characters of an ID are enough; if several sessions match, they are listed. It reads the log, starts a private server on your machine (port 4870 unless you pass `--port`), and prints:
+
+```text
+Trace ready: http://127.0.0.1:4870/#token=<long random code>
+From another computer, first run: ssh -L 4870:127.0.0.1:4870 <this-machine>
+The link stops working when this command stops. Ctrl+C to stop
+```
+
+The token is new on each run. Ctrl+C prints `Server stopped.`
+
+**From a laptop:** run the printed `ssh` command there, with `<this-machine>` replaced by the name you use to SSH in. Leave it open and open the URL. A reload needs the printed URL again.
+
+**What the page shows**
+
+- **Trace** - prompts, notices, replies, tool calls, skill loads, subagent calls, errors, permission denials and context summaries, in log order.
+- **Step details** - the selected step's input and result. Use the up and down arrows to move.
+- **Session line** - skills used, files opened or edited with file tools, errors and denials. Steps run under a skill carry its name in the list.
+- **Chip panel** - what the agent could see: instructions, memory, hooks, files, tool results, conversation, skills, tools, system prompt and unknown, with sizes. Click a box, then an item, to read it. For replies and tool calls this is the request that produced the step; for prompts, errors and the like it is the next request. The panel says which.
+
+The page marks facts with one of three labels:
+
+| Label | Meaning |
+|-------|---------|
+| logged | Read or measured directly from the session log |
+| inferred | Worked out by metamorph, for example by matching text, or by estimating token counts from character counts |
+| unknown | The log does not say |
+
+Each skill has three separate marks at the selected step. One does not imply another.
+
+| Mark | Meaning |
+|------|---------|
+| available | The skill was named in a skill list logged up to this step (yes or unknown) |
+| loaded | Its body is in the context the agent could see (yes, no or unknown). A summary can remove it |
+| used | Claude Code tagged this step or an earlier one with the skill. **This does not prove the instructions were followed** |
+
+In the Skills box: ● used, ◐ loaded only, ○ used earlier and now gone, ? used and context unknown.
+
+`trace` is an explicit command that shows **full content** of the session, including prompts, file contents and command output, even when `read.transcripts` is `redacted`. It refuses to run under `off`, stores nothing, scrubs secrets on a best-effort basis (some get through), and withholds content tied to credential files or your `read.denyGlobs`. Details: [docs/privacy-model.md](docs/privacy-model.md#session-trace).
+
+**Limits**
+
+- V1 supports finished Claude Code sessions only: no live updates, Cursor or Codex. A log changed in the last 5 minutes opens as a snapshot, marked "May still be running".
+- Logs over 200 MB, or with a line over 50 MB, are refused.
+- The log format is undocumented. After a Claude Code update, parts of a session may show as unknown.
+- Nothing records whether the agent followed a skill, and the context window limit is unknown.
+- Secrets can still get through. See [Known limits](docs/security-review.md#known-limits).
 
 ## Commands
 
@@ -227,7 +287,7 @@ Feedback is sanitized and treated as untrusted reference data before it influenc
 
 Run `/metamorph-report` or open `${CLAUDE_PLUGIN_DATA}/report.md`.
 
-The report is a plain-text dashboard with session counts, language mix, target scores, and flags. There is no HTML dashboard.
+The report is a plain-text dashboard with session counts, language mix, target scores, and flags. There is no HTML dashboard for the report ([Session Trace](#session-trace) is a separate page for one session).
 
 Each agent or skill receives a score from 0 to 100:
 
@@ -254,6 +314,8 @@ See [docs/scoring-model.md](docs/scoring-model.md) for the full model.
 ## Privacy
 
 The default transcript mode is `redacted`.
+
+The modes below control what the watcher stores. [Session Trace](#session-trace) is different: it shows full session content under `redacted` and `full`, stores nothing, and refuses to run under `off`.
 
 | Mode | What is stored |
 |------|----------------|
@@ -363,6 +425,7 @@ Useful runtime commands:
 | Command | Purpose |
 |---------|---------|
 | `session-start` / `session-end` | Run hooks manually |
+| `trace <session-id \| path> [--port N]` | Open one finished Claude Code session in a local page |
 | `report-refresh` / `report-print` | Regenerate or print `report.md` |
 | `improve-stats` / `improve-targets` / `improve-status` | Improve-flow output |
 | `paths` | Print resolved plugin, data, and host roots as JSON |

@@ -49,7 +49,7 @@ Transcript privacy — how much of session transcripts to read?
   [3] off       — counts only; no per-event detail
 Current: [redacted] > 
 ```
-After selection, print a one-line explanation of what is and is NOT stored.
+After selection, print a one-line explanation of what is and is NOT stored. If they choose **off**, also say that it disables the `trace` command.
 
 If user selects **full**, also note: full mode stores scrubbed tool inputs for every call — larger `profile.json` and slower analysis. Recommend **redacted** unless they rely on mistake-pattern flags from transcript text. To migrate later: `config-set read.transcripts redacted`.
 
@@ -83,6 +83,7 @@ Deny-read globs — file patterns to never read (current list below)
 Add a pattern (or Enter to skip): 
 Remove a pattern by number (or Enter to skip): 
 ```
+Mention that these patterns also apply to `trace`, which withholds matching files.
 
 After all questions, show a summary diff of changes and ask:
 ```
