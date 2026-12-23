@@ -38,6 +38,9 @@ All notable changes to this project are documented here, following [Keep a Chang
 
 ### Fixed
 
+- Session Trace withholds a token split by `__` or `:` in hook names, `<command-name>` tags, types, denial kinds and API error values, and more split forms in tool and skill names (a stray `_` beside the separator, a token holding `__`).
+- Session Trace hides a skill list that quotes a denied file however its content is nested, and lists no shell-command paths for a withheld step.
+- Session Trace no longer scrubs a call's title again for every error, denial or context part of that call, and bounds the name checks per session, so a crafted log cannot stall it that way.
 - `rollback-file` accepts only an exact manifest key or exact path; a same-named file's backup is never restored (same-name keys are shown as hints), and the CLI prints the real result message.
 - `rollback-run` verifies each entry's run and backup under the lock, so a concurrent write cannot swap the entry between selection and restore.
 - Migration merges every version dir's backup manifest (a newer empty one no longer hides real history) and rebases backup paths.

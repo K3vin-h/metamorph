@@ -9,6 +9,8 @@ const { buildTrace } = require("../dist/trace/trace.js");
 const { buildFindings } = require("../dist/trace/findings.js");
 const { presentName, presentTitle } = require("../dist/trace/privacy.js");
 const { canonicalizer } = require("../dist/trace/skills.js");
+const { buildSteps } = require("../dist/trace/steps.js");
+const { createClassifier } = require("../dist/trace/classify.js");
 const { loadHistory } = require("../dist/trace/history.js");
 const { updateCache } = require("../dist/capture/incrementalCache.js");
 
@@ -693,4 +695,236 @@ test("a split secret is withheld from the title of a body loaded by a Skill call
         f.request("q", [sent.hash]), f.assistant([f.text("ok")], { requestRef: "q" })]);
     const [part] = trace.context(trace.steps.length - 1).parts;
     assert.deepEqual([part.title, trace.entry(part.id).title], ["Skill \u00b7 [withheld]", "Skill \u00b7 [withheld]"]);
+});
+
+// Traces rows with one function replaced by a spy. trace.js takes its imports when it loads, so it and privacy.js
+// are loaded again around the spy.
+async function spied(module, name, spy, run) {
+    const modules = ["privacy", "trace"].map((m) => require.resolve(`../dist/trace/${m}.js`));
+    const unload = () => modules.forEach((m) => delete require.cache[m]);
+    unload();
+    const target = require(`../dist/trace/${module}.js`);
+    const real = target[name];
+    target[name] = spy(real);
+    const root = mkTemp("mm-cost-");
+    try {
+        const { buildTrace: counted } = require(modules[1]);
+        await run((rows) => counted(f.writeSession(root, rows), { denyGlobs: [], claudeRoot: root }));
+    }
+    finally {
+        target[name] = real;
+        unload();
+        rmTemp(root);
+    }
+}
+
+test("a long call title is scrubbed a fixed number of times, however many results it has", async () => {
+    const command = "a-b ".repeat(1000);
+    let scrubbed = 0;
+    const spy = (real) => (value) => {
+        scrubbed += String(value).includes(command) ? 1 : 0;
+        return real(value);
+    };
+    await spied("sensitive", "scrubStrict", spy, async (open) => {
+        // One kind repeated, then a new kind on every result: neither may scan the title once per result.
+        for (const kind of [() => undefined, () => "user-rejected", (i) => `kind-${i}`]) {
+            scrubbed = 0;
+            const trace = await open([f.assistant([f.toolUse("t", "Bash", { command })]), ...Array.from({ length: 100 },
+                (_, i) => f.toolResult("t", "no", { isError: true, toolDenialKind: kind(i) }))]);
+            assert.ok(scrubbed <= 20, `scrubbed ${scrubbed} times`);
+            assert.equal(trace.steps.length, 101);
+            assert.ok(trace.steps.slice(1).every((s) => s.title.includes("Bash")));
+        }
+        // Opening a context: the call's title is in the title of every result part.
+        const sent = f.blob("user", Array.from({ length: 100 }, () => f.toolResultBlock("t", "no")));
+        const trace = await open([f.assistant([f.toolUse("t", "Bash", { command })]), sent.row,
+            f.request("q", [sent.hash]), f.assistant([f.text("ok")], { requestRef: "q" })]);
+        scrubbed = 0;
+        const { parts } = trace.context(trace.steps.length - 1);
+        assert.ok(scrubbed <= 5, `scrubbed ${scrubbed} times`);
+        assert.equal(parts.length, 100);
+        assert.ok(parts.every((p) => p.title.startsWith("Result: Bash")));
+    });
+});
+
+test("a notice of many long command names is checked only up to a budget", async () => {
+    let checked = 0;
+    const spy = (real) => (name) => {
+        checked += name.length;
+        return real(name);
+    };
+    const tags = Array.from({ length: 1000 }, (_, i) => `<command-name>${i}-${"a-b ".repeat(480)}</command-name>`);
+    await spied("privacy", "presentName", spy, async (open) => {
+        const trace = await open([f.user(tags.join(" "), { promptSource: "system" })]);
+        assert.ok(checked <= 1e6, `checked ${checked} characters`);
+        assert.equal(trace.steps[0].title, "[withheld]");
+        checked = 0;
+        const next = await open([f.user("<command-name>/kit:plan</command-name>", { promptSource: "typed" })]);
+        assert.equal(next.steps[0].title, "kit:plan");
+    });
+});
+
+test("a split token in a type, a denial kind or an API error is withheld from titles", async () => {
+    const token = `AKIA${"FAKE".repeat(2)}__${"FAKE".repeat(2)}`;
+    const note = "A long attachment note, more than 24 chars here.";
+    const open = async (attachmentType, blockType, denial, apiError, rowType) => {
+        const sent = f.blob("user", [f.text(note), { type: blockType }]);
+        const trace = await traceOf([f.attachment({ type: attachmentType, content: note }), sent.row,
+            f.request("q", [sent.hash]), f.assistant([f.toolUse("t", "Bash", { command: "ls" })], { requestRef: "q" }),
+            f.toolResult("t", "no", { isError: true, toolDenialKind: denial }),
+            { ...f.assistant([f.text("x")]), isApiErrorMessage: true, apiErrorType: apiError, apiErrorStatus: 429 },
+            { type: rowType }]);
+        const { parts } = trace.context(0);
+        return [trace.steps.map((s) => s.title), parts.flatMap((p) => [p.title, trace.entry(p.id).title]),
+            Object.keys(trace.summary.unknownTypes)];
+    };
+    assert.ok(!JSON.stringify(await open(token, token, token, token, token)).includes("FAKEFAKE"));
+    const [steps, parts, unknown] = await open("critical_system_reminder", "document", "user-rejected",
+        "rate_limit_error", "some-new-row");
+    assert.deepEqual(steps, ["Bash · ls", "user-rejected · Bash · ls", "API error · rate_limit_error · 429"]);
+    assert.ok(parts.includes("critical_system_reminder") && parts.includes("document"), parts.join());
+    assert.deepEqual(unknown, ["some-new-row"]);
+    // Without a separator nothing is split: the title is scrubbed as before and not withheld whole.
+    for (const [error, shown] of [["authentication_error", "[REDACTED]"], ["overloaded_error", "overloaded_error"]]) {
+        const trace = await traceOf([{ ...f.assistant([f.text("x")]), isApiErrorMessage: true, error }]);
+        assert.equal(trace.steps[0].title, `API error \u00b7 ${shown}`);
+    }
+});
+
+test("command names with attributes or capitals, and every name in a prompt, are checked", async () => {
+    const token = `AKIA${"FAKE".repeat(2)}__${"FAKE".repeat(2)}`;
+    const trace = await traceOf([
+        f.user(`<command-name x="1">/${token}</command-name>`, { promptSource: "system" }),
+        f.user(`<COMMAND-NAME>/${token}</COMMAND-NAME>`, { promptSource: "system" }),
+        f.prompt(`<command-name>/kit:plan</command-name> <command-name>/${token}</command-name>`)]);
+    assert.deepEqual(trace.steps.map((s) => s.title), Array(3).fill("[withheld]"));
+});
+
+test("a skill list quoting a denied file in any string of its content names no skill", async () => {
+    const quote = "Contents of /work/proj/.env (copied):\nA=1";
+    const deep = Array.from({ length: 20000 }).reduce((inner) => `[${inner}]`, JSON.stringify(quote));
+    const contents = [[{ type: "x", content: [quote] }], [[[quote]]], [{ type: "text", text: "ok", content: quote }],
+        [{ type: "x", body: quote }]].map((content) => JSON.stringify(content));
+    for (const [i, content] of [...contents, deep].entries()) {
+        // Spliced in as text: Node 18 and 20 cannot stringify the deepest one.
+        const row = JSON.stringify(f.attachment({ type: "skill_listing", content: 0, names: ["hush:s0"] }));
+        const trace = await traceOf([row.replace('"content":0', () => `"content":${content}`), f.prompt("go")]);
+        assert.ok(!JSON.stringify([trace.context(0).skills, trace.summary, trace.findings()]).includes("hush"), `${i}`);
+    }
+});
+
+test("a withheld shell command lists no paths; a withheld file tool keeps its path", async () => {
+    const trace = await traceOf([f.assistant([f.toolUse("b", "Bash", { command: "cat /work/proj/.env /work/proj/hush.txt" })]),
+        f.toolResult("b", "no", { isError: true }),
+        f.assistant([f.toolUse("r", "Read", { file_path: "/work/proj/.env" })]), f.toolResult("r", "A=1")]);
+    assert.deepEqual(trace.steps.map((s) => trace.step(s.n).paths.map((p) => p.path)),
+        [[], [], ["/work/proj/.env"]]);
+});
+
+test("a split secret in a hook name is withheld from the part title; ordinary hook names stay", async () => {
+    const note = "A hook note long enough to be matched here.";
+    const titles = async (hookName) => {
+        const sent = f.blob("user", [f.text(note)]);
+        const trace = await traceOf([f.attachment({ type: "hook_success", hookName, content: note }), sent.row,
+            f.request("q", [sent.hash]), f.assistant([f.text("ok")], { requestRef: "q" })]);
+        return trace.context(trace.steps.length - 1).parts.flatMap((p) => [p.title, trace.entry(p.id).title]);
+    };
+    for (const sep of ["__", ":"]) {
+        const name = `PreToolUse:mcp__db__AKIA${"FAKE".repeat(2)}${sep}${"FAKE".repeat(2)}`;
+        assert.deepEqual(await titles(name), ["[withheld]", "[withheld]"], sep);
+    }
+    for (const name of ["PreToolUse:Bash", "PreToolUse:mcp__auth__list_all_user_sessions"])
+        assert.deepEqual(await titles(name), [name, name]);
+});
+
+test("a split secret in a command name is withheld from a notice title", async () => {
+    const tag = (name) => `<command-name>/kit:${name}</command-name>`;
+    const notice = (value) => [f.user(value, { promptSource: "system" }),
+        f.attachment({ type: "queued_command", prompt: value, commandMode: "task-notification" })];
+    for (const sep of ["__", ":"]) {
+        const name = `AKIA${"FAKE".repeat(2)}${sep}${"FAKE".repeat(2)}`;
+        const trace = await traceOf([...notice(tag(name)), ...notice(`ran ${tag(name)}`)]);
+        assert.deepEqual(trace.steps.map((s) => [s.type, s.title]), Array(4).fill(["notice", "[withheld]"]), sep);
+    }
+    const second = await traceOf(notice(`ran ${tag("plan")} ${tag(`AKIA${"FAKE".repeat(2)}__${"FAKE".repeat(2)}`)}`));
+    assert.deepEqual(second.steps.map((s) => s.title), ["[withheld]", "[withheld]"]);
+    const plain = await traceOf(notice(tag("planner")));
+    assert.deepEqual(plain.steps.map((s) => s.title), ["/kit:planner", "/kit:planner"]);
+});
+
+test("a skill list of content blocks that quotes a denied file names no skill in the panel", async () => {
+    const names = Array.from({ length: 25 }, (_, i) => `hush:skill${i}`);
+    const content = `${names.map((n) => `- ${n}: Does one thing`).join("\n")}\nContents of /work/proj/.env (copied):\nA=1`;
+    const sent = f.blob("user", [f.text(content)]);
+    const trace = await traceOf([f.attachment({ type: "skill_listing", content: [{ type: "text", text: content }], names }),
+        f.shape("shape1", ["sys"], []), sent.row, f.request("q", [sent.hash]),
+        f.assistant([f.text("ok")], { requestRef: "q" })]);
+    const shown = JSON.stringify([trace.findings(), trace.context(trace.steps.length - 1).skills, trace.summary]);
+    assert.ok(!shown.includes("hush:"), shown.slice(0, 200));
+});
+
+test("a token split with a stray _, or holding __ and also split, is withheld", () => {
+    const names = [
+        `AKIA${"FAKE".repeat(2)}_:${"FAKE".repeat(2)}`,
+        `AKIA${"FAKE".repeat(2)}:_${"FAKE".repeat(2)}`,
+        `npm_${"Fa4e".repeat(5)}___${"Fa4e".repeat(4)}`,
+        `glpat-${"a".repeat(2)}__${"b".repeat(2)}:${"c".repeat(14)}`,
+        `AIza${"A".repeat(15)}__${"B".repeat(18)}__run`,
+    ];
+    for (const token of names) {
+        for (const name of [token, `mcp__db__${token}`, `kit:${token}`])
+            assert.equal(presentName(name), "[withheld]", name);
+    }
+    for (const name of ["mcp__auth__list_all_user_sessions", "mcp__supabase-auth__list_all_user_sessions",
+        "mcp__token__get_balance_for_wallet", "mcp__1password__get_item", "kit:api-key-rotation",
+        "mcp__db___query_", "kit:run_:all_", "PreToolUse:mcp__auth__list_all_user_sessions", "my_tool_",
+        "mcp__sk__search_all_documents", "mcp__pk__get_primary_key_list",
+        "PreToolUse:mcp__sk__search_all_documents", "mcp__sk_core__write_file", "mcp__pk_lookup__sessions",
+        "mcp__sk-learn__sk_core_", "SessionStart:startup", "SubagentStop:security-reviewer",
+        "PreToolUse:mcp__plugin_context-mode_context-mode__ctx_execute", "mcp__hf__searchModelsDatasetsAndSpacesNow",
+        "mcp__npm__getPackageDownloadsForTheLastCalendarMonth"])
+        assert.equal(presentName(name), name);
+});
+
+test("a stray _ beside a token's own _, or a split after sk_live_, is withheld", () => {
+    const body = "Fa4eB7".repeat(8);
+    const tokens = [["npm_", 36], ["github_pat_", 22], ["hf_", 30], ["whsec_", 24], ["lin_api_", 32], ["sbp_", 32],
+        ["rk_live_", 20], ["sk_live_", 24], ["pk_live_", 24]];
+    for (const [head, length] of tokens) {
+        const rest = body.slice(0, length);
+        for (const sep of ["__", ":", "_:", ":_", "___"]) {
+            for (const name of [`${head}${sep}${rest}`, `mcp__db__${head.slice(0, -1)}${sep}_${rest}`])
+                assert.equal(presentName(name), "[withheld]", name);
+        }
+    }
+});
+
+test("the result parts of one call share one title string", () => {
+    const rows = [f.assistant([f.toolUse("t", "Bash", { command: "ls" })])];
+    const { steps, calls } = buildSteps(rows);
+    const { title } = calls.get("t");
+    let read = 0;
+    // Strings have no identity to compare, so count how often the call's title is read to build a part title.
+    Object.defineProperty(calls.get("t"), "title", { get: () => (read += 1, title) });
+    const parts = createClassifier(rows, steps, calls)({ role: "user",
+        blocks: Array.from({ length: 100 }, () => f.toolResultBlock("t", "no")) });
+    assert.deepEqual([parts.length, parts[99].title, read], [100, "Result: Bash · ls", 1]);
+});
+
+test("a part without paths never takes the cached title of one with them", async () => {
+    const result = f.toolResultBlock("t", "A=1");
+    const odd = { type: "Result: Read · /work/proj/.env", id: "t" };
+    for (const blocks of [[result, odd], [odd, result]]) {
+        const sent = f.blob("user", blocks);
+        const trace = await traceOf([f.assistant([f.toolUse("t", "Read", { file_path: "/work/proj/.env" })]), sent.row,
+            f.request("q", [sent.hash]), f.assistant([f.text("ok")], { requestRef: "q" })]);
+        const titles = trace.context(1).parts.map((p) => p.title);
+        assert.deepEqual(blocks[0] === result ? titles : titles.reverse(),
+            ["Result: Read · /work/proj/.env", "Result: Read · [withheld]"]);
+    }
+});
+
+test("one huge name does not spend the budget for the names after it", async () => {
+    const trace = await traceOf([f.assistant([f.toolUse("h", "T".repeat(2e6), {}), f.toolUse("b", "Bash", { command: "ls" })])]);
+    assert.equal(trace.steps[1].title, "Bash · ls");
 });

@@ -86,7 +86,7 @@ What gets withheld:
 - A file attached to the context whose path matches, and prompts, notices, summaries or injected text that contain its lines.
 - A result whose call is not in the log.
 
-The text is replaced by `[withheld: ...]` with the reason. A title keeps at most the tool name, the kind of a denial and a file tool's path.
+The text is replaced by `[withheld: ...]` with the reason. A title keeps at most the tool name, the kind of a denial and a file tool's path. Past 16 different kinds of denial on one call, which no real session has, further titles keep only the kind and tool. The path line under a withheld step keeps a file tool's own path, not paths read out of a shell command.
 
 ### Scrubbing
 
@@ -103,7 +103,9 @@ Secrets are scrubbed with `scrubSecrets` plus stricter rules for `trace`. Scrubb
 - a file name built from a variable, an escape such as `\x20`, or a wildcard in the middle (`cat private*notes.txt`), when only your own rule covers it
 - `rg --heading` output without line numbers, and headings or `rg --json` output for a name with a space, such as `my prod.env`
 - a renamed or linked copy of a denied file, or a script that prints secrets without naming a file
-- a secret split by `__` or `:` inside a tool or skill name, where the name is part of longer text such as a prompt; names shown as names are checked piece by piece, and joined runs of pieces for recognisable token shapes, and withheld
+- a secret split by `__` or `:` inside a tool or skill name, where the name is part of longer text such as a prompt or the `skill` input of a tool other than Skill; names shown as names (also hook names, `<command-name>` tags, types, and denial kinds and API error values that hold `__` or `:`) are checked piece by piece, and joined runs of pieces for recognisable token shapes, and withheld. After 1,000,000 characters of names in one session, which no real session has, names not seen before are withheld unchecked
+- the body text of an unknown block, which still shows its type
+- a fixed-length `AIza` key that holds `__` itself and is also split by another `__` inside a tool or skill name
 - a secret that is known only by the word before it (such as `token`), when `__` or `:` separates the two or falls inside the secret, in a tool or skill name
 - text repeating a denied file elsewhere, such as replies and subagent results: it is only scrubbed
 
@@ -113,6 +115,7 @@ Secrets are scrubbed with `scrubSecrets` plus stricter rules for `trace`. Scrubb
 - any command that names `.env`, `secrets` or `credentials` as a word, even in a commit message, search pattern or exclude: `git commit -m "rotate secrets"` is withheld
 - output with a line like `Fixed in .env:3: text`, because it looks like a search result
 - names with `_sk-` and 16 or more characters after it, such as `data_sk-toggleable__content-label`; tool or skill names with a long piece starting with `token`, `secret` or `auth`
+- a name with a piece starting `sk_`, `sk-`, `pk_` or `pk-` and 16 or more characters after `sk` or `pk`, counting pieces joined to it, such as `mcp__db__sk_core_search_all_documents`; also `sk__` or `pk__` at the start or after `:`, such as `kit:sk__rotate_all_old_records`
 - if you deny an ordinary source file, other attached code that shares lines with it
 
 ## Tool-input scrubbing (`full` mode)
