@@ -38,6 +38,7 @@ exports.loadConfig = loadConfig;
 exports.writeConfig = writeConfig;
 exports.setConfigValue = setConfigValue;
 exports.mergeWithDefaults = mergeWithDefaults;
+exports.stripJsoncComments = stripJsoncComments;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const os = __importStar(require("os"));
