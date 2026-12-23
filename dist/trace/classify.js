@@ -44,7 +44,8 @@ function attachmentTexts(a) {
         case "hook_success":
         case "hook_additional_context":
         case "hook_system_message":
-            return texts(a.content, { kind: "hooks", title: str(a.hookName ?? a.hookEvent, "Hook") });
+            // named: the title is a logged name ("PreToolUse:<tool>", a type), so it is checked as a name.
+            return texts(a.content, { kind: "hooks", title: str(a.hookName ?? a.hookEvent, "Hook"), named: true });
         case "skill_listing": return texts(a.content, { kind: "skills", title: "Skill list" });
         case "invoked_skills": return (Array.isArray(a.skills) ? a.skills : [])
             .flatMap((s) => texts(s?.content, { kind: "skills", title: `Skill · ${str(s?.name)}`, skill: str(s?.name, null) }));
@@ -56,7 +57,7 @@ function attachmentTexts(a) {
         case "edited_text_file":
             return texts(a.snippet, { kind: "files", title: str(a.filename, "edited file"), path: a.filename });
         default: return texts([a.text, a.content].flat(),
-            { kind: "system", title: str(a.type), path: a.path ?? a.filename });
+            { kind: "system", title: str(a.type), named: true, path: a.path ?? a.filename });
     }
 }
 
@@ -227,7 +228,8 @@ function callPart(block, index, text, what) {
     const call = index.calls.get(block.tool_use_id ?? block.id);
     if (!call)
         return { kind: "results", label: "unknown", title: `${what} of an unknown tool`, text, unlinked: true };
-    const title = `${what}: ${call.title}`;
+    // One string per call and kind: a long title copied into every result part can exhaust the memory.
+    const title = (call.partTitles ??= {})[what] ??= `${what}: ${call.title}`;
     if (what === "Input")
         return { kind: "conversation", label: "logged", title, text, paths: call.paths };
     // Which file a shell command read is a guess from its text.
@@ -273,7 +275,7 @@ function classifyBlock(role, block, index) {
     return [unknownPart(block)];
 }
 
-const unknownPart = (block) => ({ kind: "unknown", label: "unknown", title: str(block.type),
+const unknownPart = (block) => ({ kind: "unknown", label: "unknown", title: str(block.type), named: true,
     text: `[${str(block.type)}]`, placeholder: true });
 
 // block text -> the title it gets, from the prompt, notice and summary rows.
