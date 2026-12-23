@@ -236,7 +236,8 @@ async function ingestTranscripts(cache, list, config, claudeRoot, pluginRoot, la
     }
     return added;
 }
-// Bump when the shape or scrubbing of cached profiles changes; a mismatch rebuilds the cache.
+// Bump when the shape of cached profiles changes; a mismatch rebuilds the cache and drops sessions whose transcripts
+// are gone. Not bumped for the stricter scrubbing of private keys and vendor tokens: the changelog says how to clear old data.
 const CACHE_SCHEMA_VERSION = 2;
 const DERIVED_FILE = /^(improve-context-.*\.(?:json|txt)|patch-.*\.json|proposed-.*\.md|profile\.json\.corrupt|\.profile\.json\..*\.tmp)$/;
 // Delete artifacts derived from the old (possibly less-private) cache data.
