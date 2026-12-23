@@ -52,6 +52,8 @@ Deny globs are applied to more than plain file reads (`dist/privacy.js`):
 
 `node dist/index.js trace <session-id | path>` is a command you run yourself. It reads one Claude Code session log and shows its **full content** in a web page: prompts, replies, tool inputs and results, and the context sent to the model.
 
+It also opens the saved `data/profile.json`, if there is one, read-only. From it `trace` uses only skill names, tool names and session ids, and shows only counts ("used in 2 other saved sessions"). It never changes, renames or creates that file; one that is missing, unreadable, corrupt, a link or over 64 MB is ignored. The "What to improve" suggestions hold names of tools, servers, skills and denial kinds, counts, sizes and step numbers only: no commands, inputs, results or paths.
+
 | `read.transcripts` | What `trace` does |
 |--------------------|-------------------|
 | `redacted`, `full` | Shows full content, scrubbed |
@@ -99,6 +101,8 @@ Secrets are scrubbed with `scrubSecrets` plus stricter rules for `trace`. Scrubb
 - a file name built from a variable, an escape such as `\x20`, or a wildcard in the middle (`cat private*notes.txt`), when only your own rule covers it
 - `rg --heading` output without line numbers, and headings or `rg --json` output for a name with a space, such as `my prod.env`
 - a renamed or linked copy of a denied file, or a script that prints secrets without naming a file
+- a secret split by `__` or `:` inside a tool or skill name, where the name is part of longer text such as a prompt; names shown as names are checked piece by piece, and joined runs of pieces for recognisable token shapes, and withheld
+- a secret that is known only by the word before it (such as `token`), when `__` or `:` separates the two or falls inside the secret, in a tool or skill name
 - text repeating a denied file elsewhere, such as replies and subagent results: it is only scrubbed
 
 **Harmless things that get hidden:**
@@ -106,6 +110,7 @@ Secrets are scrubbed with `scrubSecrets` plus stricter rules for `trace`. Scrubb
 - most `UPPERCASE=value` settings of 8 or more characters, and words after `token:` or `password:`
 - any command that names `.env`, `secrets` or `credentials` as a word, even in a commit message, search pattern or exclude: `git commit -m "rotate secrets"` is withheld
 - output with a line like `Fixed in .env:3: text`, because it looks like a search result
+- names with `_sk-` and 16 or more characters after it, such as `data_sk-toggleable__content-label`; tool or skill names with a long piece starting with `token`, `secret` or `auth`
 - if you deny an ordinary source file, other attached code that shares lines with it
 
 ## Tool-input scrubbing (`full` mode)

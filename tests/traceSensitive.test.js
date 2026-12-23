@@ -493,3 +493,12 @@ test("globs with many wildcards match what their regular expression matched", ()
     }
     assert.ok(hits > 2000, String(hits));
 });
+
+test("a token that holds another token's start is hidden whole, and one after \"_\" is still found", () => {
+    const tail = "AbCdEfGh1234IjKlMnOp5678QrStUvWx";
+    for (const token of [`ops_eyJ${tail}`, `v1_eyJ${tail}`, `sk-ant-${tail}_eyJ${tail}`]) {
+        const out = S.scrubStrict(`Bearer ${token} end`);
+        assert.ok(!out.includes(tail) && out.endsWith(" end"), out);
+    }
+    assert.ok(!S.scrubStrict(`mcp__db__ghp_${"A".repeat(36)}`).includes("AAAA"));
+});

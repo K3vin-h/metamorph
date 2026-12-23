@@ -19,6 +19,7 @@
     // Explained in words by the legend under the chip.
     const MARKS = { "●": "used", "◐": "loaded", "○": "used earlier, not in context now", "?": "used, context unknown" };
     const BLOCK_SKILLS = 3;
+    const FIRST_CARDS = 3;
     const NEEDS_URL = "Open the full URL printed in the terminal: this link's access token is missing or wrong.";
     const narrow = matchMedia("(max-width: 899px)");
 
@@ -441,6 +442,67 @@
         ]);
     }
 
+    function stepButton(n) {
+        const jump = button("", `Step ${n + 1}`);
+        jump.addEventListener("click", () => {
+            focus(list);
+            select(n);
+            reveal();
+        });
+        return jump;
+    }
+
+    function findingCard(f) {
+        const rows = f.items.map((i) => el("li", "", el("span", "", i.name), " ",
+            i.chars !== null && el("span", "muted", plural(i.chars, "character")), " ",
+            i.note && el("span", "muted", i.note)));
+        return el("li", "finding", el("h3", "", f.title, badge(f.label)), el("p", "", f.fact), el("p", "", f.advice),
+            rows.length > 0 && el("ul", "finding-items", ...rows),
+            f.more > 0 && note(`+${count(f.more)} more`),
+            f.steps.length > 0 && el("p", "finding-steps", ...f.steps.map(stepButton),
+                f.moreSteps > 0 && el("span", "muted", `+${count(f.moreSteps)} more`)));
+    }
+
+    function renderFindings(data) {
+        const title = byId("improve-title");
+        const body = byId("improve-body");
+        byId("improve").hidden = false;
+        // The row sits in a closed list, so its title is announced from outside it.
+        const announce = (text) => { title.textContent = byId("improve-status").textContent = text; };
+        if (data instanceof Error) {
+            announce("What to improve: could not load");
+            const alert = failure("suggestions", data);
+            alert.removeAttribute("role");
+            body.replaceChildren(alert);
+            return;
+        }
+        const { overhead, findings, notChecked } = data;
+        announce(findings.length ? `What to improve (${findings.length})` : "What to improve: nothing stood out");
+        const nodes = [];
+        if (overhead?.items.length) {
+            nodes.push(el("h3", "", "Always loaded", badge(overhead.label)));
+            if (!overhead.complete)
+                nodes.push(note("Shares of the known text only."));
+            nodes.push(el("ul", "strip", ...overhead.items.map((i) => el("li", "", `${i.name} `, el("b", "", `${i.percent}%`)))));
+        }
+        const cards = findings.map(findingCard);
+        nodes.push(cards.length ? el("ul", "findings", ...cards) : el("p", "", "Nothing stood out in this session."));
+        const rest = cards.slice(FIRST_CARDS);
+        if (rest.length) {
+            const more = button("more", `Show ${rest.length} more`);
+            rest.forEach((card) => { card.hidden = true; });
+            more.addEventListener("click", () => {
+                rest.forEach((card) => { card.hidden = false; });
+                more.hidden = true;
+                // The button is gone, so focus goes to what it revealed.
+                rest[0].setAttribute("tabindex", "-1");
+                rest[0].focus();
+            });
+            nodes.push(more);
+        }
+        body.replaceChildren(...nodes, ...notChecked.map(note));
+    }
+
     function header(summary) {
         const c = summary.counts;
         const unknownRows = Object.values(summary.unknownTypes).reduce((a, b) => a + b, 0);
@@ -545,6 +607,8 @@
             byId("main").hidden = false;
             focus(list);
             select(0);
+            // Not awaited: the trace never waits for suggestions.
+            load("findings", "/api/findings", renderFindings);
         }
         catch (err) {
             const alert = err.denied ? el("p", "alert", err.message) : failure("the session", err);

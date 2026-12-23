@@ -5,7 +5,7 @@ const { DEFAULTS, stripJsoncComments } = require("../config.js");
 const { TraceError } = require("./findSession.js");
 const { isObject } = require("./requests.js");
 const { attachmentTexts, headerPath } = require("./classify.js");
-const { WITHHELD: UNSAFE, scrubStrict, scrubValueStrict, isDenied, deniedInCall, deniedInOutput }
+const { WITHHELD: UNSAFE, scrubStrict, hasTokenShape, scrubValueStrict, isDenied, deniedInCall, deniedInOutput }
     = require("./sensitive.js");
 
 const MODES = new Set(["full", "redacted", "off"]);
@@ -262,4 +262,28 @@ function presentTitle(text, { denied, head, paths, pick } = {}) {
     return (pick && !denied ? pick(safe).trim().split("\n")[0] : safe).replace(/\s+/g, " ").slice(0, MAX_TITLE);
 }
 
-module.exports = { loadPrivacy, decide, isDeniedPath, isPartDenied, crossesSplit, shellGuard, present, presentTitle };
+const MAX_NAME_PARTS = 16;
+// Far above any real name: a longer one is withheld unscanned, so a crafted log cannot stall or crash the scan.
+const MAX_NAME_LENGTH = 2000;
+
+// Stands for "__" while a whole name is scrubbed, so a word in one piece does not make a secret of the next.
+const PIECE_END = "\uE002";
+
+// A tool or skill name. "__" and ":" hide where a secret starts or split it, so each piece is scrubbed, and each run
+// of pieces without them is checked for token shapes. Names only: in a title or a sentence ":" is ordinary.
+function presentName(name) {
+    if (String(name).length > MAX_NAME_LENGTH)
+        return "[withheld]";
+    const parts = String(name).split(/__|:/);
+    // The whole name too: a token may hold "__" itself.
+    const hidden = parts.length > MAX_NAME_PARTS || hasTokenShape(String(name)) || parts.some((part, i) => {
+        if (scrubStrict(part) !== part)
+            return true;
+        let run = part;
+        return parts.slice(i + 1).some((next) => hasTokenShape(run += next));
+    });
+    return hidden ? "[withheld]"
+        : presentTitle(String(name).replaceAll("__", PIECE_END)).replaceAll(PIECE_END, "__");
+}
+
+module.exports = { presentName, loadPrivacy, decide, isDeniedPath, isPartDenied, crossesSplit, shellGuard, present, presentTitle };

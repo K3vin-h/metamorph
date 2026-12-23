@@ -118,6 +118,8 @@ async function load(options = {}) {
         }
         if (kind === "steps")
             return context ? contextData(Number(key)) : stepData(Number(key));
+        if (kind === "findings")
+            return options.findings ?? { overhead: null, findings: [], notChecked: [] };
         return kind === "ping" ? {} : { id: key, title: "Rules", ...value("entry body") };
     };
     vm.runInNewContext(read("app.js"), {
@@ -135,10 +137,14 @@ async function load(options = {}) {
             return new Promise((resolve, reject) => {
                 if (!state.late)
                     signal.addEventListener("abort", () => reject(new Error("aborted")));
-                const answerNow = () => resolve(state.failSteps && url.startsWith("/api/steps/")
+                const fails = (state.failSteps && url.startsWith("/api/steps/"))
+                    || (options.failFindings && url === "/api/findings");
+                const answerNow = () => resolve(fails
                     ? { status: 500, json: async () => ({ success: false, error: "Internal error" }) }
                     : { status: 200, json: async () => ({ success: true, data: answer(url) }) });
-                if (state.late)
+                if (options.holdFindings && url === "/api/findings")
+                    state.release = answerNow;
+                else if (state.late)
                     state.late.push(answerNow); // Answers even after an abort, as a response already received can.
                 else if (!state.hold)
                     state.restarted
@@ -523,4 +529,113 @@ test("crossing 900px keeps focus and the details' scroll; an unchanged layout mo
     assert.equal(moves, 1);
     assert.equal(active, $("view"));
     assert.equal($("view").scrollTop, 40);
+});
+
+const card = (n, extra) => ({ id: "failing", title: `Finding ${n}`, fact: `${n} of 90 calls failed`, label: "logged",
+    advice: `Advice ${n}`, items: [], more: 0, steps: [], ...extra });
+const report = (extra) => ({ overhead: null, findings: [], notChecked: [], ...extra });
+const nodes = (root, match) => root.all().filter(match);
+const buttons = (root) => nodes(root, (n) => n.tag === "button");
+const cards = (root) => nodes(root, (n) => n.className === "finding");
+
+test("the findings row is closed above the trace, with its own capped scroll", () => {
+    assert.match(read("index.html"), /<\/header>\s*<details id="improve" hidden>[^]*<\/details>\s*<main /);
+    assert.match(read("style.css"), /#improve-body \{[^}]*max-height: 40dvh;[^}]*overflow: auto/);
+});
+
+test("findings show the strip, cards and unchecked lines, without inventing missing values", async () => {
+    const { $ } = await load({ findings: report({
+        overhead: { label: "inferred", complete: false,
+            items: [{ kind: "tools", name: "Tool definitions", chars: 1234, percent: 24 }] },
+        findings: [card(1, { label: "inferred", more: 28, items: [
+            { name: "kit:test", chars: 1420, note: "used in 7 other saved sessions" },
+            { name: "<b>plain</b>", chars: null, note: null }] }), card(2)],
+        notChecked: ["Other sessions: no saved history of them could be read."] }) });
+    assert.equal($("improve").hidden, false);
+    assert.ok(!$("improve").open);
+    assert.equal($("improve-title").textContent, "What to improve (2)");
+    const text = $("improve-body").textContent.replace(/\s+/g, " ");
+    assert.match(text, /Always loaded inferred Shares of the known text only\. Tool definitions 24%/);
+    assert.match(text, /Finding 1 inferred 1 of 90 calls failed Advice 1 kit:test 1,420 characters used in 7 other saved sessions <b>plain<\/b> \+28 more/);
+    assert.match(text, /Other sessions: no saved history of them could be read\.$/);
+    assert.doesNotMatch(text, /null|\b0 characters|\+0|Could not|Show|Nothing/);
+});
+
+test("nothing to report says so, and keeps the unchecked lines", async () => {
+    const { $ } = await load({ findings: report({ notChecked: ["Tools: the definitions sent are not in the log."] }) });
+    assert.equal($("improve-title").textContent, "What to improve: nothing stood out");
+    assert.match($("improve-body").textContent, /Nothing stood out in this session[^]*not in the log/);
+    assert.doesNotMatch($("improve-body").textContent, /Always loaded/);
+});
+
+test("a step button selects the 0-based step and focuses the trace; narrow screens reveal it", async () => {
+    const findings = report({ findings: [card(1, { steps: [4, 19] })] });
+    const wide = await load({ findings });
+    const [first, second] = buttons(wide.$("improve-body"));
+    assert.equal(first.textContent, "Step 5");
+    assert.equal(second.textContent, "Step 20");
+    first.focus(); // As a real click does.
+    first.fire("click");
+    await settle();
+    assert.equal(wide.$("steps").attrs["aria-activedescendant"], "step-4");
+    assert.equal(active, wide.$("steps"));
+    assert.equal(wide.$("inspector").scrolled, undefined);
+    const small = await load({ findings, small: true });
+    buttons(small.$("improve-body"))[0].fire("click");
+    await settle();
+    assert.equal(small.$("steps").attrs["aria-activedescendant"], "step-4");
+    assert.equal(small.$("inspector").scrolled, true);
+    assert.equal(active, small.$("view"));
+});
+
+test("three cards first; Show more reveals the rest and moves focus to the first of them", async () => {
+    const { $ } = await load({ findings: report({ findings: [1, 2, 3, 4, 5].map((n) => card(n)) }) });
+    const all = cards($("improve-body"));
+    assert.deepEqual(all.map((c) => !!c.hidden), [false, false, false, true, true]);
+    const [more] = buttons($("improve-body"));
+    assert.equal(more.textContent, "Show 2 more");
+    more.fire("click");
+    assert.deepEqual(all.map((c) => !!c.hidden), [false, false, false, false, false]);
+    assert.equal(more.hidden, true);
+    assert.equal(active, all[3]);
+    assert.equal(all[3].attrs.tabindex, "-1");
+});
+
+test("slow findings never hold up the trace, and arrowing does not cancel them", async () => {
+    const { $, state, key } = await load({ holdFindings: true });
+    assert.match($("view").textContent, /text of 0/);
+    assert.match($("totals").textContent, /12,900/);
+    assert.equal($("improve").hidden, true);
+    await key("ArrowDown");
+    await key("ArrowDown");
+    state.release();
+    await settle();
+    assert.equal($("improve").hidden, false);
+    assert.equal($("improve-title").textContent, "What to improve: nothing stood out");
+});
+
+test("failed findings say so on the row and leave the page working", async () => {
+    const { $, key } = await load({ failFindings: true });
+    assert.equal($("improve").hidden, false);
+    assert.equal($("improve-title").textContent, "What to improve: could not load");
+    assert.match($("improve-body").textContent, /Could not load suggestions: Internal error/);
+    assert.equal($("disconnected").hidden, true);
+    await key("ArrowDown");
+    assert.equal($("steps").attrs["aria-activedescendant"], "step-1");
+});
+
+test("step buttons that were left out are counted", async () => {
+    const { $ } = await load({ findings: report({ findings: [card(1, { steps: [4], moreSteps: 1234 })] }) });
+    assert.match($("improve-body").textContent, /Step 5 \+1,234 more/);
+});
+
+test("the findings row is announced from a polite live region outside the closed list", async () => {
+    assert.match(read("index.html").replace(/<details[^]*?<\/details>/g, ""),
+        /<p id="improve-status" class="sr-only" role="status"><\/p>/);
+    assert.match(read("style.css"), /\.sr-only \{[^}]*position: absolute;[^}]*clip-path/);
+    const done = await load({ findings: report({ findings: [card(1)] }) });
+    assert.equal(done.$("improve-status").textContent, "What to improve (1)");
+    const failed = await load({ failFindings: true });
+    assert.equal(failed.$("improve-status").textContent, "What to improve: could not load");
+    assert.deepEqual(nodes(failed.$("improve-body"), (n) => n.attrs.role === "alert"), []);
 });

@@ -86,7 +86,9 @@ Workflow 2 runs only when you type `/metamorph`. It is the one place metamorph c
 | `classify.js`, `shellFiles.js` | Label each entry's source; find file paths in simple shell read commands |
 | `skills.js` | Skill marks at a step |
 | `sensitive.js`, `privacy.js` | Secret scrubbing, denied paths, privacy settings |
-| `trace.js`, `server.js`, `public/` | Combine the above, serve the API, draw the page |
+| `history.js` | Reads skill names, tool names and session ids from the saved `data/profile.json`, read-only |
+| `findings.js` | Pure function that builds the "What to improve" suggestions, worked out on first request |
+| `trace.js`, `server.js`, `public/` | Combine the above, serve the API (including `GET /api/findings`), draw the page |
 
 ## Data persistence
 

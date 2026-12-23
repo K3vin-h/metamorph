@@ -128,6 +128,35 @@ for (const signal of ["SIGTERM", "SIGINT"]) {
     });
 }
 
+test("findings read the saved history and leave it as it was", { timeout: 20000 }, async () => {
+    const box = sandbox();
+    let child;
+    try {
+        f.writeSession(path.join(box.env.HOME, ".claude", "projects"), f.heavySession());
+        fs.mkdirSync(path.join(box.data, "data"));
+        const profile = path.join(box.data, "data", "profile.json");
+        const saved = JSON.stringify({ sessions: { other: { skillLoads: { "kit:skill3": 1 },
+            toolCalls: [{ toolName: "WebFetch" }] } } });
+        fs.writeFileSync(profile, saved);
+        const before = listing(box.root);
+        const port = await freePort();
+        child = spawn(process.execPath, [ENTRY, "trace", box.file, "--port", String(port)], { env: box.env });
+        const token = (await started(child)).match(/#token=([0-9a-f]+)/)[1];
+        const res = await fetch(`http://127.0.0.1:${port}/api/findings`, { headers: { Authorization: `Bearer ${token}` } });
+        const { data } = await res.json();
+        const tools = data.findings.find((c) => c.id === "tools");
+        assert.equal(tools.items.find((i) => i.name === "WebFetch").note, "used in 1 other saved session");
+        assert.equal(data.findings.find((c) => c.id === "skills").more, 15);
+        assert.deepEqual(data.notChecked, []);
+        assert.equal(fs.readFileSync(profile, "utf8"), saved);
+        assert.deepEqual(listing(box.root), before);
+    }
+    finally {
+        child?.kill("SIGKILL");
+        rmTemp(box.root);
+    }
+});
+
 test("the default port is 4870", { timeout: 20000 }, async () => {
     const box = sandbox();
     let child;

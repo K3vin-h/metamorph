@@ -8,3 +8,4 @@ report.md
 package-lock.json
 backups/*
 !backups/manifest.json
+graphify-out/

@@ -175,7 +175,7 @@ This is the only workflow that uses the AI model.
 
 ## Session Trace
 
-`trace` shows one **finished Claude Code session**: every move in order, the input and result of the step you click, and a panel of what the agent could see at that step. Run it from the installed plugin folder (`~/.claude/plugins/cache/<publisher>/metamorph/<version>/`), so that it reads your saved settings. Run from a copy elsewhere (such as a git clone), it reads that folder's `config.jsonc` instead, unless `CLAUDE_PLUGIN_DATA` points to your data folder.
+`trace` shows one **finished Claude Code session**: every move in order, the input and result of the step you click, a panel of what the agent could see at that step, and a short list of what could be improved. Run it from the installed plugin folder (`~/.claude/plugins/cache/<publisher>/metamorph/<version>/`), so that it reads your saved settings. Run from a copy elsewhere (such as a git clone), it reads that folder's `config.jsonc` instead, unless `CLAUDE_PLUGIN_DATA` points to your data folder.
 
 ```bash
 node dist/index.js trace <session-id | path> [--port N]
@@ -199,6 +199,19 @@ The token is new on each run. Ctrl+C prints `Server stopped.`
 - **Step details** - the selected step's input and result. Use the up and down arrows to move.
 - **Session line** - skills used, files opened or edited with file tools, errors and denials. Steps run under a skill carry its name in the list.
 - **Chip panel** - what the agent could see: instructions, memory, hooks, files, tool results, conversation, skills, tools, system prompt and unknown, with sizes. Click a box, then an item, to read it. For replies and tool calls this is the request that produced the step; for prompts, errors and the like it is the next request. The panel says which.
+- **What to improve** - a closed row above the trace. Open it to see what is always loaded (tool definitions, skill list, instructions, memory, system prompt) and any suggestions, each with its evidence and buttons for the steps behind it.
+
+It makes five suggestions. It only suggests: nothing is edited or turned off.
+
+| Suggestion | Shown when |
+|------------|------------|
+| One tool was denied more than once | Two or more calls of one tool were denied for the same kind of reason |
+| One tool kept failing | 5 or more failed calls of one tool |
+| The context was summarized | At least one summary; lists the largest blocks before it |
+| Tools were sent but never called | Unused tool definitions are 20% or more of the context, over 10 or more requests |
+| Skill list is large and mostly unused | The list is 15% or more of the context and 20 or more listed skills were not used |
+
+"Not used" means not by the main agent in this session; another session may need it. A deferred tool definition counts only once it was loaded. If metamorph has saved history, an unused tool or skill that other sessions used is marked with how many. Saved history leaves out file tools used outside `~/.claude`, so for those the count is too low.
 
 The page marks facts with one of three labels:
 

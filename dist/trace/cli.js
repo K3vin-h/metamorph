@@ -4,6 +4,7 @@ const path = require("path");
 const { findSession, TraceError } = require("./findSession.js");
 const { loadPrivacy } = require("./privacy.js");
 const { buildTrace } = require("./trace.js");
+const { loadHistory } = require("./history.js");
 const { startServer } = require("./server.js");
 const { scrubSecrets } = require("../security.js");
 
@@ -43,7 +44,7 @@ async function runTrace(args, { dataRoot, pluginRoot, claudeRoot }) {
     const { session, port } = parseArgs(args);
     const privacy = loadPrivacy(dataRoot, pluginRoot, claudeRoot);
     const file = findSession(session, path.join(claudeRoot, "projects"));
-    const server = await startServer(await buildTrace(file, privacy), { port });
+    const server = await startServer(await buildTrace(file, privacy, { history: loadHistory(dataRoot) }), { port });
     const stop = () => {
         console.log("Server stopped.");
         return server.close();

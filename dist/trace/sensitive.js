@@ -4,7 +4,7 @@
 // Known limits, left on purpose: secrets in prose ("the password is X") and unquoted values that read as code
 // (password = abc.def, token: newToken, password: $NAME).
 const path = require("path");
-const { scrubSecrets } = require("../security.js");
+const { scrubSecrets, scrubTokenShapes } = require("../security.js");
 
 // What a caller gets instead of the raw text when scrubbing itself fails.
 const WITHHELD = "[withheld: could not be redacted]";
@@ -353,6 +353,15 @@ function findCell(m) {
 const GLUE = /(?:\\[nrtbf]|%[0-9A-Fa-f]{2}|\x1b\[[\d;]{0,20}[A-Za-z])(?=[A-Za-z])/g;
 const SPLIT = "\uE001";
 
+// "_" hides a token's start too ("mcp__db__ghp_…"), and can follow an AWS key. Only whole token shapes are split
+// off, so names like "do_pk_migration" stay.
+const JOINED = new RegExp("_(?=gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22}|sk-[A-Za-z0-9_-]{16}"
+    + "|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16}|(?:AKIA|ASIA|AROA)[A-Z0-9]{16}|xox[bpas]-[A-Za-z0-9-]{10}"
+    + "|xapp-\\d-|glpat-[A-Za-z0-9_-]{20}|AIza[0-9A-Za-z_-]{35}|eyJ[A-Za-z0-9_-]{10}|npm_[A-Za-z0-9]{36}"
+    + "|hf_[A-Za-z0-9]{30}|whsec_[A-Za-z0-9+/=]{16}|lin_api_[A-Za-z0-9]{32}|sbp_[A-Za-z0-9]{32}"
+    + "|GOCSPX-[A-Za-z0-9_-]{20}|SG\\.[A-Za-z0-9_-]{16})"
+    + "|(?<=(?:AKIA|ASIA|AROA)[A-Z0-9]{16})(?=_)", "g");
+
 function redact(text) {
     let out = text.replace(/[\uE000\uE001]/g, "\uFFFD").replace(GLUE, `$&${SPLIT}`);
     out = sweep(out, BLOCK_KEY, findBlock);
@@ -369,8 +378,18 @@ function redact(text) {
     out = sweep(out, ASSIGN, findAssignment);
     out = sweep(out, FLAG, findFlag);
     out = sweep(out, USER, findUser);
-    return scrubSecrets(out).replaceAll(SPLIT, "").replaceAll(MARK, "[REDACTED]");
+    // Whole first: a split inside a longer token ("Bearer ops_eyJ...") would leave its tail readable.
+    return scrubTokens(out, scrubSecrets).replaceAll(MARK, "[REDACTED]");
 }
+
+function scrubTokens(text, scrub) {
+    const whole = scrub(text);
+    const split = whole.replace(JOINED, `$&${SPLIT}`);
+    return (split === whole ? whole : scrub(split)).replaceAll(SPLIT, "");
+}
+
+// For text glued together from pieces of a name, where the word rules would read the glue as "keyword value".
+const hasTokenShape = (text) => scrubTokens(text, scrubTokenShapes) !== text;
 
 // Never returns the raw text on failure: the caller gets WITHHELD.
 function scrubStrict(text) {
@@ -867,4 +886,4 @@ function deniedInOutput(text, cwd, privacy) {
     }
 }
 
-module.exports = { WITHHELD, scrubStrict, scrubValueStrict, isDenied, deniedInCall, deniedInOutput };
+module.exports = { WITHHELD, scrubStrict, hasTokenShape, scrubValueStrict, isDenied, deniedInCall, deniedInOutput };
