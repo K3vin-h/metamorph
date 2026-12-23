@@ -59,7 +59,7 @@ test("serves the API with a token, static files without one, and safe headers on
     await withServer(trace, async (server) => {
         assert.match(server.url, new RegExp(`^http://127\\.0\\.0\\.1:${server.port}/#token=[0-9a-f]{64}$`));
         const part = trace.context(1).parts[0].id;
-        for (const url of ["/api/ping", "/api/trace", "/api/steps/1", "/api/steps/1/context", `/api/entries/${part}`]) {
+        for (const url of ["/api/ping", "/api/trace", "/api/steps/1", "/api/steps/1/context", "/api/findings", `/api/entries/${part}`]) {
             const res = await call(server, url);
             assert.equal(res.status, 200, url);
             assert.equal(JSON.parse(res.body).success, true);
@@ -97,6 +97,17 @@ test("403, 401, 404 and 405", async () => {
         assertSafeHeaders(denied.headers);
         assertSafeHeaders((await call(server, "/", { host: "evil.example" })).headers);
         assert.deepEqual(JSON.parse(denied.body), { success: false, error: "Missing or wrong token" });
+    });
+});
+
+test("GET /api/findings: the findings object, behind the same token, host and method checks", async () => {
+    await withServer(await fixtureTrace(), async (server) => {
+        const res = await call(server, "/api/findings");
+        assert.equal(res.status, 200);
+        assert.deepEqual(Object.keys(JSON.parse(res.body).data), ["overhead", "findings", "notChecked"]);
+        assert.equal((await call(server, "/api/findings", { token: "0".repeat(64) })).status, 401);
+        assert.equal((await call(server, "/api/findings", { host: "evil.example" })).status, 403);
+        assert.equal((await call(server, "/api/findings", { method: "POST" })).status, 405);
     });
 });
 

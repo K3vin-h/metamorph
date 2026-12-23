@@ -262,4 +262,15 @@ function presentTitle(text, { denied, head, paths, pick } = {}) {
     return (pick && !denied ? pick(safe).trim().split("\n")[0] : safe).replace(/\s+/g, " ").slice(0, MAX_TITLE);
 }
 
-module.exports = { loadPrivacy, decide, isDeniedPath, isPartDenied, crossesSplit, shellGuard, present, presentTitle };
+const MAX_NAME_PARTS = 16;
+
+// A tool or skill name. "__" and ":" hide where a secret starts or split it, so each piece and each tail without them
+// is scrubbed too. Names only: in a title or a sentence ":" is ordinary.
+function presentName(name) {
+    const parts = String(name).split(/__|:/);
+    const hidden = parts.length > MAX_NAME_PARTS
+        || parts.some((part, i) => [part, parts.slice(i).join("")].some((text) => scrubStrict(text) !== text));
+    return hidden ? "[withheld]" : presentTitle(name);
+}
+
+module.exports = { presentName, loadPrivacy, decide, isDeniedPath, isPartDenied, crossesSplit, shellGuard, present, presentTitle };

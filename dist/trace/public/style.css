@@ -43,6 +43,27 @@ header p { flex-basis: 100%; }
   background: var(--panel); border: 1px solid var(--line); font-size: 12px; font-weight: 400; overflow-wrap: anywhere; }
 .pop-panel > span { display: block; margin-bottom: 6px; }
 
+/* The findings row: its body scrolls on its own, so the trace stays in view. */
+#improve { flex: none; background: var(--panel); border-bottom: 1px solid var(--rule); }
+#improve > summary { padding: 4px 12px; cursor: pointer; }
+#improve > summary h2 { display: inline; }
+#improve-body { max-height: 40vh; max-height: 40dvh; overflow: auto; padding: 0 12px 10px; }
+#improve-body > p { margin-top: 8px; }
+.strip { display: flex; flex-wrap: wrap; gap: 2px 18px; }
+.findings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 8px;
+  align-items: start; margin-top: 10px; }
+.finding { padding: 8px 10px; border: 1px solid var(--rule); background: var(--die); overflow-wrap: anywhere; }
+.finding h3 { margin-top: 0; }
+.finding > p { margin-bottom: 4px; }
+.finding-items { margin: 6px 0 4px; font-size: 12px; }
+.finding-items span { margin-right: 6px; }
+.finding-steps { display: flex; flex-wrap: wrap; gap: 4px; }
+.finding-steps button, .more { font-size: 12px; padding: 1px 8px; }
+.more { margin-top: 8px; }
+/* With the row open, the step details keep some height and the chip scrolls instead. */
+#improve[open] + main { grid-template-rows: auto minmax(10em, 1fr); }
+#improve[open] + main .chip { overflow: auto; }
+
 main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
   grid-template-rows: auto minmax(0, 1fr); grid-template-areas: "trace chip" "trace inspector"; }
 .trace { grid-area: trace; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--rule); }

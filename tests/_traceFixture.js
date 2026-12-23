@@ -84,5 +84,21 @@ function skillSession() {
     ];
 }
 
-module.exports = { SESSION_ID, BODY, RULE, text, toolUse, toolResultBlock, user, prompt, toolResult, assistant,
+// Ten main requests, a large unused tool and a skill list: enough for the tools and skills findings.
+function heavySession({ requests = 10, skills = 25, tools } = {}) {
+    const names = Array.from({ length: skills }, (_, i) => `kit:skill${i}`);
+    const content = names.map((n) => `- ${n}: Does one thing`).join("\n");
+    const sent = blob("user", [text(content)]);
+    const rows = [attachment({ type: "skill_listing", content, names }),
+        shape("shape1", ["sys"], tools ?? [{ name: "Read" }, { name: "WebFetch", description: "x".repeat(3000) },
+            { name: "mcp__db__query", description: "y".repeat(100) }, { name: "mcp__db__list" }]),
+        sent.row];
+    for (let i = 0; i < requests; i++) {
+        const reply = assistant([text(`reply ${i}`)], { requestRef: `h${i}` });
+        rows.push(request(`h${i}`, [sent.hash]), reply);
+    }
+    return rows;
+}
+
+module.exports = { heavySession, SESSION_ID, BODY, RULE, text, toolUse, toolResultBlock, user, prompt, toolResult, assistant,
     attachment, summaryBoundary, blob, request, shape, writeSession, skillSession };

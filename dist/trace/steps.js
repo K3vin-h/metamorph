@@ -154,7 +154,8 @@ function buildSteps(rows) {
             call.failed = true;
         if (row.toolDenialKind) {
             const kind = str(row.toolDenialKind);
-            add(row, index, { type: "denial", title: `${kind} · ${what}`, head: `${kind} · ${tool}`, ...link });
+            add(row, index, { type: "denial", title: `${kind} · ${what}`, head: `${kind} · ${tool}`, denialKind: kind,
+                ...link });
         }
         else if (block.is_error || isErrorObject(block.content))
             add(row, index, { type: "error", title: what, head: tool, ...link });

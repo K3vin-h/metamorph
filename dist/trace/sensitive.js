@@ -353,6 +353,15 @@ function findCell(m) {
 const GLUE = /(?:\\[nrtbf]|%[0-9A-Fa-f]{2}|\x1b\[[\d;]{0,20}[A-Za-z])(?=[A-Za-z])/g;
 const SPLIT = "\uE001";
 
+// "_" hides a token's start too ("mcp__db__ghp_…"), and can follow an AWS key. Only whole token shapes are split
+// off, so names like "do_pk_migration" stay.
+const JOINED = new RegExp("_(?=gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22}|sk-[A-Za-z0-9_-]{16}"
+    + "|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16}|(?:AKIA|ASIA|AROA)[A-Z0-9]{16}|xox[bpas]-[A-Za-z0-9-]{10}"
+    + "|xapp-\\d-|glpat-[A-Za-z0-9_-]{20}|AIza[0-9A-Za-z_-]{35}|eyJ[A-Za-z0-9_-]{10}|npm_[A-Za-z0-9]{36}"
+    + "|hf_[A-Za-z0-9]{30}|whsec_[A-Za-z0-9+/=]{16}|lin_api_[A-Za-z0-9]{32}|sbp_[A-Za-z0-9]{32}"
+    + "|GOCSPX-[A-Za-z0-9_-]{20}|SG\\.[A-Za-z0-9_-]{16})"
+    + "|(?<=(?:AKIA|ASIA|AROA)[A-Z0-9]{16})(?=_)", "g");
+
 function redact(text) {
     let out = text.replace(/[\uE000\uE001]/g, "\uFFFD").replace(GLUE, `$&${SPLIT}`);
     out = sweep(out, BLOCK_KEY, findBlock);
@@ -369,7 +378,10 @@ function redact(text) {
     out = sweep(out, ASSIGN, findAssignment);
     out = sweep(out, FLAG, findFlag);
     out = sweep(out, USER, findUser);
-    return scrubSecrets(out).replaceAll(SPLIT, "").replaceAll(MARK, "[REDACTED]");
+    // Whole first: a split inside a longer token ("Bearer ops_eyJ...") would leave its tail readable.
+    const whole = scrubSecrets(out);
+    const split = whole.replace(JOINED, `$&${SPLIT}`);
+    return (split === whole ? whole : scrubSecrets(split)).replaceAll(SPLIT, "").replaceAll(MARK, "[REDACTED]");
 }
 
 // Never returns the raw text on failure: the caller gets WITHHELD.

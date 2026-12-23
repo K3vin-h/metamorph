@@ -19,6 +19,7 @@ const HEADERS = {
 const ROUTES = [
     [/^\/api\/ping$/, () => ({})],
     [/^\/api\/trace$/, (trace) => ({ summary: trace.summary, steps: trace.steps })],
+    [/^\/api\/findings$/, (trace) => trace.findings()],
     [/^\/api\/steps\/(\d{1,7})$/, (trace, n) => trace.step(Number(n))],
     [/^\/api\/steps\/(\d{1,7})\/context$/, (trace, n) => trace.context(Number(n))],
     [/^\/api\/entries\/([0-9a-f]{64}\.\d{1,6}|shape-[0-9a-f]{64}\.(?:system|tools))$/, (trace, id) => trace.entry(id)],

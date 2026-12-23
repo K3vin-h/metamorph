@@ -7,7 +7,8 @@ const { buildRequests } = require("./requests.js");
 const { buildSteps } = require("./steps.js");
 const { createClassifier } = require("./classify.js");
 const { skillStates, canonicalizer } = require("./skills.js");
-const { decide, isDeniedPath, isPartDenied, crossesSplit, shellGuard, present, presentTitle }
+const { buildFindings } = require("./findings.js");
+const { decide, isDeniedPath, isPartDenied, crossesSplit, shellGuard, present, presentName, presentTitle }
     = require("./privacy.js");
 
 const RUNNING_MS = 5 * 60 * 1000;
@@ -18,6 +19,8 @@ const KINDS = ["instructions", "memory", "hooks", "files", "results", "conversat
     "unknown"];
 // Tools that open or edit a file; searches are not counted.
 const FILE_OPENERS = new Set(["Read", "Edit", "MultiEdit", "Write", "NotebookEdit"]);
+// shortcut: each one rebuilds its whole context, so only the latest summaries are measured; raise if more are common.
+const MAX_CHECKPOINTS = 20;
 
 // The system prompt and tool definitions of one logged request shape.
 function shapeParts(key, shape) {
@@ -102,7 +105,7 @@ function summarize(file, rows, stats, steps, clean) {
     };
 }
 
-async function buildTrace(file, privacy) {
+async function buildTrace(file, privacy, { history = null } = {}) {
     const { rows, stats } = await readSession(file);
     const { steps, calls, malformed } = buildSteps(rows);
     const requests = buildRequests(rows);
@@ -118,10 +121,23 @@ async function buildTrace(file, privacy) {
     const decisions = decide(rows, steps, privacy);
     const { byStep } = decisions;
     const clean = (value) => typeof value === "string" ? presentTitle(value) : null;
+    // Names repeat across steps, so each is checked once.
+    const names = new Map();
+    const nameOf = (value) => {
+        if (typeof value !== "string")
+            return null;
+        if (!names.has(value))
+            names.set(value, presentName(value));
+        return names.get(value);
+    };
+    // A step's title quotes its tool and skill names; one that hides a secret is cut out before the title is scrubbed.
+    const unnamed = (s, text) => [s.tool, s.skill].filter((n) => n && nameOf(n) === "[withheld]")
+        .reduce((out, n) => out.split(n).join("[withheld]"), String(text ?? ""));
     const lightSteps = steps.map((s) => ({ n: s.n, type: s.type, time: clean(s.time),
         // A call with no logged source has a title that quotes nothing.
-        title: presentTitle(s.titlePick ? s.input : s.title,
-            s.unlinked ? {} : { denied: byStep.get(s.n), head: s.head, paths: s.paths, pick: s.titlePick }),
+        title: presentTitle(s.titlePick ? s.input : unnamed(s, s.title),
+            s.unlinked ? {} : { denied: byStep.get(s.n), head: s.head && unnamed(s, s.head), paths: s.paths,
+                pick: s.titlePick }),
         linkTo: s.linkTo,
         ...(s.promptLabel ? { label: s.promptLabel } : {}) }));
     const summary = summarize(file, rows, stats, steps, clean);
@@ -130,19 +146,20 @@ async function buildTrace(file, privacy) {
     const listings = rows.map((r, index) => ({ r, index }))
         .filter(({ r }) => !r.isSidechain && r.type === "attachment" && r.attachment.type === "skill_listing"
             && Array.isArray(r.attachment.names))
-        .map(({ r, index }) => ({ index, names: r.attachment.names.filter((v) => typeof v === "string" && v) }));
+        .map(({ r, index }) => ({ index, names: r.attachment.names.filter((v) => typeof v === "string" && v),
+            content: r.attachment.content }));
     // Skill calls that ended in an error or a denial loaded nothing.
     const failed = new Set(steps.filter((s) => s.type === "error" || s.type === "denial").map((s) => s.linkTo));
 
     // What the session did, in one line: names are cleaned like the skill marks, files are only counted.
     const everyListed = new Set(listings.flatMap((l) => l.names));
     summary.usedSkills = steps.length === 0 ? [] : skillStates({ listed: everyListed, steps, n: steps.length - 1,
-        failed, parts: [], complete: false }).filter((s) => s.used).map((s) => clean(s.name));
+        failed, parts: [], complete: false }).filter((s) => s.used).map((s) => nameOf(s.name));
     summary.fileCount = new Set(steps.filter((s) => s.type === "tool" && FILE_OPENERS.has(s.tool) && !failed.has(s.n))
         .flatMap((s) => s.paths.map((p) => p.path))).size;
     const fullName = canonicalizer(everyListed);
     summary.stepSkills = Object.fromEntries(steps.filter((s) => typeof s.skillTag === "string" && s.skillTag)
-        .map((s) => [s.n, clean(fullName(s.skillTag))]));
+        .map((s) => [s.n, nameOf(fullName(s.skillTag))]));
 
     function classifyEntry(hash) {
         const { role, blocks } = requests.entries.get(hash);
@@ -158,6 +175,7 @@ async function buildTrace(file, privacy) {
             return classify({ role, blocks: [block] }).map((part) => ({ ...part, size: sizeOf(block, part),
                 toolUseId: text === null ? block.tool_use_id ?? block.id : undefined, injected, shellDenied, crosses: crosses(part.text),
                 ...(isCall ? { raw: block.input, tool: block.name } : {}),
+                ...(block.type === "tool_addition" ? { added: block } : {}),
                 // A shell read's "inferred" is about its path; only text blocks are matched by text.
                 matched: text !== null && part.label === "inferred" }));
         }).map((part, i) => ({ ...part, id: `${hash}.${i}`, denied: isPartDenied(part, decisions) }));
@@ -243,7 +261,7 @@ async function buildTrace(file, privacy) {
             complete: unresolved === 0 && !parts.some((p) => p.unchecked) });
         return { basis: request ? step.basis : "unknown", ...(reason ? { reason } : {}), unresolved, totalTokens: total,
             blocks: blocksOfParts(items, parts, share, unknown), parts: items,
-            skills: skills.map((s) => ({ ...s, name: clean(s.name) })) };
+            skills: skills.map((s) => ({ ...s, name: nameOf(s.name) })) };
     }
 
     function step(n) {
@@ -261,7 +279,7 @@ async function buildTrace(file, privacy) {
             input: s.input === null ? null : shown(s.input, s.rawInput),
             result: result === null ? missing : { ...present({ text: result, denied: resultDenied }), label: "logged" },
             paths: s.paths.map((p) => ({ path: clean(p.path), label: p.label })),
-            skillTag: clean(fullName(s.skillTag)) };
+            skillTag: nameOf(fullName(s.skillTag)) };
     }
 
     function findPart(id) {
@@ -280,7 +298,42 @@ async function buildTrace(file, privacy) {
             ...present(part) };
     }
 
-    return { summary, steps: lightSteps, step, context, entry };
+    // What one request carried, in the form findings.js takes.
+    function checkpoint(request) {
+        const { parts, unknown } = contentsOf(request);
+        const shape = shapes.get(sha256(String(request.shapeHash)));
+        return { row: request.index, unknown, parts, tools: Array.isArray(shape?.tools) ? shape.tools : null,
+            added: parts.filter((p) => p.added).map((p) => p.added) };
+    }
+
+    // The last main request, and the last one before each summary.
+    function checkpoints() {
+        const before = new Set();
+        let next = 0;
+        for (const s of steps) {
+            if (s.type !== "summary")
+                continue;
+            while (next < nextCandidates.length && nextCandidates[next].index < s.row)
+                next++;
+            if (next > 0)
+                before.add(nextCandidates[next - 1]);
+        }
+        const last = nextCandidates.at(-1);
+        const built = new Map([...before].slice(-MAX_CHECKPOINTS).map((r) => [r, checkpoint(r)]));
+        return { before: [...built.values()], last: last ? built.get(last) ?? checkpoint(last) : null,
+            capped: before.size > MAX_CHECKPOINTS ? MAX_CHECKPOINTS : 0 };
+    }
+
+    // Worked out when first asked for, so opening a session costs nothing more.
+    let found;
+    function findings() {
+        found ??= buildFindings({ steps, requests: nextCandidates.length,
+            recorded: requests.list.length, ...checkpoints(), listings, history,
+            own: new Set([path.basename(file, ".jsonl"), ...rows.map((r) => r.sessionId)]) });
+        return found;
+    }
+
+    return { summary, steps: lightSteps, step, context, entry, findings };
 }
 
 module.exports = { buildTrace };

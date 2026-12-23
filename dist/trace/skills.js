@@ -2,6 +2,8 @@
 
 // No real skill name is this long, and each ":" in a name costs a suffix of it.
 const MAX_NAME = 200;
+// Each suffix is stored, so a hostile list of colons would cost gigabytes.
+const MAX_COLONS = 8;
 
 const strings = (values) => values.filter((v) => typeof v === "string" && v);
 
@@ -9,7 +11,7 @@ const strings = (values) => values.filter((v) => typeof v === "string" && v);
 function canonicalizer(listed) {
     const bySuffix = new Map();
     for (const full of listed) {
-        if (full.length > MAX_NAME)
+        if (full.length > MAX_NAME || full.split(":").length > MAX_COLONS + 1)
             continue;
         for (let at = full.indexOf(":"); at !== -1; at = full.indexOf(":", at + 1)) {
             const short = full.slice(at + 1);
