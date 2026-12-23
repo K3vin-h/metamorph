@@ -21,7 +21,7 @@ It has two workflows:
 - **Watcher** - runs from hooks, parses local session activity, updates scores, and writes `report.md`. This uses zero tokens.
 - **Improver** - runs when you type `/metamorph`, prepares a small context for selected targets, and asks the model to draft diffs. This is the only token-using step.
 
-There is also a separate command, [Session Trace](#session-trace), that opens one finished Claude Code session in a local web page so you can see what the agent did.
+There is also a separate command, [Session Trace](#session-trace), that opens one Claude Code session, finished or running, in a local web page so you can see what the agent did.
 
 ## Guarantees
 
@@ -175,7 +175,7 @@ This is the only workflow that uses the AI model.
 
 ## Session Trace
 
-`trace` shows one **finished Claude Code session**: every move in order, the input and result of the step you click, a panel of what the agent could see at that step, and a short list of what could be improved. Run it from the installed plugin folder (`~/.claude/plugins/cache/<publisher>/metamorph/<version>/`), so that it reads your saved settings. Run from a copy elsewhere (such as a git clone), it reads that folder's `config.jsonc` instead, unless `CLAUDE_PLUGIN_DATA` points to your data folder.
+`trace` shows one **Claude Code session**, finished or still running: every move in order, the input and result of the step you click, a panel of what the agent could see at that step, and a short list of what could be improved. Run it from the installed plugin folder (`~/.claude/plugins/cache/<publisher>/metamorph/<version>/`), so that it reads your saved settings. Run from a copy elsewhere (such as a git clone), it reads that folder's `config.jsonc` instead, unless `CLAUDE_PLUGIN_DATA` points to your data folder.
 
 ```bash
 node dist/index.js trace <session-id | path> [--port N]
@@ -235,7 +235,8 @@ In the Skills box: ● used, ◐ loaded only, ○ used earlier and now gone, ? u
 
 **Limits**
 
-- V1 supports finished Claude Code sessions only: no live updates, Cursor or Codex. A log changed in the last 5 minutes opens as a snapshot, marked "May still be running".
+- It reads Claude Code sessions only, not Cursor or Codex.
+- A running session is followed while the page is open: new steps appear within a few seconds. On the last step the page moves along with the agent; on an earlier one it stays, and a button leads to the new steps. If a refresh fails, the last good version stays, the page says why, and it keeps trying. A log that takes over 4 seconds to read twice in a row is no longer followed.
 - Logs over 200 MB, or with a line over 50 MB, are refused.
 - The log format is undocumented. After a Claude Code update, parts of a session may show as unknown.
 - Nothing records whether the agent followed a skill, and the context window limit is unknown.
@@ -438,7 +439,7 @@ Useful runtime commands:
 | Command | Purpose |
 |---------|---------|
 | `session-start` / `session-end` | Run hooks manually |
-| `trace <session-id \| path> [--port N]` | Open one finished Claude Code session in a local page |
+| `trace <session-id \| path> [--port N]` | Open one Claude Code session in a local page |
 | `report-refresh` / `report-print` | Regenerate or print `report.md` |
 | `improve-stats` / `improve-targets` / `improve-status` | Improve-flow output |
 | `paths` | Print resolved plugin, data, and host roots as JSON |

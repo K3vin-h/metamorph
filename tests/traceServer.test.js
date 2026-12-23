@@ -34,7 +34,7 @@ function call(server, url, { host, token = server.token, method = "GET" } = {}) 
 }
 
 async function withServer(trace, run) {
-    const server = await startServer(trace, { port: 0 });
+    const server = await startServer(f.still(trace), { port: 0 });
     try {
         await run(server);
     }
@@ -126,7 +126,7 @@ test("a crashing handler or an unserializable result gives a generic 500 and the
 
 test("a busy port is reported with the --port hint", async () => {
     await withServer({}, async (server) => {
-        await assert.rejects(startServer({}, { port: server.port }), /--port/);
+        await assert.rejects(startServer(f.still({}), { port: server.port }), /--port/);
     });
 });
 
@@ -135,7 +135,7 @@ test("binds 127.0.0.1 only", async () => {
 });
 
 test("close() ends a connection that is still open", { timeout: 5000 }, async () => {
-    const server = await startServer({}, { port: 0 });
+    const server = await startServer(f.still({}), { port: 0 });
     const socket = net.connect(server.port, "127.0.0.1");
     socket.on("error", () => {});
     await new Promise((resolve) => socket.on("connect", resolve));

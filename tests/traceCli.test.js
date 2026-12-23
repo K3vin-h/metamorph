@@ -171,3 +171,175 @@ test("the default port is 4870", { timeout: 20000 }, async () => {
         rmTemp(box.root);
     }
 });
+
+// The real command over HTTP. until(): pings until the state matches, within the pause between rebuilds.
+async function followed(run) {
+    const box = sandbox();
+    let child;
+    try {
+        const port = await freePort();
+        child = spawn(process.execPath, [ENTRY, "trace", box.file, "--port", String(port)], { env: box.env });
+        let errors = "";
+        child.stderr.on("data", (chunk) => { errors += chunk; });
+        const token = (await started(child)).match(/#token=([0-9a-f]+)/)[1];
+        const get = async (url) => (await (await fetch(`http://127.0.0.1:${port}${url}`,
+            { headers: { Authorization: `Bearer ${token}` } })).json()).data;
+        const until = async (done) => {
+            const end = Date.now() + 15000;
+            for (;;) {
+                const state = await get("/api/ping");
+                if (done(state))
+                    return state;
+                assert.ok(Date.now() < end, JSON.stringify(state));
+                await new Promise((resolve) => setTimeout(resolve, 200));
+            }
+        };
+        const append = (row) => fs.appendFileSync(box.file, `${JSON.stringify(row)}\n`);
+        const config = path.join(box.data, "config.jsonc");
+        await run({ box, get, until, append, config, errors: () => errors });
+    }
+    finally {
+        child?.kill("SIGKILL");
+        rmTemp(box.root);
+    }
+}
+const callRow = () => f.assistant([f.toolUse("z", "Bash", { command: "cat private-notes.txt" })]);
+const DENY = '{"read":{"denyGlobs":["**/private-notes.txt"]}}';
+
+test("following: a deny rule written during the run withholds an earlier step", { timeout: 30000 }, () =>
+    followed(async ({ get, until, append, config }) => {
+        append(callRow());
+        await until((s) => s.version === 2);
+        const { steps } = await get("/api/trace");
+        const n = steps.length - 1;
+        assert.match(steps[n].title, /private-notes/);
+        fs.writeFileSync(config, DENY);
+        append(f.prompt("after"));
+        await until((s) => s.version === 3);
+        assert.doesNotMatch((await get("/api/trace")).steps[n].title, /private-notes/);
+        assert.equal((await get(`/api/steps/${n}`)).input.withheld, true);
+    }));
+
+test("following: a removed data config keeps the last trace rather than dropping its deny rules", { timeout: 40000 }, () =>
+    followed(async ({ get, until, append, config, errors }) => {
+        fs.writeFileSync(config, DENY);
+        append(callRow());
+        await until((s) => s.version === 2);
+        fs.rmSync(config);
+        append(f.prompt("after"));
+        const state = await until((s) => s.version > 2 || s.reason !== null);
+        assert.deepEqual([state.version, state.reason], [2, "the log or the settings can't be read"]);
+        const { steps } = await get("/api/trace");
+        assert.ok(!JSON.stringify(steps).includes("private-notes"));
+        // Put back, it is followed again without a change to the log.
+        fs.writeFileSync(config, DENY);
+        await until((s) => s.reason === null && s.version === 3);
+        assert.match(errors(), /^trace: a refresh failed \(SETTINGS_GONE\); the last version is still shown\n$/);
+    }));
+
+test("following: reading turned off keeps the last trace and says so", { timeout: 30000 }, () =>
+    followed(async ({ get, until, append, config, errors }) => {
+        fs.writeFileSync(config, '{"read":{"transcripts":"off"}}');
+        append(f.prompt("after"));
+        const state = await until((s) => s.reason !== null);
+        assert.deepEqual([state.version, state.reason], [1, "reading transcripts is turned off in the settings"]);
+        assert.equal((await get("/api/trace")).steps.length, 7);
+        assert.equal(errors(), "trace: a refresh failed (READING_OFF); the last version is still shown\n");
+    }));
+
+test("following: a project folder swapped for a link out of projects is not read", { timeout: 30000 }, () =>
+    followed(async ({ box, get, until }) => {
+        const project = path.dirname(box.file);
+        const outside = path.join(box.root, "outside");
+        fs.renameSync(project, outside);
+        fs.appendFileSync(path.join(outside, path.basename(box.file)), `${JSON.stringify(f.prompt("from outside"))}\n`);
+        fs.symlinkSync(outside, project);
+        const state = await until((s) => s.version > 1 || s.reason !== null);
+        assert.equal(state.version, 1);
+        assert.ok(!JSON.stringify((await get("/api/trace")).steps).includes("from outside"));
+    }));
+
+test("following: a removed plugin config, the one in use, keeps the last trace", { timeout: 40000 }, () =>
+    followed(async ({ box, get, until, append }) => {
+        const config = path.join(box.env.CLAUDE_PLUGIN_ROOT, "config.jsonc");
+        fs.writeFileSync(config, DENY);
+        append(callRow());
+        await until((s) => s.version === 2);
+        fs.rmSync(config);
+        append(f.prompt("after"));
+        const state = await until((s) => s.version > 2 || s.reason !== null);
+        assert.equal(state.version, 2);
+        assert.ok(!JSON.stringify((await get("/api/trace")).steps).includes("private-notes"));
+    }));
+
+const { followedPrivacy } = require("../dist/trace/cli.js");
+
+// A data config with a deny rule over a plugin copy without one. during(): runs as the data config is read.
+async function reading(run) {
+    const box = sandbox();
+    const read = fs.readFileSync;
+    try {
+        const plugin = box.env.CLAUDE_PLUGIN_ROOT;
+        const config = path.join(box.data, "config.jsonc");
+        fs.writeFileSync(path.join(plugin, "config.jsonc"), '{"read":{"denyGlobs":[]}}');
+        const during = (file, swap) => {
+            fs.readFileSync = (target, ...rest) => {
+                if (target === file)
+                    swap();
+                return read(target, ...rest);
+            };
+        };
+        const privacy = () => followedPrivacy(box.data, plugin, box.root);
+        // Past the granularity of file times.
+        const settled = () => new Promise((resolve) => setTimeout(resolve, 50));
+        await run({ box, plugin, config, during, privacy, settled });
+    }
+    finally {
+        fs.readFileSync = read;
+        rmTemp(box.root);
+    }
+}
+
+test("settings: a link's target changing during the read is a failure", () =>
+    reading(async ({ box, config, during, privacy, settled }) => {
+        const target = path.join(box.root, "real.jsonc");
+        fs.writeFileSync(target, DENY);
+        fs.symlinkSync(target, config);
+        const load = privacy();
+        assert.deepEqual(load().denyGlobs, ["**/private-notes.txt"]);
+        await settled();
+        during(config, () => fs.writeFileSync(target, "{}"));
+        assert.throws(load, { code: "SETTINGS_GONE" });
+    }));
+
+test("settings: a config renamed away and back during one read is a failure", () =>
+    reading(async ({ plugin, config, during, privacy, settled }) => {
+        fs.writeFileSync(config, DENY);
+        const load = privacy();
+        await settled();
+        fs.readFileSync = ((read) => (target, ...rest) => {
+            if (target === config)
+                fs.renameSync(config, `${config}.away`);
+            // Back once the reader has moved on to the plugin's copy.
+            if (target === path.join(plugin, "config.jsonc"))
+                fs.renameSync(`${config}.away`, config);
+            return read(target, ...rest);
+        })(fs.readFileSync);
+        assert.throws(load, { code: "SETTINGS_GONE" });
+    }));
+
+test("settings: a broken link or a link loop stops startup with the usual message", { timeout: 20000 }, () => {
+    for (const [target, code] of [["nowhere.jsonc", "ENOENT"], ["config.jsonc", "ELOOP"]]) {
+        const box = sandbox();
+        try {
+            const config = path.join(box.data, "config.jsonc");
+            fs.symlinkSync(path.join(box.data, target), config);
+            const res = spawnSync(process.execPath, [ENTRY, "trace", box.file], { env: box.env, encoding: "utf8" });
+            assert.equal(res.status, 1);
+            assert.ok(res.stderr.includes(`Can't read privacy config ${config} (${code})`), res.stderr);
+        }
+        finally {
+            rmTemp(box.root);
+        }
+    }
+});

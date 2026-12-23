@@ -35,6 +35,7 @@ class Node {
         this.children.forEach((c) => { c.parentNode = null; });
         this.children = [];
         this.own = "";
+        this.scrollTop = 0; // As when the content is gone for a moment.
         this.append(...nodes);
     }
     setAttribute(name, value) { this.attrs[name] = String(value); }
@@ -65,8 +66,9 @@ function fakeDocument() {
         if (kind)
             blocks.push(Object.assign(node, { className: "block", dataset: { kind } }));
     }
-    const document = { getElementById: (id) => ids.get(id), createElement: (tag) => new Node(tag),
-        querySelectorAll: () => blocks, get activeElement() { return active; } };
+    const body = new Node("body");
+    const document = { body, getElementById: (id) => ids.get(id), createElement: (tag) => new Node(tag),
+        querySelectorAll: () => blocks, get activeElement() { return active ?? body; } };
     return { document, ids, block: (kind) => blocks.find((b) => b.dataset.kind === kind) };
 }
 
@@ -109,21 +111,31 @@ async function load(options = {}) {
     active = undefined;
     const { document, ids, block } = fakeDocument();
     const state = { down: false, hold: false, ping: null, window: {}, small: options.small ?? false, calls: [],
-        restarted: options.restarted };
+        restarted: options.restarted, version: 1, timers: [], held: [] };
     const answer = (url) => {
         const [, kind, key, context] = url.match(/^\/api\/(\w+)(?:\/([^/]+))?(\/context)?$/);
         if (kind === "trace") {
-            return { steps: options.steps ?? STEPS, summary: { sessionId: "s", title: "A title", counts: { error: 1 }, usedSkills: [], fileCount: 0, stepSkills: {},
+            return { version: state.version, steps: state.steps ?? options.steps ?? STEPS, summary: { sessionId: "s", title: "A title", counts: { error: 1 }, usedSkills: [], fileCount: 0, stepSkills: {},
                 skipped: 1, unknownTypes: {}, maybeRunning: true, ...options.summary } };
         }
         if (kind === "steps")
             return context ? contextData(Number(key)) : stepData(Number(key));
         if (kind === "findings")
             return options.findings ?? { overhead: null, findings: [], notChecked: [] };
-        return kind === "ping" ? {} : { id: key, title: "Rules", ...value("entry body") };
+        return kind === "ping" ? { version: state.version, reason: null, running: true, ...state.follow }
+            : { id: key, title: "Rules", ...value("entry body"), ...state.entry };
     };
     vm.runInNewContext(read("app.js"), {
-        document, URLSearchParams, AbortController, setTimeout, clearTimeout,
+        document, URLSearchParams, AbortController,
+        // The long request limits are fired by hand; the rest are real.
+        setTimeout: (run, ms) => {
+            if (ms < 5000)
+                return setTimeout(run, ms);
+            const timer = { run, live: true };
+            state.timers.push(timer);
+            return timer;
+        },
+        clearTimeout: (timer) => timer?.run ? timer.live = false : clearTimeout(timer),
         location: { hash: "#token=abc", pathname: "/", reload: () => { state.reloaded = true; } },
         history: { replaceState: (a, b, url) => { state.replaced = url; } },
         matchMedia: () => ({ get matches() { return state.small; }, addEventListener: (type, run) => { state.resized = run; } }),
@@ -137,13 +149,19 @@ async function load(options = {}) {
             return new Promise((resolve, reject) => {
                 if (!state.late)
                     signal.addEventListener("abort", () => reject(new Error("aborted")));
-                const fails = (state.failSteps && url.startsWith("/api/steps/"))
+                const fails = state.fail?.test(url) || (state.failSteps && url.startsWith("/api/steps/"))
                     || (options.failFindings && url === "/api/findings");
-                const answerNow = () => resolve(fails
+                const answerNow = () => resolve(state.stall?.test(url)
+                    ? { status: 200, json: () => new Promise((_, stop) => signal.addEventListener("abort", () => stop(new Error("aborted")))) }
+                    : state.gone?.test(url)
+                    ? { status: 404, json: async () => ({ success: false, error: "Not found" }) }
+                    : fails
                     ? { status: 500, json: async () => ({ success: false, error: "Internal error" }) }
                     : { status: 200, json: async () => ({ success: true, data: answer(url) }) });
                 if (options.holdFindings && url === "/api/findings")
                     state.release = answerNow;
+                else if (state.holdUrl?.test(url))
+                    state.held.push(answerNow); // Held, and lost if the request is aborted meanwhile.
                 else if (state.late)
                     state.late.push(answerNow); // Answers even after an abort, as a response already received can.
                 else if (!state.hold)
@@ -638,4 +656,503 @@ test("the findings row is announced from a polite live region outside the closed
     const failed = await load({ failFindings: true });
     assert.equal(failed.$("improve-status").textContent, "What to improve: could not load");
     assert.deepEqual(nodes(failed.$("improve-body"), (n) => n.attrs.role === "alert"), []);
+});
+
+const grown = (n) => [...STEPS, ...Array.from({ length: n }, (_, i) =>
+    ({ n: 30 + i, type: "prompt", title: `More ${i}`, time: null, linkTo: null }))];
+// The log grew to n more steps than STEPS, and the page's next ping finds out.
+async function grow({ state }, n) {
+    Object.assign(state, { version: state.version + 1, steps: grown(n) });
+    await state.ping();
+    await settle();
+}
+const withStepData = async (change, run) => {
+    const original = stepData;
+    const base = (n) => n < 30 ? original(n) : { n, type: "prompt", title: `More ${n - 30}`, linkTo: null, skillTag: null,
+        paths: [], input: value(`text of ${n}`), result: null };
+    stepData = (n) => ({ ...base(n), ...change() });
+    try {
+        await run();
+    }
+    finally {
+        stepData = original;
+    }
+};
+
+test("live: an earlier step stays selected, and a button leads to the new ones", () => withStepData(() => ({}), async () => {
+    const page = await load();
+    const { $, state, key } = page;
+    await key("ArrowDown");
+    $("steps").scrollTop = 40;
+    await grow(page, 2);
+    assert.equal($("steps").children.length, 32);
+    assert.deepEqual([$("steps").attrs["aria-activedescendant"], $("steps").children[1].attrs["aria-selected"]], ["step-1", "true"]);
+    assert.equal($("steps").scrollTop, 40);
+    assert.match($("newest").textContent, /^2 new steps/);
+    assert.equal($("fresh").textContent, "New steps have arrived.");
+    const said = writes($("fresh"));
+    await grow(page, 3);
+    assert.match($("newest").textContent, /^3 new steps/);
+    assert.equal(said.n, 0);
+    $("newest").fire("click");
+    await settle();
+    assert.equal($("steps").attrs["aria-activedescendant"], "step-32");
+    assert.deepEqual([$("newest").hidden, $("fresh").textContent], [true, ""]);
+    assert.equal(state.calls.filter((c) => c === "/api/trace").length, 3);
+}));
+
+test("live: on the last step the page follows, but not while a block is being read", () => withStepData(() => ({}), async () => {
+    const page = await load();
+    await page.key("End");
+    await grow(page, 1);
+    assert.equal(page.$("steps").attrs["aria-activedescendant"], "step-30");
+    page.block("instructions").fire("click");
+    await grow(page, 2);
+    assert.equal(page.$("steps").attrs["aria-activedescendant"], "step-30");
+    assert.match(page.$("shown").textContent, /Instructions at step 31/);
+    assert.match(page.$("newest").textContent, /^1 new step:/);
+}));
+
+test("live: the open step and item are drawn again only when they changed, in place", () => {
+    let text = "first";
+    return withStepData(() => ({ input: value(text) }), async () => {
+        const page = await load();
+        const { $, state } = page;
+        const drawn = $("view").children[0];
+        $("view").scrollTop = 25;
+        await grow(page, 1);
+        assert.equal($("view").children[0], drawn);
+        text = "[withheld]";
+        await grow(page, 2);
+        assert.match($("view").textContent, /\[withheld\]/);
+        assert.doesNotMatch($("view").textContent, /first/);
+        assert.equal($("view").scrollTop, 25);
+        page.block("instructions").fire("click");
+        $("view").querySelectorAll(".entry")[0].fire("click");
+        await settle();
+        assert.match($("view").textContent, /entry body/);
+        state.entry = { title: "[withheld]", ...value("[withheld: denied path]", { withheld: true }) };
+        await grow(page, 3);
+        assert.match($("view").textContent, /denied path/);
+        assert.doesNotMatch($("view").textContent, /entry body|Rules/);
+        assert.match($("shown").textContent, /item at step 1/);
+    });
+});
+
+test("live: nothing is fetched while the log is unchanged, and the state is said in words", async () => {
+    const { $, state } = await load();
+    assert.equal($("running").textContent, "Live");
+    const calls = state.calls.length;
+    state.follow = { reason: "the log can't be read", retrying: true };
+    await state.ping();
+    assert.deepEqual(state.calls.slice(calls), ["/api/ping"]);
+    assert.equal($("running").textContent, "Not following: the log can't be read. Trying again");
+    state.follow = { reason: "this log is too large to follow", retrying: false };
+    await state.ping();
+    assert.equal($("running").textContent, "Not following: this log is too large to follow. Run the command again to update");
+    state.follow = { running: false };
+    await state.ping();
+    assert.equal($("running").hidden, true);
+});
+
+test("live: a session that starts empty opens when its first steps arrive", async () => {
+    const page = await load({ steps: [] });
+    assert.equal(page.$("main").hidden, true);
+    Object.assign(page.state, { version: 2, steps: STEPS });
+    await page.state.ping();
+    await settle();
+    assert.equal(page.$("main").hidden, false);
+    assert.equal(page.$("steps").children.length, 30);
+    assert.equal(page.$("status").textContent, "");
+});
+
+test("live: opened suggestions stay open, and unchanged ones are not drawn again", async () => {
+    const one = (i) => ({ id: "failing", title: `T${i}`, fact: "f", label: "logged", advice: "a", items: [], more: 0, steps: [] });
+    const options = { findings: { overhead: null, findings: [1, 2, 3, 4].map(one), notChecked: [] } };
+    const page = await load(options);
+    const list = () => page.$("improve-body").children.find((c) => c.className === "findings");
+    page.$("improve-body").children.find((c) => c.className === "more").fire("click");
+    const before = list();
+    await grow(page, 0);
+    assert.equal(list(), before);
+    options.findings = { ...options.findings, findings: [1, 2, 3, 4, 5].map(one) };
+    await grow(page, 0);
+    assert.notEqual(list(), before);
+    assert.ok(list().children.every((c) => !c.hidden));
+});
+
+test("live: an item opened while the list is out of date shows the title it has now", async () => {
+    const { $, block, state } = await load();
+    block("instructions").fire("click");
+    state.entry = { title: "[withheld]", ...value("[withheld: denied path]", { withheld: true }) };
+    $("view").querySelectorAll(".entry")[0].fire("click");
+    await settle();
+    assert.match($("view").textContent, /\[withheld\][^]*denied path/);
+    assert.doesNotMatch($("view").textContent, /Rules/);
+});
+
+test("live: a log replaced by an empty one leaves nothing of the old one on the page", async () => {
+    const page = await load();
+    const { $, state } = page;
+    Object.assign(state, { version: 2, steps: [] });
+    await state.ping();
+    await settle();
+    assert.deepEqual([$("main").hidden, $("improve").hidden, $("steps").children.length, $("view").textContent],
+        [true, true, 0, ""]);
+    assert.match($("status").textContent, /no agent activity yet/);
+    Object.assign(state, { version: 3, steps: STEPS });
+    await state.ping();
+    await settle();
+    assert.equal($("main").hidden, false);
+    assert.equal($("steps").attrs["aria-activedescendant"], "step-0");
+    assert.match($("view").textContent, /text of 0/);
+});
+
+test("live: a refresh that failed is tried again although the log is unchanged", async () => {
+    const options = { findings: { overhead: null, findings: [], notChecked: ["A line"] } };
+    const page = await load(options);
+    const { $, state } = page;
+    state.fail = /findings|steps\/\d+$/;
+    await grow(page, 0);
+    assert.match($("view").textContent, /Could not load this step/);
+    assert.match($("improve-title").textContent, /could not load/);
+    state.fail = null;
+    await state.ping();
+    await settle();
+    assert.match($("view").textContent, /text of 0/);
+    assert.match($("improve-body").textContent, /A line/);
+    const calls = state.calls.length;
+    await state.ping();
+    assert.equal(state.calls.length, calls + 1);
+});
+
+test("live: focus stays on the button it was on, or goes to the box when the button is gone", async () => {
+    const one = (fact, steps) => ({ overhead: null, notChecked: [], findings: [{ id: "failing", title: "T", fact, label: "logged",
+        advice: "a", items: [], more: 0, steps }] });
+    const options = { findings: one("5 failed", [3, 4]) };
+    const page = await load(options);
+    const jumps = () => page.$("improve-body").querySelectorAll(".jump");
+    jumps()[1].focus();
+    options.findings = one("6 failed", [3, 4, 9]);
+    await grow(page, 0);
+    assert.equal(active, jumps()[1]);
+    options.findings = one("6 failed", [3]);
+    await grow(page, 0);
+    assert.equal(active, page.$("improve-body"));
+});
+
+// How often a node's text is written: a live region speaks again on a rewrite of the same words.
+function writes(node) {
+    const own = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node), "textContent");
+    const count = { n: 0 };
+    Object.defineProperty(node, "textContent", { get: () => own.get.call(node),
+        set: (text) => { count.n += 1; own.set.call(node, text); } });
+    return count;
+}
+
+test("live: a redraw announces suggestions again only when their summary changed", async () => {
+    const options = { findings: report({ findings: [card(1)] }) };
+    const page = await load(options);
+    const said = writes(page.$("improve-status"));
+    await grow(page, 1);
+    assert.equal(said.n, 0);
+    options.findings = report({ findings: [card(1, { fact: "2 of 91 calls failed" })] });
+    await grow(page, 2);
+    assert.match(page.$("improve-body").textContent, /2 of 91/);
+    assert.equal(said.n, 0);
+    options.findings = report({ findings: [card(1), card(2)] });
+    await grow(page, 3);
+    assert.equal(said.n, 1);
+    Object.assign(page.state, { version: 9, steps: [] });
+    await page.state.ping();
+    await settle();
+    assert.equal(page.$("improve-status").textContent, "");
+});
+
+test("live: the heading counts new steps although the open step did not change", () => withStepData(() => ({}), async () => {
+    const page = await load();
+    await page.key("ArrowDown");
+    await grow(page, 2);
+    assert.match(page.$("shown").textContent, /^Step 2 of 32 /);
+}));
+
+test("live: an error that stays is retried without being drawn or announced again", async () => {
+    const { $, state } = await load({ findings: report({ findings: [card(1)] }) });
+    state.fail = /findings|steps\/\d+(\/context)?$/;
+    await grow({ state }, 0);
+    const drawn = () => [$("view").children[0], $("basis").children[0], $("improve-body").children[0], $("steps").children[0]];
+    const before = drawn();
+    const said = writes($("improve-status"));
+    const calls = state.calls.length;
+    await state.ping();
+    await settle();
+    assert.ok(state.calls.length > calls + 1);
+    drawn().forEach((node, i) => assert.equal(node, before[i], `box ${i}`));
+    assert.equal(said.n, 0);
+});
+
+test("live: an open item that stays gone is not drawn again", async () => {
+    const { $, block, state } = await load();
+    block("instructions").fire("click");
+    $("view").querySelectorAll(".entry")[0].fire("click");
+    await settle();
+    state.fail = /entries/;
+    await grow({ state }, 0);
+    assert.match($("view").textContent, /Could not load the item/);
+    assert.doesNotMatch($("view").textContent, /entry body/);
+    const before = $("view").children[0];
+    await state.ping();
+    await settle();
+    assert.equal($("view").children[0], before);
+});
+
+test("live: a newer trace that fails to load says so until one arrives", async () => {
+    const { $, state } = await load();
+    state.fail = /trace$/;
+    await grow({ state }, 1);
+    assert.equal($("status").textContent, "Could not load the latest steps: Internal error");
+    state.fail = null;
+    await state.ping();
+    await settle();
+    assert.equal($("status").textContent, "");
+    assert.equal($("steps").children.length, 31);
+});
+
+test("live: of two buttons with the same words, focus stays on its own", async () => {
+    const findings = (fact) => report({ findings: [card(1, { fact, steps: [4] }), card(2, { steps: [4] })] });
+    const options = { findings: findings("a") };
+    const page = await load(options);
+    const jumps = () => page.$("improve-body").querySelectorAll(".jump");
+    jumps()[1].focus();
+    options.findings = findings("b");
+    await grow(page, 0);
+    assert.equal(active, jumps()[1]);
+});
+
+test("live: a failed refresh of the suggestions leaves focus on their box", async () => {
+    const { $, state } = await load({ findings: report({ findings: [card(1, { steps: [4] })] }) });
+    $("improve-body").querySelectorAll(".jump")[0].focus();
+    state.fail = /findings/;
+    await grow({ state }, 0);
+    assert.equal(active, $("improve-body"));
+});
+
+test("live: an open item that failed twice still comes back with a later ping", async () => {
+    const { $, block, state } = await load();
+    block("instructions").fire("click");
+    $("view").querySelectorAll(".entry")[0].fire("click");
+    await settle();
+    state.fail = /entries/;
+    await grow({ state }, 0);
+    await state.ping();
+    await settle();
+    state.fail = null;
+    await pings({ state }, 2);
+    assert.match($("view").textContent, /entry body/);
+});
+
+async function pings({ state }, n) {
+    for (let i = 0; i < n; i++) {
+        await state.ping();
+        await settle();
+    }
+}
+// Which of the next n pings asked for a matching URL.
+async function askedAt(page, pattern, n) {
+    const at = [];
+    for (let i = 1; i <= n; i++) {
+        const from = page.state.calls.length;
+        await pings(page, 1);
+        if (page.state.calls.slice(from).some((url) => pattern.test(url)))
+            at.push(i);
+    }
+    return at;
+}
+
+test("live: a step or context that fails as the page follows is asked for again", () => withStepData(() => ({}), async () => {
+    const page = await load();
+    const { $, state } = page;
+    await page.key("End");
+    state.fail = /steps\/30/;
+    await grow(page, 1);
+    assert.equal($("steps").attrs["aria-activedescendant"], "step-30");
+    assert.match($("view").textContent, /Could not load this step/);
+    assert.match($("basis").textContent, /Could not load the context/);
+    state.fail = null;
+    await pings(page, 1);
+    assert.match($("view").textContent, /text of 30/);
+    assert.match($("basis").textContent, /after this step/);
+}));
+
+test("live: a step picked by hand that fails is asked for again", async () => {
+    const page = await load();
+    page.state.fail = /steps\/1$/;
+    await page.key("ArrowDown");
+    page.state.fail = null;
+    await pings(page, 1);
+    assert.doesNotMatch(page.$("view").textContent, /Could not load/);
+});
+
+test("live: only what failed is asked again, ever less often, up to every 30 seconds", async () => {
+    const page = await load();
+    page.state.fail = /findings/;
+    await grow(page, 0);
+    const from = page.state.calls.length;
+    assert.deepEqual(await askedAt(page, /findings/, 45), [1, 3, 7, 15, 30, 45]);
+    assert.deepEqual(page.state.calls.slice(from).filter((url) => !/ping|findings/.test(url)), []);
+    // A success, or a new version, starts over.
+    page.state.fail = null;
+    await pings(page, 15);
+    page.state.fail = /findings/;
+    await grow(page, 0);
+    assert.deepEqual(await askedAt(page, /findings/, 3), [1, 3]);
+    await grow(page, 0);
+    assert.deepEqual(await askedAt(page, /findings/, 3), [1, 3]);
+});
+
+test("live: a newer trace that keeps failing is asked for ever less often, and a still newer one at once", async () => {
+    const page = await load();
+    page.state.fail = /trace$/;
+    await grow(page, 1);
+    assert.deepEqual(await askedAt(page, /trace$/, 15), [1, 3, 7, 15]);
+    const from = page.state.calls.length;
+    await grow(page, 2);
+    assert.ok(page.state.calls.slice(from).includes("/api/trace"));
+});
+
+test("live: an open item that is gone is not asked for again", async () => {
+    const page = await load();
+    const { $, block, state } = page;
+    block("instructions").fire("click");
+    $("view").querySelectorAll(".entry")[0].fire("click");
+    await settle();
+    state.gone = /entries/;
+    await grow(page, 0);
+    assert.match($("view").textContent, /Could not load the item: Not found/);
+    assert.doesNotMatch($("view").textContent, /entry body/);
+    assert.deepEqual(await askedAt(page, /entries|trace$/, 20), []);
+});
+
+test("live: that following stopped, or a load failed, is announced once", async () => {
+    assert.match(read("index.html"), /<p id="follow-status" class="sr-only" role="status"><\/p>/);
+    assert.match(read("index.html"), /<p id="load-status" class="sr-only" role="status"><\/p>/);
+    const page = await load();
+    const { $, state } = page;
+    assert.equal($("follow-status").textContent, "");
+    const [follow, loading] = [writes($("follow-status")), writes($("load-status"))];
+    state.follow = { reason: "the log can't be read", retrying: true };
+    await pings(page, 3);
+    assert.equal($("follow-status").textContent, "Not following: the log can't be read. Trying again");
+    assert.equal(follow.n, 1);
+    state.follow = {};
+    state.fail = /trace$/;
+    await grow(page, 1);
+    await pings(page, 3);
+    assert.equal($("load-status").textContent, "Could not load the latest steps: Internal error");
+    assert.equal(loading.n, 1);
+    state.fail = null;
+    await pings(page, 8);
+    assert.equal($("load-status").textContent, "");
+});
+
+test("live: focus stays on Show more while there is still more", async () => {
+    const five = (fact) => report({ findings: [1, 2, 3, 4, 5].map((n) => card(n, { fact })) });
+    const options = { findings: five("a") };
+    const page = await load(options);
+    const more = () => buttons(page.$("improve-body")).find((b) => b.className === "more");
+    const before = more();
+    before.focus();
+    options.findings = five("b");
+    await grow(page, 0);
+    assert.notEqual(more(), before);
+    assert.equal(active, more());
+});
+
+test("live: first steps do not pull focus off a control the user is on", async () => {
+    const first = await load();
+    assert.equal(active, first.$("steps"));
+    const held = await load({ steps: [] });
+    held.$("help").focus();
+    Object.assign(held.state, { version: 2, steps: STEPS });
+    await pings(held, 1);
+    assert.equal(held.$("steps").attrs["aria-activedescendant"], "step-0");
+    assert.equal(active, held.$("help"));
+    const idle = await load({ steps: [] });
+    Object.assign(idle.state, { version: 2, steps: STEPS });
+    await pings(idle, 1);
+    assert.equal(active, idle.$("steps"));
+});
+
+test("live: an answer whose body never ends is given up, and pinging goes on", async () => {
+    const page = await load();
+    const { $, state } = page;
+    state.stall = /ping/;
+    const stuck = state.ping();
+    await settle();
+    state.timers.filter((t) => t.live).forEach((t) => t.run());
+    await settle();
+    assert.equal($("disconnected").hidden, false);
+    state.stall = null;
+    await pings(page, 1);
+    assert.equal($("disconnected").hidden, true);
+    await Promise.race([stuck, settle()]);
+});
+
+const giveUp = async ({ state }) => {
+    state.timers.filter((t) => t.live).forEach((t) => t.run());
+    await settle();
+};
+
+test("live: a step answer whose body never ends is given up and asked for again", async () => {
+    const page = await load();
+    const { $, state, key } = page;
+    state.stall = /steps\/1$/;
+    await key("ArrowDown");
+    assert.match($("view").textContent, /Loading step/);
+    await giveUp(page);
+    assert.match($("view").textContent, /Could not load this step: no answer/);
+    state.stall = null;
+    await pings(page, 1);
+    assert.match($("view").textContent, /text of 1/);
+});
+
+test("live: a retry left over from another item does not cancel the one now open", async () => {
+    const original = contextData;
+    contextData = (n) => {
+        const data = original(n);
+        return { ...data, parts: [...data.parts, { ...data.parts[0], id: "b.0", title: "Other" }] };
+    };
+    try {
+        const page = await load();
+        const { $, block, state } = page;
+        block("instructions").fire("click");
+        state.fail = /entries\/a/;
+        $("view").querySelectorAll(".entry")[0].fire("click");
+        await settle();
+        $("back").fire("click");
+        state.holdUrl = /entries\/b/;
+        $("view").querySelectorAll(".entry")[1].fire("click");
+        await pings(page, 3);
+        state.held[0]();
+        await settle();
+        assert.match($("view").textContent, /entry body/);
+    }
+    finally {
+        contextData = original;
+    }
+});
+
+test("live: retries left over from another step do not cancel the one now selected", async () => {
+    const page = await load();
+    const { $, state, key } = page;
+    state.fail = /steps\/1(\/context)?$/;
+    await key("ArrowDown");
+    state.fail = null;
+    state.holdUrl = /steps\/2(\/context)?$/;
+    await key("ArrowDown");
+    await pings(page, 3);
+    state.held.slice(0, 2).forEach((answer) => answer());
+    await settle();
+    assert.match($("view").textContent, /Skill text[^]*body/);
+    assert.match($("basis").textContent, /after this step/);
 });

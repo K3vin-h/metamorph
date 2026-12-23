@@ -5,6 +5,7 @@ const { findSession, TraceError } = require("./findSession.js");
 const { loadPrivacy } = require("./privacy.js");
 const { buildTrace } = require("./trace.js");
 const { loadHistory } = require("./history.js");
+const { followTrace } = require("./live.js");
 const { startServer } = require("./server.js");
 const { scrubSecrets } = require("../security.js");
 
@@ -40,11 +41,63 @@ function parseArgs(args) {
     return { session, port };
 }
 
+// Changes when the config, or the file a link leads to, is edited, replaced or renamed; null when there is none.
+// The change time, unlike the modification time, also moves with a rename.
+function stampOf(file) {
+    const one = (look) => {
+        try {
+            const stat = look(file, { throwIfNoEntry: false });
+            return stat ? `${stat.ino}:${stat.size}:${stat.ctimeMs}` : "";
+        }
+        catch (err) {
+            // A link loop: loadPrivacy says what is wrong.
+            return err.code;
+        }
+    };
+    const link = one(fs.lstatSync);
+    return link ? `${link} ${one(fs.statSync)}` : null;
+}
+
+// Reads the settings for each build. When the config in use is gone, loadPrivacy falls back to the next one (the data
+// folder's, the plugin's copy, the defaults), which would drop the user's deny rules, so that is an error.
+function followedPrivacy(dataRoot, pluginRoot, claudeRoot) {
+    const configs = [dataRoot, pluginRoot].map((root) => path.join(root, "config.jsonc"));
+    const stamps = () => configs.map(stampOf);
+    // Which one is read: 0 data, 1 plugin, 2 defaults.
+    const rank = (found) => found[0] ? 0 : found[1] ? 1 : 2;
+    let used = rank(stamps());
+    return () => {
+        const before = stamps();
+        let privacy;
+        try {
+            privacy = loadPrivacy(dataRoot, pluginRoot, claudeRoot);
+        }
+        catch (err) {
+            if (err.message.startsWith("Transcript reading is off"))
+                err.code = "READING_OFF";
+            throw err;
+        }
+        const after = stamps();
+        if (String(after) !== String(before) || rank(after) > used)
+            throw Object.assign(new TraceError("The settings file is gone or changing"), { code: "SETTINGS_GONE" });
+        used = rank(after);
+        return privacy;
+    };
+}
+
 async function runTrace(args, { dataRoot, pluginRoot, claudeRoot }) {
     const { session, port } = parseArgs(args);
-    const privacy = loadPrivacy(dataRoot, pluginRoot, claudeRoot);
-    const file = findSession(session, path.join(claudeRoot, "projects"));
-    const server = await startServer(await buildTrace(file, privacy, { history: loadHistory(dataRoot) }), { port });
+    const privacy = followedPrivacy(dataRoot, pluginRoot, claudeRoot);
+    // Refused here, before the session is looked up, when reading is off.
+    privacy();
+    const projects = path.join(claudeRoot, "projects");
+    const file = findSession(session, projects);
+    const history = loadHistory(dataRoot);
+    // The settings are read again for each rebuild, so a new deny rule applies to a session being followed.
+    // The log is confined again too: a folder on the way to it may since have become a link out of projects.
+    const live = await followTrace(file, async () =>
+        buildTrace(findSession(file, projects), privacy(), { history }));
+    const server = await startServer(live, { port });
     const stop = () => {
         console.log("Server stopped.");
         return server.close();
@@ -56,4 +109,4 @@ async function runTrace(args, { dataRoot, pluginRoot, claudeRoot }) {
     console.log("The link stops working when this command stops. Ctrl+C to stop");
 }
 
-module.exports = { runTrace, errorText };
+module.exports = { runTrace, errorText, followedPrivacy };

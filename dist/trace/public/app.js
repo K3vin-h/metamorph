@@ -20,6 +20,10 @@
     const MARKS = { "●": "used", "◐": "loaded", "○": "used earlier, not in context now", "?": "used, context unknown" };
     const BLOCK_SKILLS = 3;
     const FIRST_CARDS = 3;
+    const PING_MS = 2000;
+    // Above any rebuild that is followed. A server that is gone refuses at once, so this is only for a stuck one.
+    const ANSWER_MS = 15000;
+    const MAX_WAIT = 15; // Pings between two tries of a failing request: 30 seconds.
     const NEEDS_URL = "Open the full URL printed in the terminal: this link's access token is missing or wrong.";
     const narrow = matchMedia("(max-width: 899px)");
 
@@ -36,6 +40,13 @@
     let stale = true;
     let shown = { mode: "step" }; // What the inspector holds: a step, a block or an item.
     let slow;
+    let version = 0; // Of the trace on the page; the server's is higher once the log has grown.
+    let wanted = 0; // The server's version last asked for.
+    const retries = {}; // By slot: a request that failed, and in how many pings it is sent again.
+    let unread = 0; // Steps that arrived while an earlier one was selected.
+    let found = null; // The findings on the page, as text, to tell whether new ones differ.
+    let allCards = false;
+    let listed = null; // The rows in the list, as text.
 
     function el(tag, className, ...children) {
         const node = document.createElement(tag);
@@ -71,6 +82,22 @@
     const isEmpty = (block) => block.count === 0 && block.charsLabel !== "unknown";
     const marks = (item) => ["redacted", "withheld"].filter((m) => item[m]).map((m) => el("span", "mark", m));
     const focus = (node) => node.focus({ preventScroll: true });
+    // A live region speaks on each write, so the same words are written once.
+    const say = (id, text) => {
+        const node = byId(id);
+        if (node.textContent !== text)
+            node.textContent = text;
+    };
+
+    // After each load: a failed one is sent again, after twice as many pings each time. Not found stays so.
+    function settle(slot, data, run) {
+        if (!(data instanceof Error) || data.status === 404) {
+            delete retries[slot];
+            return;
+        }
+        const wait = Math.min(MAX_WAIT, (retries[slot]?.wait ?? 0.5) * 2);
+        retries[slot] = { wait, left: wait, run };
+    }
 
     // One request per slot: a new one aborts the old. Returns undefined when superseded.
     async function api(slot, path, timeout) {
@@ -79,8 +106,15 @@
         requests[slot] = control;
         const timer = timeout && setTimeout(() => control.abort(), timeout);
         let res;
+        let body;
         try {
             res = await fetch(path, { headers: { Authorization: `Bearer ${token}` }, signal: control.signal });
+            // A body that never ends is no answer either, so the time limit covers it.
+            body = await res.json().catch((err) => {
+                if (control.signal.aborted)
+                    throw err;
+                return { error: `HTTP ${res.status}` };
+            });
         }
         catch (err) {
             if (requests[slot] !== control)
@@ -91,7 +125,6 @@
         finally {
             clearTimeout(timer);
         }
-        const body = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
         if (requests[slot] !== control)
             return undefined;
         // A restarted server has a new token, so this page can never work again.
@@ -102,14 +135,14 @@
             banner.textContent = "Disconnected. Open the new URL printed in the terminal.";
         banner.hidden = res.status !== 401;
         if (!body.success)
-            throw new Error(body.error);
+            throw Object.assign(new Error(body.error), { status: res.status });
         return body.data;
     }
 
     // Hands the data or the Error to `done`; says nothing when superseded.
     async function load(slot, path, done) {
         try {
-            const data = await api(slot, path);
+            const data = await api(slot, path, ANSWER_MS);
             if (data !== undefined)
                 done(data);
         }
@@ -249,7 +282,7 @@
         if (step.skillTag)
             nodes.push(note(`Skill tag: ${step.skillTag}`));
         if (step.linkTo !== null) {
-            const jump = button("", `Go to the call that caused this (step ${step.linkTo + 1})`);
+            const jump = button("jump", `Go to the call that caused this (step ${step.linkTo + 1})`);
             jump.addEventListener("click", () => {
                 focus(list);
                 select(step.linkTo);
@@ -325,14 +358,33 @@
             badge(known ? "inferred" : "unknown")];
     }
 
-    function renderInspector() {
+    // Call before a box is drawn again; what it returns puts focus back on the same button, or else on the box.
+    function keepFocus(box) {
+        const held = document.activeElement;
+        if (!box.contains(held))
+            return () => {};
+        // "Show N more" is one button whatever N is.
+        const name = (b) => b.dataset.id ?? (b.className === "more" ? "more" : b.textContent);
+        const twins = () => [".entry", ".jump", ".more"].flatMap((c) => [...box.querySelectorAll(c)])
+            .filter((b) => name(b) === name(held));
+        const nth = twins().indexOf(held);
+        return () => focus(twins()[nth] ?? box);
+    }
+
+    function stepHeading() {
+        const type = steps[selected].type;
+        return `Step ${selected + 1} of ${count(steps.length)} · ${TYPES[type] ?? type}`;
+    }
+
+    // keep: the same thing drawn again with newer data, so the reader's place is kept.
+    function renderInspector(keep = false) {
+        const top = view.scrollTop;
         const { mode, kind, part, item } = shown;
         const at = `step ${selected + 1}`;
         let heading;
         let nodes;
         if (mode === "step") {
-            const type = steps[selected].type;
-            heading = `Step ${selected + 1} of ${count(steps.length)} · ${TYPES[type] ?? type}`;
+            heading = stepHeading();
             nodes = stepView();
         }
         else if (mode === "block") {
@@ -349,15 +401,14 @@
                 : item instanceof Error ? [failure("the item", item)]
                 : [el("p", "", part.title), content("Content", item)];
         }
-        const had = view.contains(document.activeElement);
+        const refocus = keepFocus(view);
         byId("shown").textContent = heading;
         byId("size").replaceChildren(...sizeLine());
         byId("back").hidden = mode === "step";
         byId("used").hidden = !(mode === "block" && kind === "skills");
         view.replaceChildren(...nodes);
-        view.scrollTop = 0;
-        if (had)
-            focus(view);
+        view.scrollTop = keep ? top : 0;
+        refocus();
     }
 
     // Under 900px the inspector is below the fold, so a tap or Enter brings it up.
@@ -371,19 +422,36 @@
     function show(next) {
         requests.entry?.abort();
         requests.entry = null;
+        delete retries.entry;
         shown = next;
         blocks.forEach(renderBlock);
         renderInspector();
+    }
+
+    // The title too: it can have become withheld since the list was drawn.
+    function setItem(view, item) {
+        view.item = item;
+        if (!(item instanceof Error))
+            view.part = { ...view.part, title: item.title };
     }
 
     function openItem(part) {
         const next = { mode: "item", kind: shown.kind, part, item: null };
         show(next);
         focus(byId("back"));
-        load("entry", `/api/entries/${part.id}`, (data) => {
-            next.item = data;
-            if (shown === next)
-                renderInspector();
+        loadItem(next);
+    }
+
+    // Fetches the open item, the first time or again.
+    function loadItem(open) {
+        load("entry", `/api/entries/${open.part.id}`, (item) => {
+            if (shown !== open)
+                return;
+            settle("entry", item, () => loadItem(open));
+            if (open.item && same(open.item, item))
+                return;
+            setItem(open, item);
+            renderInspector(true);
         });
     }
 
@@ -409,41 +477,74 @@
             list.scrollTop += own.bottom - box.bottom;
     }
 
-    async function select(n) {
-        const next = Math.max(0, Math.min(steps.length - 1, n));
+    function mark(n) {
         list.children[selected]?.setAttribute("aria-selected", "false");
-        selected = next;
-        const option = list.children[next];
+        selected = n;
+        const option = list.children[n];
         option.setAttribute("aria-selected", "true");
         list.setAttribute("aria-activedescendant", option.id);
-        keepVisible(option);
+        if (n === steps.length - 1)
+            unread = 0;
+        renderNewest();
+        return option;
+    }
+
+    function renderNewest() {
+        byId("newest").hidden = unread === 0;
+        byId("newest").textContent = `${plural(unread, "new step")}: go to the latest`;
+        // Said once, not on every new step.
+        say("fresh", unread === 0 ? "" : "New steps have arrived.");
+    }
+
+    async function select(n) {
+        const next = Math.max(0, Math.min(steps.length - 1, n));
+        keepVisible(mark(next));
         step = null;
         stale = true;
+        delete retries.step;
+        delete retries.context;
         show({ mode: "step" });
         // Fast answers replace the chip directly; only a slow one dims it, so arrowing doesn't flash.
         clearTimeout(slow);
         slow = setTimeout(() => stale && renderChip(), 150);
-        await Promise.all([
-            load("step", `/api/steps/${next}`, (data) => {
-                step = data;
-                if (shown.mode === "step")
-                    renderInspector();
-            }),
-            load("context", `/api/steps/${next}/context`, (data) => {
-                const failed = data instanceof Error;
-                context = failed ? { basis: "unknown", reason: `unknown: ${data.message}`, unresolved: null } : data;
-                stale = false;
-                renderChip();
-                if (failed)
-                    byId("basis").replaceChildren(failure("the context", data));
-                if (shown.mode === "block")
-                    renderInspector();
-            }),
-        ]);
+        await Promise.all([loadDetail(false), loadContext(false)]);
+    }
+
+    // Whether this is already on the page, so nothing needs drawing. An error that stays is not said twice.
+    const same = (a, b) => a instanceof Error || b instanceof Error ? a?.message === b?.message
+        : JSON.stringify(a) === JSON.stringify(b);
+
+    // keep: the step already shown, fetched again, so the reader's place is kept.
+    function loadDetail(keep) {
+        return load("step", `/api/steps/${selected}`, (data) => {
+            settle("step", data, () => loadDetail(true));
+            if (keep && same(step, data))
+                return;
+            step = data;
+            if (shown.mode === "step")
+                renderInspector(keep);
+        });
+    }
+
+    function loadContext(keep) {
+        return load("context", `/api/steps/${selected}/context`, (data) => {
+            settle("context", data, () => loadContext(true));
+            const failed = data instanceof Error;
+            const next = failed ? { basis: "unknown", reason: `unknown: ${data.message}`, unresolved: null } : data;
+            if (keep && !stale && same(context, next))
+                return;
+            context = next;
+            stale = false;
+            renderChip();
+            if (failed)
+                byId("basis").replaceChildren(failure("the context", data));
+            if (shown.mode === "block")
+                renderInspector(keep);
+        });
     }
 
     function stepButton(n) {
-        const jump = button("", `Step ${n + 1}`);
+        const jump = button("jump", `Step ${n + 1}`);
         jump.addEventListener("click", () => {
             focus(list);
             select(n);
@@ -468,14 +569,28 @@
         const body = byId("improve-body");
         byId("improve").hidden = false;
         // The row sits in a closed list, so its title is announced from outside it.
-        const announce = (text) => { title.textContent = byId("improve-status").textContent = text; };
+        const announce = (text) => {
+            title.textContent = text;
+            say("improve-status", text);
+        };
+        settle("findings", data, loadFindings);
         if (data instanceof Error) {
+            if (found === `error: ${data.message}`)
+                return;
+            found = `error: ${data.message}`;
             announce("What to improve: could not load");
             const alert = failure("suggestions", data);
             alert.removeAttribute("role");
+            const refocus = keepFocus(body);
             body.replaceChildren(alert);
+            refocus();
             return;
         }
+        const text = JSON.stringify(data);
+        if (text === found)
+            return;
+        found = text;
+        const refocus = keepFocus(body);
         const { overhead, findings, notChecked } = data;
         announce(findings.length ? `What to improve (${findings.length})` : "What to improve: nothing stood out");
         const nodes = [];
@@ -490,10 +605,12 @@
         const rest = cards.slice(FIRST_CARDS);
         if (rest.length) {
             const more = button("more", `Show ${rest.length} more`);
-            rest.forEach((card) => { card.hidden = true; });
+            more.hidden = allCards;
+            rest.forEach((card) => { card.hidden = !allCards; });
             more.addEventListener("click", () => {
                 rest.forEach((card) => { card.hidden = false; });
                 more.hidden = true;
+                allCards = true;
                 // The button is gone, so focus goes to what it revealed.
                 rest[0].setAttribute("tabindex", "-1");
                 rest[0].focus();
@@ -501,6 +618,7 @@
             nodes.push(more);
         }
         body.replaceChildren(...nodes, ...notChecked.map(note));
+        refocus();
     }
 
     function header(summary) {
@@ -515,7 +633,6 @@
         byId("title").textContent = title;
         byId("full-title").textContent = title;
         byId("counts").textContent = bits.join(" · ");
-        byId("running").hidden = !summary.maybeRunning;
         byId("session").textContent = [
             summary.usedSkills.length ? `Skills used: ${summary.usedSkills.join(", ")}` : "no skill use logged",
             `${plural(summary.fileCount, "file")} opened or edited with file tools`,
@@ -586,6 +703,132 @@
     wirePop(byId("pop"), byId("help"), byId("help-panel"));
     wirePop(byId("used"), byId("used-help"), byId("used-tip"));
 
+    const loadFindings = () => load("findings", "/api/findings", renderFindings);
+
+    // Draws a trace: the first one, or a newer one of the same log.
+    function draw(data) {
+        // Everything on the page is fetched again below, so earlier failures start over.
+        for (const slot in retries)
+            delete retries[slot];
+        const opening = version === 0;
+        const first = steps.length === 0;
+        const atEnd = selected === steps.length - 1;
+        const added = data.steps.length - steps.length;
+        const top = list.scrollTop;
+        version = data.version;
+        steps = data.steps;
+        header(data.summary);
+        // With no request records the chip says so; once is enough.
+        byId("status").textContent = steps.length === 0 ? "This session has no agent activity yet." : "";
+        say("load-status", "");
+        if (steps.length === 0) {
+            // Nothing of the earlier log may stay, and no late answer may bring it back.
+            for (const slot of ["step", "context", "entry", "findings"]) {
+                requests[slot]?.abort();
+                requests[slot] = null;
+            }
+            byId("main").hidden = true;
+            byId("improve").hidden = true;
+            list.replaceChildren();
+            view.replaceChildren();
+            byId("improve-body").replaceChildren();
+            byId("improve-status").textContent = "";
+            [listed, allCards] = [null, false];
+            [selected, unread, found, step, context, stale, shown] = [-1, 0, null, null, null, true, { mode: "step" }];
+            renderNewest();
+            return;
+        }
+        const rows = JSON.stringify([steps, data.summary.stepSkills]);
+        if (rows !== listed) {
+            listed = rows;
+            list.replaceChildren(...steps.map((s) => row(s, data.summary.stepSkills[s.n])));
+            list.scrollTop = top;
+        }
+        // Not awaited: the trace never waits for suggestions.
+        loadFindings();
+        if (first) {
+            byId("main").hidden = false;
+            // Steps that arrive later don't pull focus off a control the user is on.
+            if (opening || document.activeElement === document.body)
+                focus(list);
+            select(0);
+            return;
+        }
+        // On the last step and reading nothing else, the page follows the agent.
+        if (atEnd && added > 0 && shown.mode === "step") {
+            select(steps.length - 1);
+            return;
+        }
+        unread += Math.max(0, added);
+        mark(Math.min(selected, steps.length - 1));
+        // The count in the heading grows even when the step itself is unchanged.
+        if (shown.mode === "step")
+            byId("shown").textContent = stepHeading();
+        loadDetail(true);
+        loadContext(true);
+        if (shown.mode === "item")
+            loadItem(shown);
+    }
+
+    function renderRunning({ reason, running, retrying }) {
+        const lost = reason
+            ? `Not following: ${reason}. ${retrying ? "Trying again" : "Run the command again to update"}` : "";
+        byId("running").hidden = !reason && !running;
+        byId("running").textContent = lost || "Live";
+        say("follow-status", lost);
+    }
+
+    async function refresh() {
+        try {
+            const data = await api("trace", "/api/trace", ANSWER_MS);
+            // Undefined: a newer request replaced this one.
+            if (data)
+                draw(data);
+        }
+        catch (err) {
+            const text = `Could not load the latest steps: ${err.message}`;
+            byId("status").textContent = text;
+            say("load-status", text);
+            settle("trace", err, refresh);
+        }
+    }
+
+    let beating = false;
+    async function beat() {
+        // A rebuild can hold up the answer; a second ping would cut the first one short.
+        if (beating)
+            return;
+        beating = true;
+        try {
+            const state = await api("ping", "/api/ping", ANSWER_MS);
+            if (!state)
+                return;
+            renderRunning(state);
+            if (state.version !== version && state.version !== wanted) {
+                wanted = state.version;
+                delete retries.trace;
+                await refresh();
+            }
+            else {
+                for (const retry of Object.values(retries)) {
+                    if (--retry.left === 0)
+                        retry.run();
+                }
+            }
+        }
+        catch {
+            // The banner says so; the next ping tries again.
+        }
+        finally {
+            beating = false;
+        }
+    }
+    byId("newest").addEventListener("click", () => {
+        focus(list);
+        select(steps.length - 1);
+        reveal();
+    });
+
     async function start() {
         const status = byId("status");
         if (!token) {
@@ -593,22 +836,9 @@
             return;
         }
         try {
-            const data = await api("trace", "/api/trace");
-            steps = data.steps;
-            header(data.summary);
-            setInterval(() => api("ping", "/api/ping", 5000).catch(() => {}), 10000);
-            if (steps.length === 0) {
-                status.textContent = "This session has no agent activity.";
-                return;
-            }
-            // With no request records the chip says so; once is enough.
-            status.textContent = "";
-            list.replaceChildren(...steps.map((s) => row(s, data.summary.stepSkills[s.n])));
-            byId("main").hidden = false;
-            focus(list);
-            select(0);
-            // Not awaited: the trace never waits for suggestions.
-            load("findings", "/api/findings", renderFindings);
+            draw(await api("trace", "/api/trace"));
+            beat();
+            setInterval(beat, PING_MS);
         }
         catch (err) {
             const alert = err.denied ? el("p", "alert", err.message) : failure("the session", err);

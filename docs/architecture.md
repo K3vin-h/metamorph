@@ -22,7 +22,7 @@ Metamorph contains two different workflows that are run in sequence:
 - **Workflow 1 — the watcher.** Runs automatically in the background. Zero tokens, no AI. It observes and scores the usage of the agents, skills, and CLAUDE.md files.
 - **Workflow 2 — the improver.** Runs only when you type `/metamorph`. Uses tokens — this is the step that asks the model to draft an improvement.
 
-Separate from both, `node dist/index.js trace` shows one finished session on demand. It uses no tokens and stores nothing (see "Session trace" below).
+Separate from both, `node dist/index.js trace` shows one session on demand. It uses no tokens and stores nothing (see "Session trace" below).
 
 ```mermaid
 flowchart TD
@@ -74,7 +74,7 @@ Workflow 2 runs only when you type `/metamorph`. It is the one place metamorph c
 
 ## Session trace (on demand, zero tokens)
 
-`dist/trace/` reads one Claude Code log (meant for finished sessions), rebuilds what each model request contained from the log's request records, keeps the result in memory, and serves it to a web page on `127.0.0.1`. It uses only Node's standard library. It does not feed the watcher or the improver, and it runs before the data migration and without the error log, so it writes nothing.
+`dist/trace/` reads one Claude Code log, rebuilds what each model request contained from the log's request records, keeps the result in memory, and serves it to a web page on `127.0.0.1`. It uses only Node's standard library. It does not feed the watcher or the improver, and it runs before the data migration and without the error log, so it writes nothing.
 
 | File | Purpose |
 |------|---------|
@@ -88,6 +88,7 @@ Workflow 2 runs only when you type `/metamorph`. It is the one place metamorph c
 | `sensitive.js`, `privacy.js` | Secret scrubbing, denied paths, privacy settings |
 | `history.js` | Reads skill names, tool names and session ids from the saved `data/profile.json`, read-only |
 | `findings.js` | Pure function that builds the "What to improve" suggestions, worked out on first request |
+| `live.js` | Follows a growing log: the page's ping checks its size and time, and a change rebuilds the whole trace. After a failure it tries again with a growing pause; two slow builds in a row end it |
 | `trace.js`, `server.js`, `public/` | Combine the above, serve the API (including `GET /api/findings`), draw the page |
 
 ## Data persistence
