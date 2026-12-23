@@ -78,11 +78,13 @@ What lives in the permanent data folder:
 | File / folder | Contents |
 |---------------|----------|
 | `config.jsonc` | Your settings (privacy, write targets, thresholds) |
-| `analysis.json` | Tallied usage numbers and scores (for the program) |
+| `data/analysis.json` | Tallied usage numbers and scores (for the program) |
 | `report.md` | The dashboard (for you) |
 | `suggestions/` | Pending `.diff` proposals awaiting approval |
 | `data/` | Working files like `profile.json` (session cache), `improve-context-*.json`, `patch-*.json`, `hook-errors.log` |
 | `backups/` | Saved file copies plus a `manifest.json`, used for rollback |
 | `.migrated` | Marker: the one-time migration already ran |
+
+The full list of files is in [configuration.md](configuration.md#data-files).
 
 That separation is why your scores, settings, and undo history all survive a plugin update.

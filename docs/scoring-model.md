@@ -90,6 +90,17 @@ Alongside the number, `scoreTarget` attaches **flags** — short labels that exp
 | `never-applied-skill` | A skill loaded but was never applied | High |
 | `recurring-mistakes` | The same mistake repeats (2+ times) | High if 4+, else low |
 
+The report and `/metamorph` tables show one short name per target, for its first flag:
+
+| Short name | Flag |
+|------------|------|
+| `inactive` | `never-invoked-agent`, `never-applied-skill` |
+| `underused` | `rarely-used-agent` |
+| `healthy` | `hot-path` |
+| `tool-gap` | `unused-tool` |
+| `stale-doc` (`stale-doc?` when low confidence) | `dead-section`, `low-confidence-dead-section` |
+| `correction` | `recurring-mistakes` |
+
 The first three (`never` / `rarely` / `hot-path`) are mutually exclusive — a target gets at most one, decided by its score. The rest can stack.
 
 ### Why a section needs 5+ uses before it's "dead"
