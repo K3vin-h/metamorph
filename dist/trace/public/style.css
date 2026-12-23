@@ -68,7 +68,7 @@ header p { flex-basis: 100%; }
 main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
   grid-template-rows: auto minmax(0, 1fr); grid-template-areas: "trace chip" "trace inspector"; }
 .trace { grid-area: trace; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--rule); }
-.trace h2 { padding: 8px 12px 4px; }
+.trace .bar { padding: 8px 12px 4px; border: 0; }
 #steps { flex: 1; min-height: 0; overflow: auto; }
 .step { display: grid; grid-template-columns: 5ch 5ch 6.5em minmax(0, 1fr); gap: 8px; align-items: baseline;
   height: 30px; padding: 4px 8px; border: 1px solid transparent; border-left: 4px solid transparent;

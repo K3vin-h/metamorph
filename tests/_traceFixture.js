@@ -43,6 +43,9 @@ function writeSession(projectsRoot, rows, id = SESSION_ID) {
     return file;
 }
 
+// What followTrace() returns, for a trace that never changes.
+const still = (trace) => ({ trace: () => trace, version: () => 1, poll: () => ({ version: 1, reason: null, running: false }) });
+
 const RULE = "Always write the failing test before the code in this repository.";
 const BODY = "Base directory for this skill: /skills/planner\n\nPlan carefully before editing anything.";
 
@@ -100,5 +103,5 @@ function heavySession({ requests = 10, skills = 25, tools } = {}) {
     return rows;
 }
 
-module.exports = { heavySession, SESSION_ID, BODY, RULE, text, toolUse, toolResultBlock, user, prompt, toolResult, assistant,
+module.exports = { still, heavySession, SESSION_ID, BODY, RULE, text, toolUse, toolResultBlock, user, prompt, toolResult, assistant,
     attachment, summaryBoundary, blob, request, shape, writeSession, skillSession };

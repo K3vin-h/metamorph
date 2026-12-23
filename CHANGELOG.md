@@ -10,8 +10,9 @@ All notable changes to this project are documented here, following [Keep a Chang
 
 ### Added
 
-- Session Trace: `node dist/index.js trace <session-id | path> [--port N]` opens one finished Claude Code session in a local web page, with the trace, step details, the context the agent could see at each step, and skill marks (available, loaded, used). It shows full content under `read.transcripts` `redacted` and `full`, refuses under `off`, stores nothing, and withholds content tied to credential files or `read.denyGlobs` matches. See [docs/privacy-model.md](docs/privacy-model.md#session-trace).
+- Session Trace: `node dist/index.js trace <session-id | path> [--port N]` opens one Claude Code session in a local web page, with the trace, step details, the context the agent could see at each step, and skill marks (available, loaded, used). It shows full content under `read.transcripts` `redacted` and `full`, refuses under `off`, stores nothing, and withholds content tied to credential files or `read.denyGlobs` matches. See [docs/privacy-model.md](docs/privacy-model.md#session-trace).
 - Session Trace "What to improve": what is always loaded, and up to five kinds of suggestions (a tool denied more than once, repeated tool failure, context summaries, unused tool definitions, mostly unused skill list) with the steps behind them. It only suggests. It reads the saved `data/profile.json` read-only to note use in other sessions. Deferred tool definitions count only once a tool reference loads them, and a failed or denied Skill call does not count as use.
+- Session Trace follows a session that is still running: new steps appear while the page is open. If a refresh fails, the last good version stays and it tries again.
 - `paths` subcommand prints the resolved plugin, data, and host roots as JSON; slash commands use it instead of re-deriving roots in shell.
 - `improve-review` step: the improver builds the diff itself from a model-written JSON patch ([docs/proposal-contract.md](docs/proposal-contract.md)).
 - File lock (`dist/fileLock.js`) and `atomicWrite` (`dist/atomicWrite.js`) for the profile cache, session counter, backups, manifest, and target writes.

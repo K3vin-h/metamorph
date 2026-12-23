@@ -52,6 +52,8 @@ Deny globs are applied to more than plain file reads (`dist/privacy.js`):
 
 `node dist/index.js trace <session-id | path>` is a command you run yourself. It reads one Claude Code session log and shows its **full content** in a web page: prompts, replies, tool inputs and results, and the context sent to the model.
 
+While the page is open, `trace` reads the log again whenever it changes, and the privacy settings with it, so a deny rule you add applies from the next change on. Each time, the log must still be inside `~/.claude/projects`. If either can't be read, you set `read.transcripts` to `off`, or the `config.jsonc` in use is removed (its deny rules are not replaced by the plugin's copy or the defaults), `trace` keeps showing the last good version and tries again, at most once a minute once the failures go on. The terminal gets one line with an error code, never log text or a path. A log that takes over 4 seconds to read twice in a row is no longer followed; from then on a new deny rule applies only after you run the command again.
+
 It also opens the saved `data/profile.json`, if there is one, read-only. From it `trace` uses only skill names, tool names and session ids, and shows only counts ("used in 2 other saved sessions"). It never changes, renames or creates that file; one that is missing, unreadable, corrupt, a link or over 64 MB is ignored. The "What to improve" suggestions hold names of tools, servers, skills and denial kinds, counts, sizes and step numbers only: no commands, inputs, results or paths.
 
 | `read.transcripts` | What `trace` does |

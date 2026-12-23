@@ -17,8 +17,8 @@ const HEADERS = {
     "Referrer-Policy": "no-referrer",
 };
 const ROUTES = [
-    [/^\/api\/ping$/, () => ({})],
-    [/^\/api\/trace$/, (trace) => ({ summary: trace.summary, steps: trace.steps })],
+    [/^\/api\/ping$/, (trace, _, live) => live.poll()],
+    [/^\/api\/trace$/, (trace, _, live) => ({ version: live.version(), summary: trace.summary, steps: trace.steps })],
     [/^\/api\/findings$/, (trace) => trace.findings()],
     [/^\/api\/steps\/(\d{1,7})$/, (trace, n) => trace.step(Number(n))],
     [/^\/api\/steps\/(\d{1,7})\/context$/, (trace, n) => trace.context(Number(n))],
@@ -35,7 +35,7 @@ function send(res, status, type, body) {
 const sendJson = (res, status, payload) => send(res, status, "application/json", JSON.stringify(payload));
 const fail = (res, status, error) => sendJson(res, status, { success: false, error });
 
-function createHandler(trace, expected, files) {
+function createHandler(live, expected, files) {
     const handle = (req, res) => {
         if (!HOST.test(req.headers.host ?? ""))
             return fail(res, 403, "Forbidden host");
@@ -51,7 +51,7 @@ function createHandler(trace, expected, files) {
             return fail(res, 404, "Not found");
         if (req.method !== "GET")
             return fail(res, 405, "Method not allowed");
-        const data = route[1](trace, url.match(route[0])[1]);
+        const data = route[1](live.trace(), url.match(route[0])[1], live);
         return data === null ? fail(res, 404, "Not found") : sendJson(res, 200, { success: true, data });
     };
     return (req, res) => {
@@ -65,10 +65,11 @@ function createHandler(trace, expected, files) {
     };
 }
 
-async function startServer(trace, { port }) {
+// live: what followTrace() returns.
+async function startServer(live, { port }) {
     const token = crypto.randomBytes(32).toString("hex");
     const files = new Map(STATIC.map(([url, name, type]) => [url, { type, body: fs.readFileSync(path.join(PUBLIC, name)) }]));
-    const server = http.createServer(createHandler(trace, digest(`Bearer ${token}`), files));
+    const server = http.createServer(createHandler(live, digest(`Bearer ${token}`), files));
     await new Promise((resolve, reject) => {
         server.once("error", (err) => reject(err.code === "EADDRINUSE"
             ? new TraceError(`Port ${port} is in use. Pick another with --port N`) : err));

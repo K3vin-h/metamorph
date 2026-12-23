@@ -10,7 +10,7 @@
 <header>
   <h1 id="title">metamorph trace</h1>
   <span id="counts"></span>
-  <span id="running" hidden>May still be running: snapshot</span>
+  <span id="running" hidden></span>
   <span id="pop" class="pop">
     <button type="button" id="help" aria-expanded="false" aria-controls="help-panel">About</button>
     <span id="help-panel" class="pop-panel" hidden>
@@ -23,6 +23,8 @@
   <p id="disconnected" role="alert" hidden>Disconnected. Run the command again.</p>
   <p id="status">Loading session…</p>
   <p id="improve-status" class="sr-only" role="status"></p>
+  <p id="follow-status" class="sr-only" role="status"></p>
+  <p id="load-status" class="sr-only" role="status"></p>
 </header>
 <details id="improve" hidden>
   <summary><h2 id="improve-title">What to improve</h2></summary>
@@ -30,7 +32,11 @@
 </details>
 <main id="main" hidden>
   <section class="trace" aria-labelledby="trace-title">
-    <h2 id="trace-title">Trace</h2>
+    <div class="bar">
+      <h2 id="trace-title">Trace</h2>
+      <button type="button" id="newest" hidden></button>
+      <span id="fresh" class="sr-only" role="status"></span>
+    </div>
     <ul id="steps" role="listbox" tabindex="0" aria-labelledby="trace-title"></ul>
   </section>
   <section id="chip" class="chip" aria-labelledby="chip-title">
