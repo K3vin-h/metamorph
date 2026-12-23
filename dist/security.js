@@ -46,9 +46,18 @@ const crypto = __importStar(require("crypto"));
 // Patterns for common secret formats — best-effort, not a guarantee.
 // Regexes are constructed per-call to avoid shared lastIndex state on /g patterns.
 // Module-level: only ever used via String.replace (which resets lastIndex), so sharing is safe
+// A JWT header starts "eyJ". The optional tail lets a failed match consume its whole run, which keeps this
+// linear on "-eyJ..." repeated; a run without the tail is put back unchanged.
+const JWT = /(?<![A-Za-z0-9_])eyJ[A-Za-z0-9_-]{10,}(?:(\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b)?/g;
 const SECRET_PATTERNS = [
+    // PEM private key blocks come first: later rules would eat the BEGIN line and leave the body.
+    // Complete blocks: body may contain blank lines, stops only at BEGIN/END markers (linear).
+    /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:(?!-----(?:BEGIN|END) )[\s\S])*-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----/g,
+    // Truncated blocks (no END): redact up to the next blank line (linear).
+    /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:(?!-----(?:BEGIN|END) |\n[^\S\n]*\n)[\s\S])*/g,
     // Generic API keys: alphanumeric + special, 20+ chars after key-like prefix
-    /\b(sk|pk|api[_-]?key|token|secret|auth|bearer)[_-]?[\w\-]{16,}/gi,
+    // sk and pk need their separator, or names like "skill-creator-for-big-projects" go too.
+    /\b(?:(?:sk|pk)(?=[_-])|(?:api[_-]?key|token|secret|auth|bearer)[_-]?)[\w\-]{16,}/gi,
     // KEY=VALUE .env style (upper and lower case)
     /^[+\- ]?[A-Za-z_][A-Za-z0-9_]{2,}=\S{8,}/gm,
     // Bearer tokens in headers
@@ -63,18 +72,26 @@ const SECRET_PATTERNS = [
     /\/\/registry\.npmjs\.org\/:_authToken=\S+/g,
     // Google API keys
     /\bAIza[0-9A-Za-z_\-]{35}\b/g,
-    // JWTs (header segment always starts "eyJ"; anchored prefix avoids false positives)
-    /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
-    // PEM private key blocks
-    // Complete blocks: body may contain blank lines, stops only at BEGIN/END markers (linear).
-    /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:(?!-----(?:BEGIN|END) )[\s\S])*-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----/g,
-    // Truncated blocks (no END): redact up to the next blank line (linear).
-    /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:(?!-----(?:BEGIN|END) |\n[^\S\n]*\n)[\s\S])*/g,
+    // JWTs
+    JWT,
+    // Vendor token prefixes. Each has its own alphabet and minimum length so names like npm_config_* survive.
+    /(?<![A-Za-z0-9_-])github_pat_[A-Za-z0-9_]{22,1000}/g,
+    /(?<![A-Za-z0-9_-])glpat-[A-Za-z0-9_-]{20,1000}/g,
+    /(?<![A-Za-z0-9_-])xapp-\d-[A-Za-z0-9-]{10,1000}/g,
+    /https:\/\/hooks\.slack\.com\/(?:services|workflows|triggers)\/[A-Za-z0-9_\/-]{20,1000}/g,
+    /(?<![A-Za-z0-9_-])whsec_[A-Za-z0-9+\/=]{16,1000}/g,
+    /(?<![A-Za-z0-9_-])rk_(?:live|test)_[A-Za-z0-9]{16,1000}/g,
+    /(?<![A-Za-z0-9_-])npm_[A-Za-z0-9]{36,1000}/g,
+    /(?<![A-Za-z0-9_-])hf_[A-Za-z0-9]{30,1000}/g,
+    /(?<![A-Za-z0-9_-])GOCSPX-[A-Za-z0-9_-]{20,1000}/g,
+    /(?<![A-Za-z0-9_-])SG\.[A-Za-z0-9_-]{16,200}\.[A-Za-z0-9_-]{16,200}/g,
+    /(?<![A-Za-z0-9_-])lin_api_[A-Za-z0-9]{32,1000}/g,
+    /(?<![A-Za-z0-9_-])sbp_[A-Za-z0-9]{32,1000}/g,
 ];
 function scrubSecrets(text) {
     let result = text;
     for (const pattern of SECRET_PATTERNS) {
-        result = result.replace(pattern, "[REDACTED]");
+        result = result.replace(pattern, pattern === JWT ? (match, tail) => (tail ? "[REDACTED]" : match) : "[REDACTED]");
     }
     return result;
 }

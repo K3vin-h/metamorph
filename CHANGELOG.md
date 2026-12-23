@@ -65,6 +65,7 @@ All notable changes to this project are documented here, following [Keep a Chang
 - Deny globs now apply to skill-path reads and Codex `apply_patch` targets.
 - `scrubSecrets` handles unprefixed and truncated PEM private keys (in linear time) and diff-prefixed `KEY=VALUE` lines.
 - Hidden, bidi, and tag characters are rejected in patch text and escaped in diffs.
+- `scrubSecrets` redacts private keys inside `KEY="..."` values and more vendor tokens (GitHub fine-grained, GitLab, Slack app and webhook, Stripe, npm, Hugging Face, Google OAuth, SendGrid, Linear, Supabase), no longer slows down on repeated JWT-like text, and leaves names such as `skill-creator-for-big-projects` alone. Data already stored in `full` mode is not scrubbed again, so `data/profile.json` from an earlier version may hold private key text. To remove it, delete that file (history for sessions whose transcripts are gone is lost too), and replace any key that was exposed.
 
 ## [1.2.8]
 
