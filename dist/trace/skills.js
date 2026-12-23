@@ -9,6 +9,8 @@ const strings = (values) => values.filter((v) => typeof v === "string" && v);
 function canonicalizer(listed) {
     const bySuffix = new Map();
     for (const full of listed) {
+        if (full.length > MAX_NAME)
+            continue;
         for (let at = full.indexOf(":"); at !== -1; at = full.indexOf(":", at + 1)) {
             const short = full.slice(at + 1);
             bySuffix.set(short, bySuffix.has(short) ? null : full);
@@ -49,4 +51,4 @@ function skillStates({ listed: all, steps, n, failed, parts, complete }) {
     });
 }
 
-module.exports = { skillStates };
+module.exports = { skillStates, canonicalizer };

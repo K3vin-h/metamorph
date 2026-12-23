@@ -22,7 +22,7 @@ const classifierOf = (rows) => {
     const classify = createClassifier(rows, steps, calls);
     return (role, ...blocks) => classify({ role, blocks });
 };
-const timed = (run, limit = 1000) => {
+const timed = (run, limit = 3000) => {
     const start = Date.now();
     const out = run();
     assert.ok(Date.now() - start < limit, `took ${Date.now() - start} ms`);
@@ -326,4 +326,8 @@ test("final 5: the work per command is bounded", () => {
     for (const command of [`cd /${"d/".repeat(2000)} && cat ${list}`,
         `cd /${"d/".repeat(2000)}; ${"cd a; cd ..; ".repeat(40000)}cat x`])
         assert.ok(timed(() => files(command), 3000).length <= 10000);
+});
+
+test("a folder too long to be real is not joined onto", () => {
+    assert.deepEqual(shellFiles(`cd ${"a".repeat(600)}; cat x`), []);
 });

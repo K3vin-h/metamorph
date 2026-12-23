@@ -337,3 +337,62 @@ test("a call with no folder of its own is judged in the session folder, in the s
         rmTemp(root);
     }
 });
+
+test("a notice or command title is picked from the scrubbed text", async () => {
+    const value = "Quiet7Harbor";
+    const root = mkTemp("mm-priv-");
+    try {
+        const rows = [`<password>${value}</password>`,
+            `<task-notification>\npassword: <summary>${value}</summary>\n</task-notification>`,
+            `password: <command-name>${value}</command-name>`];
+        const trace = await buildTrace(f.writeSession(root, rows.map((text) => f.prompt(text))), { denyGlobs: [], claudeRoot: root });
+        assert.equal(trace.steps.length, 3);
+        for (const step of trace.steps)
+            assert.ok(!step.title.includes(value) && !trace.step(step.n).input.text.includes(value), step.title);
+    }
+    finally {
+        rmTemp(root);
+    }
+});
+
+test("a repeat of denied shell output is withheld too", async () => {
+    const value = "Quiet7Harbor";
+    const root = mkTemp("mm-priv-");
+    try {
+        const output = f.user(`<bash-stdout>${value}</bash-stdout><bash-stderr></bash-stderr>`);
+        const rows = [f.user("<bash-input>cat private/x</bash-input>"), output,
+            f.user(`<bash-stdout>${value}</bash-stdout><bash-stderr></bash-stderr>`)];
+        const trace = await buildTrace(f.writeSession(root, rows), { denyGlobs: ["**/private/**"], claudeRoot: root });
+        assert.equal(trace.steps.length, 3);
+        for (const step of trace.steps)
+            assert.ok(!JSON.stringify([step, trace.step(step.n)]).includes(value), step.title);
+    }
+    finally {
+        rmTemp(root);
+    }
+});
+
+// A denied attachment, then replies that quote from it.
+async function replies(content, texts) {
+    const root = mkTemp("mm-quote-");
+    try {
+        const file = f.writeSession(root, [f.prompt("go"),
+            f.attachment({ type: "file", filename: "/work/proj/.env", content }),
+            ...texts.map((t) => f.user(t, { turnOrigin: { kind: "task-notification" } }))]);
+        const trace = await buildTrace(file, { denyGlobs: [], claudeRoot: root });
+        return texts.map((_, i) => trace.step(i + 1).input.withheld);
+    }
+    finally {
+        rmTemp(root);
+    }
+}
+
+test("only the first 200 characters of a denied line are needed to know a quote", async () => {
+    const line = Array.from({ length: 80 }, (_, i) => `v${i}`).join(" ");
+    assert.deepEqual(await replies(line, [`see ${line.slice(0, 220)}`]), [true]);
+});
+
+test("each line compared costs more than its length, and a later small text is still checked", async () => {
+    const content = Array.from({ length: 1000 }, (_, i) => `abcdefgh${i}x`).join("\n");
+    assert.deepEqual(await replies(content, ["abcdefgh ".repeat(1000), "abcdefgh and nothing else"]), [true, false]);
+});

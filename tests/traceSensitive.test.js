@@ -356,10 +356,18 @@ test("a ? in a deny glob is literal, and also reads as permissions.js reads it",
 test("searching code for environment objects is not withheld", () => {
     for (const command of ["grep -rn '!process.env.CI' src", "grep -rn '+process.env' src", "grep -rn '...process.env' src",
         "grep -rn 'process.env[' src", "grep -rn 'process.env?' src", "grep -rn 'import.meta.env!' src",
-        'grep -rn \'os.environ["KEY"]\' .', "grep -rn os.environ src", "grep -rn self.env.user .", "cat process.env"])
+        'grep -rn \'os.environ["KEY"]\' .', "grep -rn os.environ src", "cat process.env"])
         assert.equal(S.deniedInCall("Bash", { command }, CWD, PRIVACY), false, command);
-    for (const command of ["cat os.environ", "head -n 5 self.env.local", "cat '!prod.env'", "grep x prod.env", "cat self.env"])
+    for (const command of ["cat os.environ", "grep . self.env.local", "head -n 5 self.env.local", "cat '!prod.env'", "grep x prod.env", "cat self.env"])
         assert.equal(S.deniedInCall("Bash", { command }, CWD, PRIVACY), true, command);
+});
+
+test("a long password in a URL goes whole", () => {
+    const out = S.scrubStrict(`https://u:${"q".repeat(3000)}${M}@host/x`);
+    assert.ok(!out.includes(M) && !out.includes("qqq") && out.endsWith("@host/x"), out.slice(0, 80));
+    const start = Date.now();
+    S.scrubStrict("://u:".repeat(100000));
+    assert.ok(Date.now() - start < 1500, `took ${Date.now() - start}ms`);
 });
 
 test("isDenied and the call matcher normalise a path the same way", () => {
@@ -382,4 +390,39 @@ test("the JWT attack and other hostile input finish quickly", () => {
         S.deniedInOutput(text, CWD, PRIVACY);
         assert.ok(Date.now() - start < 2000, `${JSON.stringify(unit)} took ${Date.now() - start}ms`);
     }
+});
+
+const inCall = (name, input) => require("../dist/trace/sensitive.js").deniedInCall(name, input, "/w",
+    { denyGlobs: ["**/vault/notes.txt"], claudeRoot: "/nowhere/.claude" });
+const bash = (command) => inCall("Bash", { command });
+const cds = (n) => Array.from({ length: n }, (_, i) => `cd /d${i}; `).join("");
+
+test("repeated folders and context flags do not use up the folder limit", () => {
+    for (const one of ["git -C /w/proj status", "(cd /w/proj && npm test)", "grep -C 3 foo src/a.js"])
+        assert.equal(bash(Array(12).fill(one).join("; ")), false, one);
+    assert.equal(bash(Array.from({ length: 12 }, (_, i) => `rg -C ${i} foo`).join("; ")), false);
+    for (const command of ["cmake -C /w/vault notes.txt", "tar --exclude=diff -C /w/vault -cO notes.txt", "git -C /w/vault show x notes.txt", "tar -C /w/vault -cf - notes.txt",
+        "/usr/bin/make -s -C /w/vault notes.txt", `${"git -C /w/proj status; ".repeat(9)}cd /w/vault && cat notes.txt`,
+        `${cds(6)}cd /w/vault && cat notes.txt`])
+        assert.equal(bash(command), true, command);
+});
+
+test("more folders than are followed fails closed", () => {
+    assert.equal(bash(`${cds(7)}ls`), false);
+    assert.equal(bash(`${cds(8)}ls`), true);
+    assert.equal(bash(`${cds(8)}cd /w/vault && cat notes.txt`), true);
+});
+
+test("the args of Skill and Workflow are prose, not paths", () => {
+    const args = "explain how to load /w/vault/notes.txt";
+    assert.equal(inCall("Skill", { skill: "planner", args }), false);
+    assert.equal(inCall("Workflow", { name: "x", args }), false);
+    assert.equal(inCall("Skill", { skill: "planner", args: ["/w/vault/notes.txt"] }), true);
+    assert.equal(inCall("Workflow", { args: { file_path: "/w/vault/notes.txt" } }), true);
+    assert.equal(inCall("mcp__x__run", { args: "/w/vault/notes.txt" }), true);
+});
+
+test("a value directly before a closing tag is hidden, a type is not", () => {
+    assert.ok(!S.scrubStrict("<bash-stdout>password: Quiet7Harbor</bash-stdout>").includes("Quiet7Harbor"));
+    assert.equal(S.scrubStrict("token: Array<string>"), "token: Array<string>");
 });

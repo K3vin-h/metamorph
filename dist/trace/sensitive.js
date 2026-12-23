@@ -38,7 +38,7 @@ function sensitiveName(name) {
 }
 
 const TYPE_WORD = /^(?:string|number|boolean|str|int|bool|bytes|float|any|unknown|never|void|object|null|nil|none|undefined|true|false|required|optional|await|new|typeof|this|self)(?:\[\])?[?!]?$/i;
-const CALL = /^[A-Za-z_$][\w$]{0,80}(?:\??\.[A-Za-z_$][\w$]{0,80}){0,20}!?[([<]/;
+const CALL = /^[A-Za-z_$][\w$]{0,80}(?:\??\.[A-Za-z_$][\w$]{0,80}){0,20}!?(?:[([]|<(?!\/))/;
 const PROPERTY = /^[A-Za-z_$][\w$]{0,80}(?:\??\.[A-Za-z_$][\w$]{0,80}){1,20}[?!]?$/;
 // Unquoted values lose their closing bracket to the trim, so these forms are open-ended.
 const PLACEHOLDER = /^(?:<[^<>]*>?|%\w*%?|\{\{.*|\*+|\.\.\.|\[?redacted\]?.*|(?:bearer|basic|token)\s*)$/i;
@@ -224,7 +224,7 @@ function findUser(m, text) {
 
 const SCHEME = /:\/\//g;
 const USERINFO = /([^\s:/@"']{0,200})(:?)/y;
-const URL_PASSWORD = /[^\s/"']{1,500}/y;
+const URL_PASSWORD = /[^\s/"']+/y;
 
 function findUrl(m, text) {
     let start = m.index + 3;
@@ -613,20 +613,28 @@ const PATH_KEYS = /^(?:.*paths?|glob|file|file_?names?|args|argv|arguments|targe
 // Shell text, whatever the tool is called.
 const COMMAND_KEYS = /^(?:command|commands|cmd|code|script|shell_command|cmdline|command_?line)$/;
 // Code, not a file: without this every grep for process.env would be withheld.
-const ENV_OBJECT = /^(?:!|\+|\.\.\.)*(?:(?:process|import\.meta|Deno)\.env(?:\??\.\w+)*|os\.environ|self\.env\.\w+)(?:\[\w*\]?)?[?!]?$/;
-// os.environ and self.env.x were withheld as file names before, so reading them as files still is.
-const ENV_FILE_READ = /(?:^|[\s;|&(])(?:cat|head|tail|less|more|source|cp|scp)[ \t]+(?:(?:-\S+|\d+)[ \t]+){0,4}["']?(?:os\.environ|self\.env\.)/;
+const ENV_OBJECT = /^(?:!|\+|\.\.\.)*(?:(?:process|import\.meta|Deno)\.env(?:\??\.\w+)*|os\.environ)(?:\[\w*\]?)?[?!]?$/;
+// os.environ was withheld as file names before, so reading them as files still is.
+const ENV_FILE_READ = /(?:^|[\s;|&(])(?:cat|head|tail|less|more|source|cp|scp)[ \t]+(?:(?:-\S+|\d+)[ \t]+){0,4}["']?os\.environ/;
+
+// After -C, a short number is a line count (grep, rg, diff); anything else is a folder.
+const LINE_COUNT = /^\d{1,3}$/;
 
 function deniedCommand(command, cwd, denied) {
     const split = (t) => t.split(/[\s"'`=:;|&<>(),{}]+/).filter(Boolean);
     const words = split(command);
     const bases = [cwd];
-    for (let i = 0; i + 1 < words.length && bases.length < MAX_BASES; i++) {
-        if ((words[i] === "cd" || words[i] === "pushd" || words[i] === "-C") && !/[$*?[\\]/.test(words[i + 1]))
-            bases.push(path.posix.resolve("/", bases[bases.length - 1], words[i + 1]));
+    let at = cwd;
+    for (let i = 0; i + 1 < words.length; i++) {
+        if (!(words[i] === "cd" || words[i] === "pushd" || (words[i] === "-C" && !LINE_COUNT.test(words[i + 1]))) || /[$*?[\\]/.test(words[i + 1]))
+            continue;
+        at = path.posix.resolve("/", at, words[i + 1]);
+        if (bases.includes(at))
+            continue;
+        if (bases.length === MAX_BASES)
+            return true; // more folders than are followed: fail closed
+        bases.push(at);
     }
-    if (bases.length === MAX_BASES)
-        return true; // more folders than are followed: fail closed
     // Also with the quotes taken out: the shell joins .e"n"v into one name.
     const braced = command.split(/[\s"'`=:;|&<>()]+/).filter((w) => w.length <= 500 && BRACE.test(w));
     const pieces = new Set([...words, ...split(command.replace(/["']/g, "")), ...braced]);
@@ -638,7 +646,7 @@ function deniedCommand(command, cwd, denied) {
     const readsEnvFile = ENV_FILE_READ.test(command);
     for (let piece of pieces) {
         piece = piece.replace(/^@/, "").replace(/\\/g, "");
-        if (piece === "" || (ENV_OBJECT.test(piece) && !(readsEnvFile && /os\.|self\./.test(piece))))
+        if (piece === "" || (ENV_OBJECT.test(piece) && !(readsEnvFile && piece.includes("os."))))
             continue;
         for (const base of bases) {
             if (globDenies(piece, base, denied))
@@ -675,6 +683,9 @@ function deniedInput(name, input, cwd, denied) {
             return false;
         return Object.entries(v).some(([k, child]) => {
             const key = k.toLowerCase();
+            // the text these two built-in tools hand on is prose, not a path
+            if (depth === 0 && key === "args" && typeof child === "string" && (name === "Skill" || name === "Workflow"))
+                return false;
             return (COMMAND_KEYS.test(key) && deniedRun(child, cwd, denied))
                 || walk(child, (isPath && Array.isArray(v)) || PATH_KEYS.test(key) || (name === "Glob" && key === "pattern"), depth + 1);
         });

@@ -6,6 +6,8 @@ const { blocksOf } = require("./requests.js");
 const MIN_MATCH = 24;
 // Characters compared per session before matching gives up: repeated text would otherwise cost its length squared.
 const MATCH_BUDGET = 2e7;
+// What each block may still compare once that is spent, so a small one reads the same whenever it is opened.
+const BLOCK_MINIMUM = 5e3;
 const HEADER = "Contents of ";
 // Fixed openings Claude Code writes around injected text. Used only for text no attachment explains.
 const OPENINGS = [
@@ -183,7 +185,8 @@ const sectionOf = (text, open) => text.split("\n").map(headerPath).filter(Boolea
 
 function splitText(text, attached) {
     const parts = [];
-    const { budget } = attached;
+    const allowed = Math.max(attached.budget.left, BLOCK_MINIMUM);
+    const budget = { left: allowed };
     let from = 0;
     let line = 0;
     // A file named by a header stays the source until the next header, matches in between included.
@@ -209,6 +212,7 @@ function splitText(text, attached) {
         from = found.at + found.hit.text.length;
         line = from;
     }
+    attached.budget.left -= allowed - budget.left;
     if (budget.left > 0)
         flush(text.length);
     else if (from < text.length)

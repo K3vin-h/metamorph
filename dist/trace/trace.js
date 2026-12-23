@@ -6,7 +6,7 @@ const { readSession } = require("./readSession.js");
 const { buildRequests } = require("./requests.js");
 const { buildSteps } = require("./steps.js");
 const { createClassifier } = require("./classify.js");
-const { skillStates } = require("./skills.js");
+const { skillStates, canonicalizer } = require("./skills.js");
 const { decide, isDeniedPath, isPartDenied, crossesSplit, shellGuard, present, presentTitle }
     = require("./privacy.js");
 
@@ -120,8 +120,8 @@ async function buildTrace(file, privacy) {
     const clean = (value) => typeof value === "string" ? presentTitle(value) : null;
     const lightSteps = steps.map((s) => ({ n: s.n, type: s.type, time: clean(s.time),
         // A call with no logged source has a title that quotes nothing.
-        title: presentTitle(s.titleFrom ?? s.title,
-            s.unlinked ? {} : { denied: byStep.get(s.n), head: s.head, paths: s.paths, firstLine: s.titleFrom !== undefined }),
+        title: presentTitle(s.titlePick ? s.input : s.title,
+            s.unlinked ? {} : { denied: byStep.get(s.n), head: s.head, paths: s.paths, pick: s.titlePick }),
         linkTo: s.linkTo,
         ...(s.promptLabel ? { label: s.promptLabel } : {}) }));
     const summary = summarize(file, rows, stats, steps, clean);
@@ -140,8 +140,9 @@ async function buildTrace(file, privacy) {
         failed, parts: [], complete: false }).filter((s) => s.used).map((s) => clean(s.name));
     summary.fileCount = new Set(steps.filter((s) => s.type === "tool" && FILE_OPENERS.has(s.tool) && !failed.has(s.n))
         .flatMap((s) => s.paths.map((p) => p.path))).size;
+    const fullName = canonicalizer(everyListed);
     summary.stepSkills = Object.fromEntries(steps.filter((s) => typeof s.skillTag === "string" && s.skillTag)
-        .map((s) => [s.n, clean(s.skillTag)]));
+        .map((s) => [s.n, clean(fullName(s.skillTag))]));
 
     function classifyEntry(hash) {
         const { role, blocks } = requests.entries.get(hash);
@@ -257,7 +258,7 @@ async function buildTrace(file, privacy) {
             input: s.input === null ? null : shown(s.input, s.rawInput),
             result: s.result === null ? missing : shown(s.result),
             paths: s.paths.map((p) => ({ path: clean(p.path), label: p.label })),
-            skillTag: clean(s.skillTag) };
+            skillTag: clean(fullName(s.skillTag)) };
     }
 
     function findPart(id) {

@@ -77,10 +77,25 @@ function promptType(row) {
 
 const hasOrigin = (row) => Boolean(row.promptSource || row.turnOrigin || row.origin);
 
+// Sticky, with a bounded tag name: each tag is read once.
+const TAG = /\s*<([\w-]{1,64})(?:\s[^<>]*)?>([\s\S]*?)<\/\1>/y;
+
+// The first body that says something among the tags the text opens with; "" when they are all it has and are empty.
+function tagBody(text) {
+    let end = 0;
+    TAG.lastIndex = 0;
+    for (let m; (m = TAG.exec(text));) {
+        if (m[2].trim())
+            return m[2].trim();
+        end = TAG.lastIndex;
+    }
+    return end > 0 && end === text.length ? "" : undefined;
+}
+
 // A notice's readable line: its own summary, or the text inside its outer tag. Only the title changes.
 function noticeTitle(text) {
     const trimmed = text.trim();
-    const inner = trimmed.match(/^<([\w-]+)>([\s\S]*?)<\/\1>/)?.[2].trim();
+    const inner = tagBody(trimmed);
     if (trimmed.startsWith("<task-notification>")) {
         // indexOf, not a pattern: a hostile log must not cost more than one pass.
         const from = trimmed.indexOf("<summary>");
@@ -89,6 +104,8 @@ function noticeTitle(text) {
         // Without a summary, only tag-free text is shown: dropping inner tags could unname a secret.
         return own || (inner && !inner.includes("<") ? inner : "Background task notification");
     }
+    if (inner === "" && LOCAL_OUTPUT.test(trimmed))
+        return "Command output (empty)";
     return inner || trimmed;
 }
 
@@ -164,7 +181,7 @@ function buildSteps(rows) {
             if (b.type === "text" && typeof b.text !== "string")
                 malformed++;
             else if (b.type === "text" && b.text.trim())
-                add(row, index, { ...from, type: "reply", title: b.text.trim().split("\n")[0], titleFrom: b.text, input: b.text });
+                add(row, index, { ...from, type: "reply", title: b.text.trim().split("\n")[0], titlePick: (safe) => safe, input: b.text });
             else if (b.type === "tool_use" || b.type === "server_tool_use")
                 onCall(row, index, b, from);
             else if (b.tool_use_id !== undefined)
@@ -175,8 +192,10 @@ function buildSteps(rows) {
         if (!text.trim())
             return;
         const line = type === "notice" ? noticeTitle(text) : text.trim();
-        const command = text.match(COMMAND)?.[1];
-        add(row, index, { type, title: command ?? line.split("\n")[0], titleFrom: command ?? line, input: text, ...extra });
+        const commandOf = (value) => type === "prompt" ? value.match(COMMAND)?.[1] : undefined;
+        const command = commandOf(text);
+        add(row, index, { type, title: command ?? line.split("\n")[0], input: text,
+            titlePick: (safe) => commandOf(safe) ?? (type === "notice" ? noticeTitle(safe) : safe), ...extra });
     };
     const onUser = (row, index) => {
         const blocks = blocksOf(row.message.content);

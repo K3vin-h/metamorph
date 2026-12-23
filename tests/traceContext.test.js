@@ -296,7 +296,8 @@ test("the summary lists skills tagged, counts files opened or edited, and reveal
         f.assistant([f.text("two")], { attributionSkill: "sk-ant-api03-fake0000000000000000000000" })]);
     assert.ok(trace.summary.usedSkills.includes("kit:test"));
     assert.equal(trace.summary.fileCount, 3);
-    assert.equal(trace.summary.stepSkills[1], "test");
+    assert.equal(trace.summary.stepSkills[1], "kit:test");
+    assert.equal(trace.step(1).skillTag, "kit:test");
     assert.doesNotMatch(JSON.stringify(trace.summary), /sk-ant|\.env|a\.js/);
 });
 
@@ -348,4 +349,30 @@ test("final 5: a denied file named past the shell parser's limit is still withhe
             rmTemp(root);
         }
     }
+});
+
+test("a notice title is its first tag body that says something", async () => {
+    const notice = (text) => f.user(text, { turnOrigin: { kind: "task-notification" } });
+    const trace = await traceOf([f.user("<local-command-stdout></local-command-stdout>"),
+        f.user("<bash-stdout></bash-stdout><bash-stderr>npm ERR! boom</bash-stderr>"),
+        f.user("<bash-stdout>ok</bash-stdout><bash-stderr></bash-stderr>"),
+        notice('<cross-session-message from="x">\nhello peer\n</cross-session-message>'),
+        notice("A message:\n<command-name>/foo</command-name>")]);
+    assert.deepEqual(trace.steps.map((s) => s.title),
+        ["Command output (empty)", "npm ERR! boom", "ok", "hello peer", "A message:"]);
+});
+
+test("blocks opened after the match budget is spent are still matched when they are small", async () => {
+    const lines = `${"a".repeat(49)}\n`.repeat(450);
+    const note = "A small hook note that is quite ordinary.";
+    const blobs = [0, 1, 2, 3].map((i) => f.blob("user", [f.text(`p${i}\n${lines}`)]))
+        .concat(f.blob("user", [f.text(`q\n${note}`)]));
+    const trace = await traceOf([f.attachment({ type: "hook_success", content: `${lines}b` }),
+        f.attachment({ type: "hook_success", content: note }), f.shape("shape1", ["s"], []), ...blobs.map((b) => b.row),
+        f.request("r", blobs.map((b) => b.hash)), f.assistant([f.text("hi")], { requestRef: "r" })]);
+    const parts = trace.context(0).parts;
+    const unchecked = parts.findIndex((p) => p.title === "Unmatched text");
+    // the cap is for the session, not for each block: each of these fits it alone
+    assert.ok(unchecked > 0, "the session budget runs out");
+    assert.ok(parts.slice(unchecked).some((p) => p.kind === "hooks"), "the small block is still read");
 });

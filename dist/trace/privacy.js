@@ -18,8 +18,10 @@ const WITHHELD = "[withheld: matches a deny rule]";
 const NO_CALL = "[withheld: its tool call is not in the log]";
 // Shorter lines are too common to tie a text to a file.
 const MIN_LINE = 8;
-// Characters compared, per text, before it is withheld unchecked.
+// Characters compared before text is withheld unchecked: per session for denied lines, per block for split secrets.
 const LINE_BUDGET = 2e7;
+// What each text may still compare for denied lines once the session's budget is spent.
+const LINE_MINIMUM = 5e4;
 const LINE_NUMBER = /^\s*\d{1,9}(?:\u2192|\t)/;
 
 const isGlob = (g) => typeof g === "string" && g.length > 0 && g.length <= MAX_GLOB_LENGTH;
@@ -92,14 +94,20 @@ function deniedLines(rows, privacy) {
         return () => false;
     let budget = LINE_BUDGET;
     return (text) => {
-        for (let i = 0; i + MIN_LINE <= text.length; i++) {
+        const allowed = Math.max(budget, LINE_MINIMUM);
+        let left = allowed;
+        let hit = false;
+        for (let i = 0; !hit && i + MIN_LINE <= text.length; i++) {
             for (const line of byStart.get(text.slice(i, i + MIN_LINE)) ?? []) {
-                budget -= line.length + 20;
-                if (budget < 0 || text.startsWith(line, i))
-                    return true;
+                left -= line.length + 20;
+                if (left < 0 || text.startsWith(line, i)) {
+                    hit = true;
+                    break;
+                }
             }
         }
-        return false;
+        budget -= allowed - left;
+        return hit;
     };
 }
 
@@ -159,7 +167,7 @@ function decide(rows, steps, privacy) {
         const typed = shell(text, folder(rows[s.row]?.cwd));
         if (typed)
             shellTexts.add(text.trim());
-        byStep.set(s.n, typed || quotes(text) ? WITHHELD : false);
+        byStep.set(s.n, typed || shellTexts.has(text.trim()) || quotes(text) ? WITHHELD : false);
     }
     return { privacy, cwd, byStep, byId, shellTexts, quotes };
 }
@@ -233,7 +241,7 @@ function present({ text, raw, denied }) {
 
 // head: what a withheld title keeps (the tool, and the kind of a denial). The rest can quote the command or the
 // file, so only a logged path may follow it.
-function presentTitle(text, { denied, head, paths, firstLine } = {}) {
+function presentTitle(text, { denied, head, paths, pick } = {}) {
     let title = String(text ?? "");
     if (denied) {
         const file = paths?.find((p) => p.label === "logged" && typeof p.path === "string");
@@ -241,7 +249,7 @@ function presentTitle(text, { denied, head, paths, firstLine } = {}) {
     }
     // Scrubbed whole, before anything cuts it: a secret may contain " · " or a line break.
     const safe = scrubStrict(title);
-    return (firstLine ? safe.trim().split("\n")[0] : safe).replace(/\s+/g, " ").slice(0, MAX_TITLE);
+    return (pick && !denied ? pick(safe).trim().split("\n")[0] : safe).replace(/\s+/g, " ").slice(0, MAX_TITLE);
 }
 
 module.exports = { loadPrivacy, decide, isDeniedPath, isPartDenied, crossesSplit, shellGuard, present, presentTitle };
