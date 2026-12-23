@@ -151,3 +151,35 @@ test("scrubSecrets redacts KEY=VALUE lines that carry a leading diff marker", ()
   }
   assert.ok(!scrubSecrets("x\n+DB_PASSWORD=" + val + "\n").includes(val));
 });
+
+test("scrubSecrets finds a JWT after a dash and leaves skill names alone", () => {
+  const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0In0", "a1B2".repeat(8)].join(".");
+  for (const before of ["session-", "--", "sb-", ""]) assert.equal(scrubSecrets(before + jwt), before + "[REDACTED]");
+  for (const name of ["skill-creator-for-big-projects", "pkg-config-dependency-resolver"]) assert.equal(scrubSecrets(name), name);
+  const body = "a1B2".repeat(6);
+  for (const key of ["sk-" + body, "sk_live_" + body, "pk_test_" + body, "sk-ant-api03-" + body]) assert.equal(scrubSecrets(key), "[REDACTED]");
+  const t0 = Date.now();
+  scrubSecrets("-eyJaaaaaaaaaa".repeat(20000));
+  assert.ok(Date.now() - t0 < 1500, "scrub took " + (Date.now() - t0) + "ms");
+});
+
+{
+const M = ["MARK", "mark1", "MARK", "mark1"].join("");
+const DASH = "-----";
+const PEM = `${DASH}BEGIN PRIVATE KEY${DASH}\n${M}\n${DASH}END PRIVATE KEY${DASH}`;
+const VENDORS = [
+    "github" + "_pat_", "gl" + "pat-", "xa" + "pp-1-", "wh" + "sec_", "rk" + "_live_", "rk" + "_test_",
+    "np" + "m_", "h" + "f_", "GOC" + "SPX-", "lin" + "_api_", "sb" + "p_",
+].map((p) => p + "a1B2".repeat(10));
+VENDORS.push("S" + "G." + "a1B2".repeat(6) + "." + "c3D4".repeat(8));
+VENDORS.push("https://hooks.slack" + ".com/services/T00000000/B00000000/" + "a1B2".repeat(6));
+
+test("scrubSecrets redacts vendor tokens", () => {
+    for (const token of VENDORS)
+        assert.equal(scrubSecrets(`see ${token} here`), "see [REDACTED] here", token);
+});
+test("PEM inside an env value does not leak its body through scrubSecrets", () => {
+    for (const value of [`KEY="${PEM}"`, `PRIVATE_KEY=${PEM}`, `  token: ${PEM}`])
+        assert.ok(!scrubSecrets(value).includes(M), value);
+});
+}

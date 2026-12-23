@@ -76,6 +76,7 @@ Even when reading is allowed, metamorph scrubs secrets from the text before stor
 - npm login tokens
 - Google API keys (`AIza…`)
 - JWTs (always start with `eyJ`)
+- Vendor tokens (GitHub fine-grained, GitLab, Slack app and webhook, Stripe, npm, Hugging Face, Google OAuth, SendGrid, Linear, Supabase)
 
 Scrubbing is best-effort pattern matching, not a guarantee.
 - Private-key blocks (`-----BEGIN … PRIVATE KEY-----`), including blocks with no algorithm prefix and truncated blocks with no `END` line
