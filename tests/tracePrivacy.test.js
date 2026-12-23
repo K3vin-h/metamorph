@@ -393,6 +393,59 @@ test("only the first 200 characters of a denied line are needed to know a quote"
 });
 
 test("each line compared costs more than its length, and a later small text is still checked", async () => {
-    const content = Array.from({ length: 1000 }, (_, i) => `abcdefgh${i}x`).join("\n");
-    assert.deepEqual(await replies(content, ["abcdefgh ".repeat(1000), "abcdefgh and nothing else"]), [true, false]);
+    const content = Array.from({ length: 100 }, (_, i) => `abcdefgh${i}x`).join("\n");
+    assert.deepEqual(await replies(content, ["abcdefgh ".repeat(8000), "abcdefgh and nothing else"]), [true, false]);
+});
+
+test("every output row of a denied ! command is withheld, until something else is said", async () => {
+    const root = mkTemp("mm-bang-");
+    try {
+        const sent = ["<bash-input>cat .env >&2</bash-input>", "<bash-stdout>x</bash-stdout>",
+            "<bash-stderr>plain body line here</bash-stderr>", "<bash-stderr>second error line</bash-stderr>"];
+        const blob = f.blob("user", sent.map((t) => f.text(t)));
+        const file = f.writeSession(root, [...sent.map((t) => f.prompt(t)), blob.row, f.request("r", [blob.hash]),
+            f.assistant([f.text("done")], { requestRef: "r" }), f.prompt("<bash-stderr>unrelated words</bash-stderr>")]);
+        const trace = await buildTrace(file, { denyGlobs: ["**/.env"], claudeRoot: root });
+        const all = JSON.stringify([trace.steps, trace.steps.map((s) => trace.step(s.n)),
+            trace.context(4).parts.map((p) => trace.entry(p.id))]);
+        assert.ok(!all.includes("plain body line here") && !all.includes("second error line"));
+        assert.ok(all.includes("unrelated words"));
+    }
+    finally {
+        rmTemp(root);
+    }
+});
+
+test("the empty output of a denied ! command does not withhold other empty outputs", async () => {
+    const root = mkTemp("mm-bang-");
+    try {
+        const empty = "<bash-stdout></bash-stdout><bash-stderr></bash-stderr>";
+        const file = f.writeSession(root, [f.prompt("<bash-input>source .env</bash-input>"), f.prompt(empty),
+            f.prompt("<bash-input>mkdir build</bash-input>"), f.prompt(empty)]);
+        const trace = await buildTrace(file, { denyGlobs: ["**/.env"], claudeRoot: root });
+        assert.equal(trace.step(3).input.withheld, false);
+        assert.equal(trace.steps[3].title, "Command output (empty)");
+    }
+    finally {
+        rmTemp(root);
+    }
+});
+
+test("messages between a denied ! command and its output do not end the decision", async () => {
+    const root = mkTemp("mm-bang-");
+    try {
+        const between = [f.prompt("something else"), f.assistant([f.text("a reply")]), f.assistant([f.toolUse("t1", "Bash", { command: "ls" })]),
+            f.attachment({ type: "queued_command", prompt: "queued words", origin: { kind: "human" } })];
+        for (const row of between) {
+            const file = f.writeSession(root, [f.prompt("<bash-input>cat .env</bash-input>"), row,
+                f.prompt("<bash-stdout>plain body line here</bash-stdout>"), f.prompt("a notice"),
+                f.prompt("<bash-stderr>second error line</bash-stderr>")]);
+            const trace = await buildTrace(file, { denyGlobs: ["**/.env"], claudeRoot: root });
+            const all = JSON.stringify([trace.steps, trace.steps.map((s) => trace.step(s.n))]);
+            assert.ok(!all.includes("plain body line here") && !all.includes("second error line"), row.type);
+        }
+    }
+    finally {
+        rmTemp(root);
+    }
 });

@@ -455,16 +455,75 @@ function globSource(glob, meta = /\*\*\/|\*\*|\*|[.+^${}()|[\]\\?]/g) {
     return glob.replace(meta, (t) => t === "**/" ? "(?:[^/]+/)*" : t === "**" ? ".*" : t === "*" ? "[^/]*" : "\\" + t);
 }
 // The shared "**/" prefix is factored out: repeating it per glob makes every miss far slower.
-function compile(globs) {
+// A regular expression can take exponential time on these: three or more wildcards after a leading "**/".
+// "?" counts where it is left to the engine as a quantifier.
+const isSlow = (glob, wild) => (glob.replace(/^\*\*\//, "").match(wild) ?? []).length > 2;
+
+// The case folding of a RegExp with the "i" flag.
+function fold(c) {
+    const upper = c.toUpperCase();
+    return upper.length !== 1 || (c.charCodeAt(0) >= 128 && upper.charCodeAt(0) < 128) ? c : upper;
+}
+
+// The same language as globSource, matched by following every position at once: linear in the path.
+// loose: "?" makes a literal before it optional, as the engine reads it; after a wildcard it changes nothing.
+function walker(glob, loose) {
+    const tokens = [];
+    for (const [t] of glob.matchAll(/\*\*\/|\*\*|\*|[^]/g)) {
+        const last = tokens[tokens.length - 1];
+        if (loose && t === "?" && last) {
+            if (last.char !== undefined)
+                last.optional = true;
+        }
+        else
+            tokens.push(t[0] === "*" ? { star: t } : { char: fold(t) });
+    }
+    return (path) => {
+        const text = Array.from({ length: path.length }, (_, i) => fold(path[i]));
+        let now = new Uint8Array(text.length + 1);
+        now[0] = 1;
+        for (const { char, optional, star } of tokens) {
+            const next = new Uint8Array(text.length + 1);
+            let live = 0;
+            let segment = false; // "**/": a start sits before this point in the current segment
+            let done = false; // "**/": whole segments end just before this point
+            for (let i = 0; i <= text.length; i++) {
+                if (star === "**/") {
+                    next[i] = now[i] || done;
+                    done = text[i] === "/" && segment;
+                    segment = text[i] !== "/" && (segment || next[i] === 1);
+                }
+                else if (star)
+                    next[i] = now[i] || (i > 0 && next[i - 1] && (star === "*" ? text[i - 1] !== "/" : !/[\n\r\u2028\u2029]/.test(text[i - 1])));
+                else
+                    next[i] = (optional && now[i]) || (i > 0 && now[i - 1] && text[i - 1] === char);
+                live |= next[i];
+            }
+            if (!live)
+                return false;
+            now = next;
+        }
+        return now[text.length] === 1;
+    };
+}
+
+// walk: false for the built-in globs, which are fixed and safe as one expression.
+function compile(all, walk = true) {
+    const walked = all.filter((g) => walk && isSlow(g, /\*+/g));
+    const slow = walked.map((g) => walker(g, false));
+    const globs = all.filter((g) => !walked.includes(g));
     const deep = globs.filter((g) => g.startsWith("**/")).map((g) => globSource(g.slice(3)));
     const other = globs.filter((g) => !g.startsWith("**/")).map((g) => globSource(g));
     // "?" is literal here. permissions.js leaves it to the regex engine, so that reading is added too
     // where it compiles: the trace is never less strict than the watcher.
-    for (const glob of globs.filter((g) => g.includes("?"))) {
+    for (const glob of all.filter((g) => g.includes("?"))) {
         const loose = `(?:${globSource(glob, /\*\*\/|\*\*|\*|[.+^${}()|[\]\\]/g)})`;
         try {
             new RegExp(loose);
-            other.push(loose);
+            if (walk && isSlow(glob, /\*+|\?/g))
+                slow.push(walker(glob, true));
+            else
+                other.push(loose);
         }
         catch {
             // not a pattern on its own: the literal reading stands
@@ -472,9 +531,12 @@ function compile(globs) {
     }
     if (deep.length)
         other.push(`(?:[^/]+/)*(?:${deep.join("|")})`);
-    return other.length ? new RegExp(`^(?:${other.join("|")})$`, "i") : null;
+    const regex = other.length ? new RegExp(`^(?:${other.join("|")})$`, "i") : null;
+    if (slow.length === 0)
+        return regex;
+    return { test: (path) => (regex !== null && regex.test(path)) || slow.some((match) => match(path)) };
 }
-const BUILTIN = compile(DENY_ALWAYS);
+const BUILTIN = compile(DENY_ALWAYS, false);
 
 const MAX_PATH = 1024;
 const UNTIDY = /\/(?:\.{1,2}(?:\/|$)|\/|$)/;
@@ -620,10 +682,8 @@ const ENV_FILE_READ = /(?:^|[\s;|&(])(?:cat|head|tail|less|more|source|cp|scp)[ 
 // After -C, a short number is a line count (grep, rg, diff); anything else is a folder.
 const LINE_COUNT = /^\d{1,3}$/;
 
-function deniedCommand(command, cwd, denied) {
-    const split = (t) => t.split(/[\s"'`=:;|&<>(),{}]+/).filter(Boolean);
-    const words = split(command);
-    const bases = [cwd];
+// Adds the folders that cd, pushd and -C name. False when there are more than are followed.
+function addFolders(bases, words, cwd) {
     let at = cwd;
     for (let i = 0; i + 1 < words.length; i++) {
         if (!(words[i] === "cd" || words[i] === "pushd" || (words[i] === "-C" && !LINE_COUNT.test(words[i + 1]))) || /[$*?[\\]/.test(words[i + 1]))
@@ -632,16 +692,49 @@ function deniedCommand(command, cwd, denied) {
         if (bases.includes(at))
             continue;
         if (bases.length === MAX_BASES)
-            return true; // more folders than are followed: fail closed
+            return false;
         bases.push(at);
     }
+    return true;
+}
+
+// Words as the shell joins them, quotes and backslashes taken out. A quoted command (bash -c) is read once more.
+const SHELL_WORD = /(?:"[^"\\]*(?:\\[^][^"\\]*)*"|'[^']*'|\\[^]|[^\s"'\\;|&<>()`])+/g;
+const QUOTING = /"([^"\\]*(?:\\[^][^"\\]*)*)"|'([^']*)'|\\([^])/g;
+
+function shellWords(command) {
+    const unquote = (word) => word.replace(QUOTING, (_, double, single, escaped) =>
+        single ?? escaped ?? double.replace(/\\(["\\$`])/g, "$1"));
+    const read = (text) => (text.match(SHELL_WORD) ?? []).map(unquote);
+    const words = read(command);
+    return [...words, ...words.filter((w) => /["'\\]/.test(w)).flatMap(read)];
+}
+
+function deniedCommand(command, cwd, denied) {
+    const split = (t) => t.split(/[\s"'`=:;|&<>(),{}]+/).filter(Boolean);
+    const words = split(command);
+    const whole = shellWords(command);
+    const bases = [cwd];
+    // once over the split words and once over the whole ones, so cd "my folder" is followed too
+    for (const list of [words, whole]) {
+        if (!addFolders(bases, list, cwd))
+            return true; // more folders than are followed: fail closed
+    }
+    // Only the words the split above cannot give: those with a space, also after "name=" or "rev:".
+    // Whatever stands between two quotes, however they nest: "$(cat "a b")".
+    const between = command.replace(/\\+(?=["'`])/g, "").split(/["'`]/).slice(1, -1).filter((w) => w.trim() === w);
+    const spaced = [...new Set([...whole, ...between])].filter((w) => /\s/.test(w))
+        .flatMap((w) => [w, ...w.split(/[=:]/).slice(1)]).map((w) => w.replace(/^@/, ""));
     // Also with the quotes taken out: the shell joins .e"n"v into one name.
     const braced = command.split(/[\s"'`=:;|&<>()]+/).filter((w) => w.length <= 500 && BRACE.test(w));
     const pieces = new Set([...words, ...split(command.replace(/["']/g, "")), ...braced]);
-    if (pieces.size > MAX_PIECES)
+    if (pieces.size + spaced.length > MAX_PIECES)
         return true; // too much to inspect: fail closed
     // bound the work: every piece is joined to every folder
-    if (pieces.size * bases.reduce((n, b) => n + b.length, 0) > 2e7)
+    if ((pieces.size + spaced.length) * bases.reduce((n, b) => n + b.length, 0) > 2e7)
+        return true;
+    // quoted words are one name each: no brace expansion, the shell does none there
+    if (spaced.some((word) => bases.some((base) => oneGlobDenies(word, base, denied))))
         return true;
     const readsEnvFile = ENV_FILE_READ.test(command);
     for (let piece of pieces) {
@@ -667,8 +760,12 @@ function deniedPath(value, cwd, denied) {
 function deniedRun(value, cwd, denied) {
     if (value === undefined || value === null)
         return false;
-    if (Array.isArray(value))
-        return deniedCommand(value.filter((v) => typeof v === "string").join(" "), cwd, denied); // objects are walked
+    if (Array.isArray(value)) {
+        const argv = value.filter((v) => typeof v === "string"); // objects are walked
+        // an argument with a space is one name, which the joined text would cut apart
+        return argv.some((v) => /\s/.test(v) && oneGlobDenies(slashes(v), cwd, denied)) || deniedCommand(argv.join(" "), cwd, denied)
+            || deniedCommand(argv.map((v) => /\s/.test(v) ? `'${v.replace(/'/g, "'\\''")}'` : v).join(" "), cwd, denied);
+    }
     return typeof value !== "string" || deniedCommand(value, cwd, denied);
 }
 
@@ -740,8 +837,14 @@ function contentSources(line, next) {
     if (CONTENT_LINE.test(next))
         found.push(line);
     // a sentence that merely mentions a file is not a path
-    return found.filter((p) => p !== "" && (p.includes("/") || !p.includes(" ")));
+    return found.filter((p) => p !== "");
 }
+
+// "path:12:text" or "path-12-text": a line number right after the path means search output.
+const LINE_NUMBERED = /^[:-]\d{1,9}[:-]/;
+// A sentence that merely mentions a file is not a path: with a space and no "/", no single word may be denied.
+const isPathLike = (p, base, denied) => p.includes("/") || !p.includes(" ")
+    || (denied(p, base) && !p.split(" ").some((word) => word !== "" && denied(word, base)));
 
 // True when output holds lines from a denied file. A bare listing of its name is not a leak.
 function deniedInOutput(text, cwd, privacy) {
@@ -754,7 +857,7 @@ function deniedInOutput(text, cwd, privacy) {
             if (lines[i] === "")
                 continue;
             const line = lines[i].slice(0, 4096).replace(/\r$/, "").replace(/\x1b\[[\d;]{0,20}[A-Za-z]/g, "");
-            if (contentSources(line, lines[i + 1] ?? "").some((p) => denied(p, base)))
+            if (contentSources(line, lines[i + 1] ?? "").some((p) => (LINE_NUMBERED.test(line.slice(line.indexOf(p) + p.length)) || isPathLike(p, base, denied)) && denied(p, base)))
                 return true;
         }
         return false;

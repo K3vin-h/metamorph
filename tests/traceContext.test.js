@@ -376,3 +376,21 @@ test("blocks opened after the match budget is spent are still matched when they 
     assert.ok(unchecked > 0, "the session budget runs out");
     assert.ok(parts.slice(unchecked).some((p) => p.kind === "hooks"), "the small block is still read");
 });
+
+test("a Skill step shows the instructions that were loaded", async () => {
+    const load = (id, opt) => [f.assistant([f.toolUse(id, "Skill", { skill: "planner" })]),
+        f.user([f.toolResultBlock(id, "Launching skill: planner", opt)]),
+        { ...f.user([f.text("Base directory for this skill: /s/planner\n\nBODY of " + id)]), isMeta: true, sourceToolUseID: id }];
+    const trace = await traceOf([f.prompt("go"), ...load("t1"), ...load("t2", { isError: true })]);
+    assert.deepEqual(trace.steps.map((s) => s.type), ["prompt", "skill", "skill", "error"]);
+    assert.match(trace.step(1).result.text, /^Launching skill: planner\n\nBase directory[\s\S]*BODY of t1$/);
+    assert.equal(trace.step(2).result.text, "Launching skill: planner");
+});
+
+test("a loaded skill body that quotes a denied file is not shown", async () => {
+    const line = "TOPSECRET line of the denied file";
+    const trace = await traceOf([f.attachment({ type: "file", filename: "/w/.env", content: line }),
+        f.assistant([f.toolUse("t1", "Skill", { skill: "planner" })]), f.user([f.toolResultBlock("t1", "Launching")]),
+        { ...f.user([f.text(`Base directory for this skill: /s/planner\n\n${line}`)]), isMeta: true, sourceToolUseID: "t1" }]);
+    assert.ok(!JSON.stringify(trace.step(0)).includes("TOPSECRET"));
+});

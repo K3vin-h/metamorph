@@ -150,6 +150,8 @@ function buildSteps(rows) {
         const what = call?.title ?? "unknown tool";
         // head: the part of a title that quotes nothing, kept when the call is withheld.
         const tool = call?.tool ?? "unknown tool";
+        if (call && (row.toolDenialKind || block.is_error || isErrorObject(block.content)))
+            call.failed = true;
         if (row.toolDenialKind) {
             const kind = str(row.toolDenialKind);
             add(row, index, { type: "denial", title: `${kind} · ${what}`, head: `${kind} · ${tool}`, ...link });
@@ -220,8 +222,11 @@ function buildSteps(rows) {
         // A body tied to a Skill call belongs to that step. One without a call came from a slash command.
         if (body) {
             const skill = path.basename(body[1].trim());
+            const call = calls.get(row.sourceToolUseID);
             if (!row.sourceToolUseID)
                 add(row, index, { type: "skill", title: `Skill · ${skill}`, skill, result: text });
+            else if (call?.tool === "Skill" && !call.failed)
+                call.body ??= text;
             return;
         }
         if (text.startsWith(INTERRUPTED) || LOCAL_OUTPUT.test(text)) {

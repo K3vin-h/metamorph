@@ -21,7 +21,7 @@ const MIN_LINE = 8;
 // Characters compared before text is withheld unchecked: per session for denied lines, per block for split secrets.
 const LINE_BUDGET = 2e7;
 // What each text may still compare for denied lines once the session's budget is spent.
-const LINE_MINIMUM = 5e4;
+const LINE_MINIMUM = 5e3;
 const LINE_NUMBER = /^\s*\d{1,9}(?:\u2192|\t)/;
 
 const isGlob = (g) => typeof g === "string" && g.length > 0 && g.length <= MAX_GLOB_LENGTH;
@@ -114,18 +114,23 @@ function deniedLines(rows, privacy) {
 // Shell mode ("!"): the command and the output that follows it are two plain user texts. Fed them in order.
 function shellGuard(privacy) {
     let pending = false;
+    let answered = false;
     return (text, cwd) => {
         const trimmed = text.trimStart();
         if (trimmed.startsWith("<bash-input>")) {
             const command = trimmed.slice("<bash-input>".length).split("</bash-input>")[0];
             pending = deniedInCall("Bash", { command }, cwd, privacy);
+            answered = false;
             return pending;
         }
-        if (!/^<bash-(?:stdout|stderr)>/.test(trimmed))
+        // stdout and stderr can come in separate rows, with notices in between: the decision holds until the next
+        // command, or an assistant turn (an empty text) after some output
+        if (!/^<bash-(?:stdout|stderr)>/.test(trimmed)) {
+            pending &&= !(text === "" && answered);
             return false;
-        const denied = pending || deniedInOutput(text, cwd, privacy);
-        pending = false;
-        return denied;
+        }
+        answered = true;
+        return pending || deniedInOutput(text, cwd, privacy);
     };
 }
 
@@ -162,10 +167,15 @@ function decide(rows, steps, privacy) {
     const shellTexts = new Set();
     for (const s of steps) {
         const text = s.input ?? s.result;
-        if (s.toolUseId || s.type === "reply" || typeof text !== "string")
+        if (s.toolUseId || s.type === "reply") {
+            shell(""); // the assistant has spoken
+            continue;
+        }
+        if (typeof text !== "string")
             continue;
         const typed = shell(text, folder(rows[s.row]?.cwd));
-        if (typed)
+        // an empty output says nothing, and every other empty one looks the same
+        if (typed && text.replace(/<\/?bash-(?:stdout|stderr)>/g, "").trim())
             shellTexts.add(text.trim());
         byStep.set(s.n, typed || shellTexts.has(text.trim()) || quotes(text) ? WITHHELD : false);
     }

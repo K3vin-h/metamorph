@@ -251,12 +251,15 @@ async function buildTrace(file, privacy) {
         if (!s)
             return null;
         const denied = byStep.get(n);
+        // The body is judged like its context entry: lines quoted from a denied file withhold the result.
+        const result = s.body && s.result !== null ? `${s.result}\n\n${s.body}` : s.result;
+        const resultDenied = denied || Boolean(s.body && decisions.quotes(s.body));
         const shown = (text, raw) => ({ ...present({ text, raw, denied }), label: "logged" });
         const missing = s.toolUseId
             ? { text: NO_RESULT, label: "unknown", redacted: false, withheld: false, truncated: false, length: 0 } : null;
         return { ...lightSteps[n],
             input: s.input === null ? null : shown(s.input, s.rawInput),
-            result: s.result === null ? missing : shown(s.result),
+            result: result === null ? missing : { ...present({ text: result, denied: resultDenied }), label: "logged" },
             paths: s.paths.map((p) => ({ path: clean(p.path), label: p.label })),
             skillTag: clean(fullName(s.skillTag)) };
     }
