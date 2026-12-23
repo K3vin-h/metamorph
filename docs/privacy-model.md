@@ -1,12 +1,14 @@
 # Privacy Model
 
-What metamorph reads, what it deliberately doesn't, and how it protects you. metamorph is local-first and privacy-first: observation, scoring, and reports run entirely on your machine, with no network calls and no telemetry. The only moment file content reaches a model is when you explicitly run `/metamorph` — and the context it prepares is sanitized and truncated first.
+What metamorph reads, what it deliberately doesn't, and how it protects you. metamorph is local-first and privacy-first: observation, scoring, and reports run entirely on your machine, with no network calls and no telemetry. The only moment file content reaches a model is when you explicitly run `/metamorph` — and the context it prepares is sanitized and truncated first. The one other command, [`trace`](#session-trace), shows session content to you, not to a model.
 
 A **transcript** is the session log your tool keeps, one event per line. **Metadata** is a description of something rather than its contents ("a `.ts` file was read" is metadata; the file's code is the data). A **glob** is a filename pattern: `*` matches anything except a slash, `**` matches anything including slashes, so `**/*.env` matches any `.env` file anywhere.
 
 ## Three read modes
 
 The central setting is `read.transcripts` in `config.jsonc`. It controls how much of your session log metamorph keeps, and is enforced in `dist/privacy.js` (`filterTranscriptEvent`).
+
+The table describes what is **stored**. [`trace`](#session-trace) stores nothing but shows full content under `redacted` and `full`.
 
 | Setting | What metamorph keeps | Best for |
 |---------|----------------------|----------|
@@ -21,13 +23,13 @@ What `redacted` trades away is the real value, replaced by a harmless summary:
 - `detectCommandCategory` keeps the *category* of a shell command ("git command"), not the command.
 - `extractAgentId` / `extractSkillId` keep *which* agent or skill ran, not what was passed to it.
 
-Tool events come only from assistant `tool_use` blocks; message text and tool results are not stored as tool events. When `read.mistakeTracking` is on, short mistake events are also kept: in `redacted` mode just "after <tool>: user fix", in `full` mode a brief summary of the user's correction. Codex `function_call` and `apply_patch` entries are normalized into the same tool-use events (`dist/capture/transcriptLine.js`).
+Tool events come only from assistant `tool_use` blocks; message text and tool results are not stored as tool events. When `read.mistakeTracking` is on, short mistake events are also kept: in `redacted` mode just "after <tool>: user fix", in `full` mode a brief summary of the user's correction. Codex `function_call` and `apply_patch` entries are normalized into the same tool-use events (`dist/capture/transcriptLine.js`). This is about what is stored: `trace` does read and show message text and tool results.
 
 Because `redacted` and `off` can't see real tool activity, the scorer becomes more cautious and marks some findings as low-confidence — see [scoring-model.md](scoring-model.md).
 
 ## Deny-read globs
 
-Some files should never be read — passwords, environment files. `read.denyGlobs` lists patterns for exactly those, enforced by `checkReadPermission` in `dist/permissions.js`. The default list:
+Some files should never be read — passwords, environment files. `read.denyGlobs` lists patterns for exactly those, enforced by `checkReadPermission` in `dist/permissions.js`. (`trace` does read session logs, which may already quote these files; see [Session trace](#session-trace).) The default list:
 
 ```
 projects/**/secrets*      ← any "secrets…" file inside a projects folder
@@ -45,6 +47,63 @@ Deny globs are applied to more than plain file reads (`dist/privacy.js`):
 
 - **Skill-path reads.** A `Read` of a skill file is checked against the deny globs (`isSkillReadDenied`) before the skill is credited. A path that cannot be put in a safe form, including one whose directory name contains a literal `..` (such as `my..dir`), is treated as denied.
 - **Codex `apply_patch` targets.** Patches are recognised by content (an `apply_patch` call, or a `Bash`/shell call containing a patch). The whole event is dropped when any target is denied, relative, outside `~/.claude`, or when a header line is unparseable or the input is too large to inspect. Other tools (Agent, Write, ...) keep their event, with any patch-looking string replaced by `[REDACTED]`.
+
+## Session trace
+
+`node dist/index.js trace <session-id | path>` is a command you run yourself. It reads one Claude Code session log and shows its **full content** in a web page: prompts, replies, tool inputs and results, and the context sent to the model.
+
+| `read.transcripts` | What `trace` does |
+|--------------------|-------------------|
+| `redacted`, `full` | Shows full content, scrubbed |
+| `off` | Refuses to run |
+
+- **Writes nothing.** Everything stays in memory and is gone when the command stops.
+- **Settings are read strictly.** They come from `config.jsonc` in the data folder, or the plugin's copy if the data folder has none. If neither exists, the defaults apply. The command stops and names the file if the file can't be read (including a broken link), is not valid JSON, has a wrong `read.transcripts` value, or has a `read.denyGlobs` that is not a list of up to 100 patterns of 1 to 256 characters. Other settings are not checked. The watcher would fall back to defaults instead.
+- **Network.** The server listens on `127.0.0.1` only. The Host name must be `localhost` or `127.0.0.1`. Session data needs the per-run token; the page's own three files do not. If you open it through an SSH tunnel, the content travels to your laptop through that tunnel.
+
+### What is withheld
+
+Your `read.denyGlobs` apply, plus a built-in list that cannot be turned off. Case is ignored. The built-in list:
+
+- any name containing `.env`, and everything in a `.env...` folder
+- files and folders ending in `credentials`, folders with `credentials` in the name, and `secrets` files and folders
+- data files (such as `.json`, `.yml`, `.txt`, `.db`) with `credentials` in the name, or named `secrets`, `secrets-*` or `secrets_*`
+- the `.ssh`, `.aws`, `.gnupg` and `.kube` folders
+- `.docker/config.json`, `.config/gh/hosts.yml`, `.netrc`, `.npmrc`, `.pgpass`
+- `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `service-account*.json`
+- `/proc/<number>/environ` and hidden `_history` files such as `.bash_history`
+
+Source files such as `secrets.ts` are not on the built-in list, but your own patterns can add them: the default `**/credentials*` also withholds `credentials.ts`. Start your own patterns with `**/` to match anywhere; one starting with `/` never matches.
+
+What gets withheld:
+
+- A tool call that names a denied file: input and result, everywhere they appear. This includes wildcards such as `~/.ssh/*`, shell text passed to any tool as `command`, `cmd`, `code` or `script`, and your own `!` shell commands with their output.
+- A call whose output shows lines from a denied file (search results, diffs).
+- A file attached to the context whose path matches, and prompts, notices, summaries or injected text that contain its lines.
+- A result whose call is not in the log.
+
+The text is replaced by `[withheld: ...]` with the reason. A title keeps at most the tool name, the kind of a denial and a file tool's path.
+
+### Scrubbing
+
+Secrets are scrubbed with `scrubSecrets` plus stricter rules for `trace`. Scrubbed text is marked "redacted". Text that cannot be checked, including a piece holding part of a secret split across two pieces, is withheld. It is best effort.
+
+**What can get through:**
+
+- a password written in a sentence ("the password is ...")
+- an unquoted value that looks like code (`password = abc.def`, `token: newToken`)
+- some tool-specific options, such as `redis-cli -a` or `zip -P`
+- a secret with no name next to it and no known token shape
+- `cat .*`
+- `rg --heading` output without line numbers
+- a renamed or linked copy of a denied file, or a script that prints secrets without naming a file
+- text repeating a denied file elsewhere, such as replies and subagent results: it is only scrubbed
+
+**Harmless things that get hidden:**
+
+- most `UPPERCASE=value` settings of 8 or more characters, and words after `token:` or `password:`
+- any command that names `.env`, `secrets` or `credentials` as a word, even in a commit message, search pattern or exclude: `git commit -m "rotate secrets"` is withheld
+- if you deny an ordinary source file, other attached code that shares lines with it
 
 ## Tool-input scrubbing (`full` mode)
 
@@ -65,7 +124,7 @@ In `full` mode each stored tool input is scrubbed recursively (`scrubValue`):
 
 ## Secret scrubbing
 
-Even when reading is allowed, metamorph scrubs secrets from the text before storing it or showing it to the model. `scrubSecrets` (in `dist/security.js`) finds secret-shaped strings and replaces them with `[REDACTED]`. It matches patterns including:
+Even when reading is allowed, metamorph scrubs secrets from the text before storing it, showing it to the model, or showing it in `trace`. `scrubSecrets` (in `dist/security.js`) finds secret-shaped strings and replaces them with `[REDACTED]`. It matches patterns including:
 
 - API keys and tokens (`sk`, `api_key`, `token`, `secret`, `bearer`, etc.)
 - `.env`-style `NAME=value` lines (also when prefixed by a diff `+` or `-`)
@@ -100,7 +159,7 @@ When metamorph prepares an improvement (`buildContext`), file content always run
 
 ## What leaves your machine
 
-- Observation, scoring, and reports are local. No transcript, score, or report is uploaded by metamorph, and it makes no network calls and sends no telemetry.
+- Observation, scoring, and reports are local. No transcript, score, or report is uploaded by metamorph, and it makes no network calls and sends no telemetry. `trace` listens on your machine's loopback address only, and sends content to the browser that has its token.
 - When you run `/metamorph`, the prepared `improve-context-*.json` (sanitized and truncated file content, flagged sections, feedback, and mistake summaries) is handed to the model you selected so it can draft a patch. That is the one point where file-derived text reaches a model, and it goes wherever that model runs.
 - The patch step may also read the original target file (`originalPath`) to copy exact `old` text; the model is told never to rewrite the whole file. Keep denied files out of agent, skill, and `CLAUDE.md` content you put under improvement.
 - Your settings, backups, and approval history are plain files on your machine, and you can review them anytime.

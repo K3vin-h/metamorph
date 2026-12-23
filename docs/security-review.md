@@ -2,7 +2,7 @@
 
 The threats a tool like metamorph must guard against, and exactly how it defends against each. metamorph reads your transcripts and files and can edit some of your files, so it has to be careful. Every risky action passes through several independent checks, and it can never write a file without your approval.
 
-A security review is warranted because metamorph (1) reads files that may contain secrets, and (2) can write to your agent, skill, and `CLAUDE.md` files. Anything that reads sensitive data or writes files deserves scrutiny.
+A security review is warranted because metamorph (1) reads files that may contain secrets, (2) can write to your agent, skill, and `CLAUDE.md` files, and (3) with `trace`, serves full session content to a browser. Anything that reads sensitive data or writes files deserves scrutiny.
 
 ## Threats and controls
 
@@ -23,6 +23,12 @@ A security review is warranted because metamorph (1) reads files that may contai
 | A patch that changes between review and write, or hides text in the diff | Approval bound to `baseHash`/`proposedHash`; improver regenerates the diff; hidden/bidi/tag characters rejected in new text and escaped in diffs | `improver.js#approveImprovement`, `applyPatch`, `visible` |
 | Setup clobbering your files | Refuses to delete a real directory or overwrite a malformed Codex marketplace | `symlinkPlugin.js`, `setupCodex.js` |
 | Silent or permanent changes you didn't want | Suggest-only approval + automatic backups | `improver.js`, `writer.js`, `rollback.js` |
+| Another account on the machine reading a trace | Loopback-only server; random token per run for all session data, compared in constant time; GET only | `trace/server.js` |
+| DNS rebinding against the trace server | Host header must name `localhost` or `127.0.0.1` (any port) | `trace/server.js` |
+| Hostile log content in the trace page | Inserted as text only; CSP allows only the page's own files; `no-store`, `nosniff` | `trace/server.js`, `trace/public/` |
+| `trace` opening a file that is not a session log | `confinePath` limited to `~/.claude/projects`; `.jsonl` regular files only | `trace/findSession.js` |
+| Secrets or credential files shown by `trace` | Scrub before cutting; withhold a secret split across parts; built-in and configured deny lists; withhold on failure | `trace/sensitive.js`, `trace/privacy.js` |
+| Oversized or damaged logs | Files over 200 MB or lines over 50 MB refused; bad rows skipped and counted | `trace/readSession.js` |
 
 The organizing principle is **defense-in-depth**: a write passes not one check but several — path safety **and** permission **and** content validity, in that order. If any check fails, the write is refused.
 
@@ -110,3 +116,7 @@ These are deliberate or accepted gaps. Do not rely on metamorph beyond them.
 - Codex `apply_patch` events with relative targets are dropped from analysis, so that activity is not scored.
 - Cursor and Codex targets can be scored and reported but not written by improve, because the write roots are `~/.claude` and the project directory.
 - `hook-errors.log` rotation is best-effort; concurrent hook runs can interleave or lose a trim.
+- `trace` redaction is best-effort. Prose passwords, unquoted code-like values, some tool-specific options, `cat .*`, `rg --heading` without line numbers, and renamed or linked copies of denied files can get through. It also hides some harmless text. See [privacy-model.md](privacy-model.md#scrubbing).
+- Anyone who has the printed URL can read the trace while the server runs.
+- `trace` shows what the logs hold. Changes made after a request left your machine are unknown, most of the agent's thinking is not logged, and rewound conversations are not detected.
+- The session log format is undocumented; unfamiliar rows are shown or counted as unknown.

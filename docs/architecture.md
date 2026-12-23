@@ -12,7 +12,7 @@ Working in Claude Code, Cursor, or Codex, you accumulate three kinds of configur
 
 Some of these get used constantly, some get used wrong, and some are never used at all — and none of it is visible to you. The metamorph plugin measures how you actually use this configuration and proposes targeted edits. Two constraints define it:
 
-- **Local-first** — all observation and scoring is done locally on your machine. No data leaves your local machine.
+- **Local-first** — all observation and scoring is done locally on your machine. No data leaves your local machine. (The separate `trace` command shows session content in your browser, which may be on your laptop through your own SSH tunnel.)
 - **Suggest-only** — metamorph never edits files on its own. It proposes a changes; the changes only get applied once you review and approve them.
 
 ## Two layers
@@ -21,6 +21,8 @@ Metamorph contains two different workflows that are run in sequence:
 
 - **Workflow 1 — the watcher.** Runs automatically in the background. Zero tokens, no AI. It observes and scores the usage of the agents, skills, and CLAUDE.md files.
 - **Workflow 2 — the improver.** Runs only when you type `/metamorph`. Uses tokens — this is the step that asks the model to draft an improvement.
+
+Separate from both, `node dist/index.js trace` shows one finished session on demand. It uses no tokens and stores nothing (see "Session trace" below).
 
 ```mermaid
 flowchart TD
@@ -70,6 +72,22 @@ Workflow 2 runs only when you type `/metamorph`. It is the one place metamorph c
 4. **Write with backup** — `dist/rollback/writer.js` (`writeWithBackup`)
    Confirms the path is writable, validates the new content, checks the target still matches the expected hash, saves a byte-exact backup, then swaps in the new version with `atomicWrite`. That backup is what lets `/metamorph-rollback` undo the change later.
 
+## Session trace (on demand, zero tokens)
+
+`dist/trace/` reads one Claude Code log (meant for finished sessions), rebuilds what each model request contained from the log's request records, keeps the result in memory, and serves it to a web page on `127.0.0.1`. It uses only Node's standard library. It does not feed the watcher or the improver, and it runs before the data migration and without the error log, so it writes nothing.
+
+| File | Purpose |
+|------|---------|
+| `cli.js` | Arguments, startup messages, errors |
+| `findSession.js` | Resolves a session ID or path inside `~/.claude/projects` |
+| `readSession.js` | Streams log rows, counting skipped and unknown ones |
+| `requests.js` | Rebuilds the list of entries each request sent |
+| `steps.js` | Builds the ordered trace |
+| `classify.js`, `shellFiles.js` | Label each entry's source; find file paths in simple shell read commands |
+| `skills.js` | Skill marks at a step |
+| `sensitive.js`, `privacy.js` | Secret scrubbing, denied paths, privacy settings |
+| `trace.js`, `server.js`, `public/` | Combine the above, serve the API, draw the page |
+
 ## Data persistence
 
 Scores, settings, pending suggestions, and backups must survive plugin updates — and updates replace the program files. `dist/runtime.js` handles this:
@@ -91,5 +109,5 @@ Details in [plugin-runtime.md](plugin-runtime.md).
 ## Guarantees
 
 - **Suggest-only** — no file is changed without approval. `"mode": "suggest"` is force-locked in code so it can't be flipped off by accident.
-- **Local-first** — Workflow 1 makes zero network calls and uses zero tokens from your coding models. Your data stays on your machine.
+- **Local-first** — Workflow 1 makes zero network calls and uses zero tokens from your coding models. Your data stays on your machine (`trace`, a separate command, is covered above).
 - **Reversible** — every approved change is backed up first, so it can be rolled back.

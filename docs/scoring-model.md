@@ -110,6 +110,8 @@ Consequently:
 
 The rule: more privacy → more caution about the claims metamorph makes.
 
+Separately from scoring, `off` also disables the `trace` command, and your deny globs apply to what `trace` shows.
+
 ## Saved section text
 
 When a section is flagged, metamorph saves a copy of just that section's text so it can show the model later. The text passes through `scrubSecrets` first to remove secrets. Only flagged sections are saved, which keeps `analysis.json` small. That snippet is cleaned again and fenced as untrusted data before any model sees it.

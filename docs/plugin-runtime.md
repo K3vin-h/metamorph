@@ -69,7 +69,9 @@ Every plugin faces the same problem: updating to a new version replaces the prog
 metamorph stores your data in a separate, stable folder that updates don't touch. The logic is in `dist/runtime.js`:
 
 - **`resolveDataRoot`** decides where the data folder is. It uses the first set of `CLAUDE_PLUGIN_DATA`, `PLUGIN_DATA`, `CURSOR_PLUGIN_DATA`, `CODEX_PLUGIN_DATA`; otherwise it derives it from the install path, translating the throwaway install location `plugins/cache/{publisher}/{name}/{version}/` into the permanent home `plugins/data/{publisher}-{name}/`. Outside a `cache` layout (for example a local checkout) the plugin folder itself is the data root.
-- **`ensurePersistentData`** runs at startup. The first time, it copies existing settings and history from the current and sibling version folders into the permanent folder — only files not already present (`copyPathIfMissing`), so it never overwrites newer data — and then writes a `.migrated` marker. With the marker present it does nothing, so a file you delete is not copied back. It deliberately does **not** copy `report.md`, which is always regenerated fresh from `analysis.json` (an old copy would show stale numbers).
+- **`ensurePersistentData`** runs at startup (for every command except `trace`, which writes nothing and also skips the error log). The first time, it copies existing settings and history from the current and sibling version folders into the permanent folder — only files not already present (`copyPathIfMissing`), so it never overwrites newer data — and then writes a `.migrated` marker. With the marker present it does nothing, so a file you delete is not copied back. It deliberately does **not** copy `report.md`, which is always regenerated fresh from `analysis.json` (an old copy would show stale numbers).
+
+`trace` uses the same data folder to find `config.jsonc`, and falls back to the plugin folder's copy, then to the defaults. Since it skips the migration, it does not pick up settings left in an older version's folder.
 
 What lives in the permanent data folder:
 
