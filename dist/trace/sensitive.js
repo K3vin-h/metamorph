@@ -4,7 +4,7 @@
 // Known limits, left on purpose: secrets in prose ("the password is X") and unquoted values that read as code
 // (password = abc.def, token: newToken, password: $NAME).
 const path = require("path");
-const { scrubSecrets } = require("../security.js");
+const { scrubSecrets, scrubTokenShapes } = require("../security.js");
 
 // What a caller gets instead of the raw text when scrubbing itself fails.
 const WITHHELD = "[withheld: could not be redacted]";
@@ -379,10 +379,17 @@ function redact(text) {
     out = sweep(out, FLAG, findFlag);
     out = sweep(out, USER, findUser);
     // Whole first: a split inside a longer token ("Bearer ops_eyJ...") would leave its tail readable.
-    const whole = scrubSecrets(out);
-    const split = whole.replace(JOINED, `$&${SPLIT}`);
-    return (split === whole ? whole : scrubSecrets(split)).replaceAll(SPLIT, "").replaceAll(MARK, "[REDACTED]");
+    return scrubTokens(out, scrubSecrets).replaceAll(MARK, "[REDACTED]");
 }
+
+function scrubTokens(text, scrub) {
+    const whole = scrub(text);
+    const split = whole.replace(JOINED, `$&${SPLIT}`);
+    return (split === whole ? whole : scrub(split)).replaceAll(SPLIT, "");
+}
+
+// For text glued together from pieces of a name, where the word rules would read the glue as "keyword value".
+const hasTokenShape = (text) => scrubTokens(text, scrubTokenShapes) !== text;
 
 // Never returns the raw text on failure: the caller gets WITHHELD.
 function scrubStrict(text) {
@@ -879,4 +886,4 @@ function deniedInOutput(text, cwd, privacy) {
     }
 }
 
-module.exports = { WITHHELD, scrubStrict, scrubValueStrict, isDenied, deniedInCall, deniedInOutput };
+module.exports = { WITHHELD, scrubStrict, hasTokenShape, scrubValueStrict, isDenied, deniedInCall, deniedInOutput };

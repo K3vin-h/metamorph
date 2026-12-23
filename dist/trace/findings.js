@@ -42,7 +42,8 @@ function serverOf(name) {
 }
 
 function card(id, title, fact, label, { items = [], more = 0, steps = [] } = {}) {
-    return { id, title, fact, label, advice: ADVICE[id], items, more, steps: steps.slice(0, MAX_STEPS) };
+    return { id, title, fact, label, advice: ADVICE[id], items, more, steps: steps.slice(0, MAX_STEPS),
+        moreSteps: Math.max(steps.length - MAX_STEPS, 0) };
 }
 
 // Steps of one tool that share a key, the most repeated first.
@@ -213,8 +214,10 @@ function skillCards({ steps, last, before, listings, own, history }) {
     const sent = present.length > 0 ? present : logged;
     const names = new Set(sent.flatMap((l) => l.names).filter((n) => typeof n === "string" && n && n.length <= MAX_NAME));
     const canonical = canonicalizer(names);
-    const used = new Set(steps.flatMap((s) => [s.skill, s.skillTag]).filter((n) => typeof n === "string" && n)
-        .map(canonical));
+    // A call that ended in an error or a denial loaded nothing.
+    const failed = new Set(steps.filter((s) => s.type === "error" || s.type === "denial").map((s) => s.linkTo));
+    const used = new Set(steps.flatMap((s) => [failed.has(s.n) ? null : s.skill, s.skillTag])
+        .filter((n) => typeof n === "string" && n).map(canonical));
     const unused = [...names].filter((n) => !used.has(n));
     if (unused.length < 20)
         return [];
@@ -259,7 +262,7 @@ function buildFindings(input) {
     else if (last && !last.tools)
         notChecked.push("Tools: the definitions sent are not in the log.");
     if (others(history?.ids, own) === 0 && findings.some((c) => c.id === "tools" || c.id === "skills"))
-        notChecked.push("Other sessions: no saved history was found.");
+        notChecked.push("Other sessions: no saved history of them could be read.");
     if (capped)
         notChecked.push(`Earlier summaries: only the latest ${capped} were measured.`);
     return { overhead: overheadOf(last), findings, notChecked };

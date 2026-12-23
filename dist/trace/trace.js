@@ -37,6 +37,35 @@ function shapeParts(key, shape) {
     return parts;
 }
 
+// Tools a block loads: a mid-session reference, or the references a tool search returns.
+function referencedBy(block) {
+    if (block.type === "tool_addition")
+        return block.tool?.type === "tool_reference" ? [block.tool.name] : [];
+    return Array.isArray(block.content)
+        ? block.content.filter((c) => c?.type === "tool_reference").map((c) => c.tool_name) : [];
+}
+
+// Only the name of a deferred tool is sent until a reference loads it. Drops the definitions not loaded, so the
+// findings count what was sent; the context panel keeps the logged text.
+function loadedOnly(tools, parts, shapeId) {
+    const loaded = new Set(parts.flatMap((p) => p.refs ?? []));
+    const waiting = (def) => def?.defer_loading === true && !loaded.has(def.name);
+    const counted = tools?.filter((t) => !waiting(t)) ?? null;
+    const seen = new Set(counted?.map((t) => t?.name));
+    const sent = parts.flatMap((part) => {
+        if (part.id === shapeId && counted.length < tools.length)
+            return counted.length > 0 ? [{ ...part, size: JSON.stringify(counted).length }] : [];
+        const def = part.added?.tool?.definition;
+        if (!def)
+            return [part];
+        if (waiting(def) || seen.has(def.name))
+            return [];
+        seen.add(def.name);
+        return [part];
+    });
+    return { tools: counted, parts: sent };
+}
+
 // requestId -> total input tokens, from the first assistant row that answers it.
 function indexTokens(rows) {
     const tokens = new Map();
@@ -131,7 +160,7 @@ async function buildTrace(file, privacy, { history = null } = {}) {
         return names.get(value);
     };
     // The names a step's title quotes that hide a secret. A result's step quotes the title of its call.
-    const secretNames = (s) => [s.tool, s.skill ?? steps[s.linkTo]?.skill].filter((n) => n && nameOf(n) === "[withheld]");
+    const secretNames = (s) => [s.tool, s.command, s.skill ?? steps[s.linkTo]?.skill].filter((n) => n && nameOf(n) === "[withheld]");
     const unnamed = (s, text) => secretNames(s).reduce((out, n) => out.split(n).join("[withheld]"), String(text ?? ""));
     const lightSteps = steps.map((s) => ({ n: s.n, type: s.type, time: clean(s.time),
         // A call with no logged source has a title that quotes nothing.
@@ -147,6 +176,8 @@ async function buildTrace(file, privacy, { history = null } = {}) {
     const listings = rows.map((r, index) => ({ r, index }))
         .filter(({ r }) => !r.isSidechain && r.type === "attachment" && r.attachment.type === "skill_listing"
             && Array.isArray(r.attachment.names))
+        // A list that quotes a denied file is withheld from the page, so its names are not shown either.
+        .filter(({ r }) => ![r.attachment.content].flat().some((t) => typeof t === "string" && decisions.quotes(t)))
         .map(({ r, index }) => ({ index, names: r.attachment.names.filter((v) => typeof v === "string" && v),
             content: r.attachment.content }));
     // Skill calls that ended in an error or a denial loaded nothing.
@@ -172,11 +203,13 @@ async function buildTrace(file, privacy, { history = null } = {}) {
             const crosses = text === null ? () => false : crossesSplit(text);
             const shellDenied = injected && shell(text, decisions.cwd);
             const isCall = block.type === "tool_use" || block.type === "server_tool_use";
+            const refs = referencedBy(block);
             // All but kind, label, title and text stay internal: describe() and entry() pick the fields they send.
             return classify({ role, blocks: [block] }).map((part) => ({ ...part, size: sizeOf(block, part),
                 toolUseId: text === null ? block.tool_use_id ?? block.id : undefined, injected, shellDenied, crosses: crosses(part.text),
                 ...(isCall ? { raw: block.input, tool: block.name } : {}),
                 ...(block.type === "tool_addition" ? { added: block } : {}),
+                ...(refs.length > 0 ? { refs } : {}),
                 // A shell read's "inferred" is about its path; only text blocks are matched by text.
                 matched: text !== null && part.label === "inferred" }));
         }).map((part, i) => ({ ...part, id: `${hash}.${i}`, denied: isPartDenied(part, decisions) }));
@@ -190,6 +223,8 @@ async function buildTrace(file, privacy, { history = null } = {}) {
 
     // A withheld call's part title keeps "Input: Tool"; other titles name a source, not its content.
     function partTitle(part) {
+        if (nameOf(part.skill) === "[withheld]")
+            return "Skill · [withheld]";
         const call = part.toolUseId === undefined ? undefined : calls.get(part.toolUseId);
         const head = call && `${part.title.split(":")[0]}: ${unnamed(call, call.tool)}`;
         return presentTitle(part.title, call
@@ -302,9 +337,12 @@ async function buildTrace(file, privacy, { history = null } = {}) {
 
     // What one request carried, in the form findings.js takes.
     function checkpoint(request) {
-        const { parts, unknown } = contentsOf(request);
-        const shape = shapes.get(sha256(String(request.shapeHash)));
-        return { row: request.index, unknown, parts, tools: Array.isArray(shape?.tools) ? shape.tools : null,
+        const contents = contentsOf(request);
+        const key = sha256(String(request.shapeHash));
+        const shape = shapes.get(key);
+        const { tools, parts } = loadedOnly(Array.isArray(shape?.tools) ? shape.tools : null, contents.parts,
+            `shape-${key}.tools`);
+        return { row: request.index, unknown: contents.unknown, parts, tools,
             added: parts.filter((p) => p.added).map((p) => p.added) };
     }
 

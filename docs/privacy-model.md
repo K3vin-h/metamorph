@@ -101,7 +101,8 @@ Secrets are scrubbed with `scrubSecrets` plus stricter rules for `trace`. Scrubb
 - a file name built from a variable, an escape such as `\x20`, or a wildcard in the middle (`cat private*notes.txt`), when only your own rule covers it
 - `rg --heading` output without line numbers, and headings or `rg --json` output for a name with a space, such as `my prod.env`
 - a renamed or linked copy of a denied file, or a script that prints secrets without naming a file
-- a secret split by `__` or `:` inside a tool or skill name, where the name is part of longer text such as a prompt; names shown as names are checked piece by piece and withheld
+- a secret split by `__` or `:` inside a tool or skill name, where the name is part of longer text such as a prompt; names shown as names are checked piece by piece, and joined runs of pieces for recognisable token shapes, and withheld
+- a secret that is known only by the word before it (such as `token`), when `__` or `:` separates the two or falls inside the secret, in a tool or skill name
 - text repeating a denied file elsewhere, such as replies and subagent results: it is only scrubbed
 
 **Harmless things that get hidden:**

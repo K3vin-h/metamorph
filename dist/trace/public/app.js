@@ -459,21 +459,25 @@
         return el("li", "finding", el("h3", "", f.title, badge(f.label)), el("p", "", f.fact), el("p", "", f.advice),
             rows.length > 0 && el("ul", "finding-items", ...rows),
             f.more > 0 && note(`+${count(f.more)} more`),
-            f.steps.length > 0 && el("p", "finding-steps", ...f.steps.map(stepButton)));
+            f.steps.length > 0 && el("p", "finding-steps", ...f.steps.map(stepButton),
+                f.moreSteps > 0 && el("span", "muted", `+${count(f.moreSteps)} more`)));
     }
 
     function renderFindings(data) {
         const title = byId("improve-title");
         const body = byId("improve-body");
         byId("improve").hidden = false;
+        // The row sits in a closed list, so its title is announced from outside it.
+        const announce = (text) => { title.textContent = byId("improve-status").textContent = text; };
         if (data instanceof Error) {
-            title.textContent = "What to improve: could not load";
-            body.replaceChildren(failure("suggestions", data));
+            announce("What to improve: could not load");
+            const alert = failure("suggestions", data);
+            alert.removeAttribute("role");
+            body.replaceChildren(alert);
             return;
         }
         const { overhead, findings, notChecked } = data;
-        title.textContent = findings.length ? `What to improve (${findings.length})`
-            : "What to improve: nothing stood out";
+        announce(findings.length ? `What to improve (${findings.length})` : "What to improve: nothing stood out");
         const nodes = [];
         if (overhead?.items.length) {
             nodes.push(el("h3", "", "Always loaded", badge(overhead.label)));

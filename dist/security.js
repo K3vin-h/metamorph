@@ -34,6 +34,7 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.scrubSecrets = scrubSecrets;
+exports.scrubTokenShapes = scrubTokenShapes;
 exports.confinePath = confinePath;
 exports.wrapUntrusted = wrapUntrusted;
 exports.stripDirectives = stripDirectives;
@@ -49,6 +50,11 @@ const crypto = __importStar(require("crypto"));
 // A JWT header starts "eyJ". The optional tail lets a failed match consume its whole run, which keeps this
 // linear on "-eyJ..." repeated; a run without the tail is put back unchanged.
 const JWT = /(?<![A-Za-z0-9_])eyJ[A-Za-z0-9_-]{10,}(?:(\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b)?/g;
+// sk and pk need their separator, or names like "skill-creator-for-big-projects" go too.
+const SK_PK = "(?:sk|pk)(?=[_-])";
+const KEYWORD_KEY = new RegExp(`\\b(?:${SK_PK}|(?:api[_-]?key|token|secret|auth|bearer)[_-]?)[\\w\\-]{16,}`, "gi");
+const ENV_LINE = /^[+\- ]?[A-Za-z_][A-Za-z0-9_]{2,}=\S{8,}/gm;
+const BEARER = /bearer\s+[\w\-._~+/]+=*/gi;
 const SECRET_PATTERNS = [
     // PEM private key blocks come first: later rules would eat the BEGIN line and leave the body.
     // Complete blocks: body may contain blank lines, stops only at BEGIN/END markers (linear).
@@ -56,12 +62,11 @@ const SECRET_PATTERNS = [
     // Truncated blocks (no END): redact up to the next blank line (linear).
     /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----(?:(?!-----(?:BEGIN|END) |\n[^\S\n]*\n)[\s\S])*/g,
     // Generic API keys: alphanumeric + special, 20+ chars after key-like prefix
-    // sk and pk need their separator, or names like "skill-creator-for-big-projects" go too.
-    /\b(?:(?:sk|pk)(?=[_-])|(?:api[_-]?key|token|secret|auth|bearer)[_-]?)[\w\-]{16,}/gi,
+    KEYWORD_KEY,
     // KEY=VALUE .env style (upper and lower case)
-    /^[+\- ]?[A-Za-z_][A-Za-z0-9_]{2,}=\S{8,}/gm,
+    ENV_LINE,
     // Bearer tokens in headers
-    /bearer\s+[\w\-._~+/]+=*/gi,
+    BEARER,
     // AWS-style keys
     /\b(AKIA|ASIA|AROA)[A-Z0-9]{16}\b/g,
     // GitHub tokens (PATs, OAuth, server-to-server)
@@ -88,9 +93,18 @@ const SECRET_PATTERNS = [
     /(?<![A-Za-z0-9_-])lin_api_[A-Za-z0-9]{32,1000}/g,
     /(?<![A-Za-z0-9_-])sbp_[A-Za-z0-9]{32,1000}/g,
 ];
+// Only what a token looks like by itself: no rule that goes by the word before a value.
+const SHAPE_PATTERNS = [new RegExp(`\\b${SK_PK}[\\w\\-]{16,}`, "gi"),
+    ...SECRET_PATTERNS.filter((p) => p !== KEYWORD_KEY && p !== ENV_LINE && p !== BEARER)];
+function scrubTokenShapes(text) {
+    return replaceAll(text, SHAPE_PATTERNS);
+}
 function scrubSecrets(text) {
+    return replaceAll(text, SECRET_PATTERNS);
+}
+function replaceAll(text, patterns) {
     let result = text;
-    for (const pattern of SECRET_PATTERNS) {
+    for (const pattern of patterns) {
         result = result.replace(pattern, pattern === JWT ? (match, tail) => (tail ? "[REDACTED]" : match) : "[REDACTED]");
     }
     return result;

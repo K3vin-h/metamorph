@@ -204,7 +204,7 @@ test("notChecked: no requests, missing shape, and history only when it would mat
     assert.deepEqual(run({ last: null, requests: 0, recorded: 3 }).notChecked,
         ["Context size, tools and skills: no request could be matched to the main conversation."]);
     assert.deepEqual(run({ capped: 20 }).notChecked, ["Earlier summaries: only the latest 20 were measured."]);
-    const history = "Other sessions: no saved history was found.";
+    const history = "Other sessions: no saved history of them could be read.";
     assert.deepEqual(run(toolsInput(2000)).notChecked, [history]);
     assert.deepEqual(run(skillInput(skillNames(20), 1500)).notChecked, [history]);
     // A history that only holds the viewed session says nothing about other sessions.
@@ -359,7 +359,8 @@ test("a token after __, _ or : in a tool, server or skill name is scrubbed every
             f.assistant([f.toolUse("s", "Skill", { skill: `kit:y_${token}` })])]);
         const result = trace.findings();
         assert.equal(card(result, "tools").items.length > 0, true);
-        const shown = JSON.stringify([result, trace.summary, trace.steps.map((s) => s.title), trace.step(11)?.skillTag]);
+        const shown = JSON.stringify([result, trace.summary, trace.steps.map((s) => s.title), trace.step(10).skillTag]);
+        assert.equal(trace.step(10).skillTag, "[withheld]", token);
         assert.ok(!shown.includes(token.slice(8)), token);
     }
 });
@@ -534,4 +535,162 @@ test("loadHistory gives null and changes nothing when the file is missing, corru
         fs.mkdirSync(file);
         assert.equal(loadHistory(root), null);
     });
+});
+
+// Obviously fake, and built from pieces so no contiguous literal sits in the file.
+const SHAPES = [`ghp_${"AbCd".repeat(9)}`, `AKIA${"FAKE".repeat(4)}`, `sk-ant-api03-${"b1".repeat(16)}`,
+    `xoxb-${"1".repeat(12)}`, `AIza${"Fake0".repeat(7)}`, `eyJ${"a".repeat(12)}.${"b".repeat(12)}.${"c".repeat(12)}`,
+    `github_pat_${"Fa4e".repeat(8)}`];
+
+test("a token shape split anywhere in a name, by __ or :, is withheld", () => {
+    for (const token of SHAPES) {
+        for (const at of [1, Math.floor(token.length / 2), token.length - 2]) {
+            const [a, b] = [token.slice(0, at), token.slice(at)];
+            for (const name of [`mcp__db__${a}__${b}__query`, `kit:${a}:${b}:run`, `run_${a}__${b}`])
+                assert.equal(presentName(name), "[withheld]", name);
+        }
+    }
+});
+
+test("ordinary names are not withheld for what their pieces spell when joined", () => {
+    for (const name of ["mcp__auth__list_all_user_sessions", "mcp__auth0__list_all_user_sessions",
+        "mcp__supabase-auth__list_all_user_sessions", "mcp__token__get_balance_for_wallet",
+        "mcp__apikey__rotate_all_the_things", "mcp__desk-tools__list_all_the_things"])
+        assert.equal(presentName(name), name);
+    // One piece, or an unsplit name, is still judged as strictly as before.
+    for (const name of ["mcp__x__auth_list_all_user_sessions", "token_get_balance_for_wallet"])
+        assert.notEqual(presentName(name), name);
+    assert.equal(presentName("kit:password:hunter2abc"), "kit:password:[REDACTED]");
+});
+
+test("a split secret in a skill name is withheld from skill part titles and the slash-command step", async () => {
+    const name = `AKIA${"FAKE".repeat(2)}__${"FAKE".repeat(2)}`;
+    const content = "Do the planned thing carefully, step by step.";
+    const body = `Base directory for this skill: /skills/${name}\n\n${content}`;
+    const sources = {
+        "skill body": [body, f.user([f.text(body)], { isMeta: true })],
+        "invoked_skills": [content, f.attachment({ type: "invoked_skills", skills: [{ name, content }] })],
+    };
+    for (const [source, [text, row]] of Object.entries(sources)) {
+        const sent = f.blob("user", [f.text(text)]);
+        const trace = await traceOf([row, sent.row, f.request("q", [sent.hash]),
+            f.assistant([f.text("ok")], { requestRef: "q" })]);
+        const titles = trace.context(trace.steps.length - 1).parts.flatMap((p) => [p.title, trace.entry(p.id).title]);
+        assert.deepEqual(titles, ["Skill \u00b7 [withheld]", "Skill \u00b7 [withheld]"], source);
+    }
+    const typed = (command) => traceOf([f.prompt(`<command-name>/kit:${command}</command-name>`)]);
+    assert.equal((await typed(name)).steps[0].title, "[withheld]");
+    assert.equal((await typed("planner")).steps[0].title, "kit:planner");
+});
+
+test("a skill list that quotes a denied file names no skill in the card or the panel", async () => {
+    const names = Array.from({ length: 25 }, (_, i) => `hush:skill${i}`);
+    const content = `${names.map((n) => `- ${n}: Does one thing`).join("\n")}\nContents of /work/proj/.env (copied):\nA=1`;
+    const sent = f.blob("user", [f.text(content)]);
+    const trace = await traceOf([f.attachment({ type: "skill_listing", content, names }),
+        f.shape("shape1", ["sys"], []), sent.row, f.request("q", [sent.hash]),
+        f.assistant([f.text("ok")], { requestRef: "q" })]);
+    assert.equal(card(trace.findings(), "skills"), undefined);
+    const shown = JSON.stringify([trace.findings(), trace.context(trace.steps.length - 1).skills, trace.summary]);
+    assert.ok(!shown.includes("hush:"), shown.slice(0, 200));
+});
+
+test("skills: a call that ended in an error or a denial did not use the skill", () => {
+    const skillCall = { type: "skill", skill: "kit:s0", tool: "Skill" };
+    for (const failed of [error("Skill", 0), denial("Skill", "x", 0)]) {
+        const found = card(run(skillInput(skillNames(20), 1500, { steps: [skillCall, failed] })), "skills");
+        assert.match(found.fact, /^20 of 20 /);
+    }
+    const tagged = [skillCall, error("Skill", 0), { type: "reply", skillTag: "kit:s0" }];
+    assert.equal(card(run(skillInput(skillNames(20), 1500, { steps: tagged })), "skills"), undefined);
+});
+
+const big = (name, extra) => ({ name, description: "x".repeat(3000), ...extra });
+const later = (name) => big(name, { defer_loading: true });
+// Ten requests, each carrying the same messages: extra system blocks and tool search results.
+async function deferredTrace(tools, blocks = [], results = []) {
+    const sent = [["system", blocks], ["user", results]].filter(([, content]) => content.length > 0)
+        .map(([role, content]) => f.blob(role, content));
+    const rows = [...(results.length ? [f.assistant([f.toolUse("s", "ToolSearch", {})])] : []),
+        f.shape("shape1", ["sys"], tools), ...sent.map((b) => b.row)];
+    for (let i = 0; i < 10; i++)
+        rows.push(f.request(`d${i}`, sent.map((b) => b.hash)), f.assistant([f.text("ok")], { requestRef: `d${i}` }));
+    return traceOf(rows);
+}
+const toolsChars = (result) => result.overhead.items.find((i) => i.kind === "tools")?.chars;
+
+test("tools: a deferred definition counts only once a tool reference loads it", async () => {
+    const tools = [big("Plain"), later("Waiting")];
+    const unloaded = await deferredTrace(tools);
+    assert.deepEqual(card(unloaded.findings(), "tools").items.map((i) => i.name), ["Plain"]);
+    assert.equal(toolsChars(unloaded.findings()), JSON.stringify([tools[0]]).length);
+    // The panel still shows what was logged.
+    const part = unloaded.context(unloaded.steps.length - 1).parts.find((p) => p.title === "2 tool definitions");
+    assert.match(unloaded.entry(part.id).text, /Waiting/);
+
+    // By a system reference, sent twice, with the same name defined again mid-session.
+    const reference = addedReference("Waiting");
+    const trace = await deferredTrace(tools, [reference, reference, addedDefinition("Waiting", later("Waiting"))]);
+    const found = card(trace.findings(), "tools").items;
+    assert.deepEqual(found.map((i) => i.name).sort(), ["Plain", "Waiting"]);
+    const references = 2 * JSON.stringify(reference).length;
+    assert.equal(found.find((i) => i.name === "Waiting").chars, JSON.stringify(tools[1]).length + references);
+    assert.equal(toolsChars(trace.findings()), JSON.stringify(tools).length + references);
+
+    // By a tool search result.
+    const searched = await deferredTrace(tools, [], [f.toolResultBlock("s",
+        [{ type: "tool_reference", tool_name: "Waiting" }])]);
+    assert.ok(card(searched.findings(), "tools").items.some((i) => i.name === "Waiting"));
+});
+
+test("tools: a definition added mid-session as deferred is not loaded either", async () => {
+    const trace = await deferredTrace([big("Plain")], [addedDefinition("Late", later("Late"))]);
+    assert.deepEqual(card(trace.findings(), "tools").items.map((i) => i.name), ["Plain"]);
+    assert.equal(toolsChars(trace.findings()), JSON.stringify([big("Plain")]).length);
+});
+
+test("tools: a loaded definition repeated mid-session without the deferred flag counts once", async () => {
+    const tools = [big("Plain"), later("Waiting")];
+    const reference = addedReference("Waiting");
+    const trace = await deferredTrace(tools, [reference, addedDefinition("Waiting", big("Waiting"))]);
+    assert.equal(toolsChars(trace.findings()), JSON.stringify(tools).length + JSON.stringify(reference).length);
+});
+
+test("a huge name is withheld without being scanned", () => {
+    // Long enough to overflow the stack inside one of the token patterns.
+    assert.equal(presentName("-----BEGIN PRIVATE KEY-----" + "a".repeat(9e6)), "[withheld]");
+    assert.equal(presentName("a".repeat(2001)), "[withheld]");
+    assert.notEqual(presentName("a-b ".repeat(500)), "[withheld]");
+});
+
+test("step buttons past 20 are counted, not silently dropped", () => {
+    const steps = Array.from({ length: 25 }, (_, i) => [call("Bash"), error("Bash", i * 2)]).flat();
+    const found = card(run({ steps }), "failing");
+    assert.deepEqual([found.steps.length, found.moreSteps], [20, 5]);
+});
+
+test("a token that itself holds __ is still withheld", () => {
+    for (const token of [`AIza${"A".repeat(15)}__${"B".repeat(18)}`, `glpat-${"a".repeat(9)}__${"b".repeat(9)}`]) {
+        assert.equal(presentName(token), "[withheld]", token);
+        assert.equal(presentName(`mcp__db__${token}`), "[withheld]", token);
+    }
+});
+
+test("a traced Skill call that failed or was denied did not use the skill", async () => {
+    for (const extra of [{ isError: true }, { isError: true, toolDenialKind: "user-rejected" }]) {
+        const trace = await traceOf([...f.heavySession(),
+            f.assistant([f.toolUse("s", "Skill", { skill: "kit:skill0" })]), f.toolResult("s", "no", extra)]);
+        assert.match(card(trace.findings(), "skills").fact, /^25 of 25 /);
+    }
+});
+
+test("a split secret is withheld from the title of a body loaded by a Skill call", async () => {
+    const name = `kit:AKIA${"FAKE".repeat(2)}:${"FAKE".repeat(2)}`;
+    const body = "Base directory for this skill: /skills/plain\n\nDo the planned thing.";
+    const sent = f.blob("user", [f.text(body)]);
+    const trace = await traceOf([f.assistant([f.toolUse("s", "Skill", { skill: name })]),
+        f.toolResult("s", "Launching skill"), f.user([f.text(body)], { isMeta: true, sourceToolUseID: "s" }), sent.row,
+        f.request("q", [sent.hash]), f.assistant([f.text("ok")], { requestRef: "q" })]);
+    const [part] = trace.context(trace.steps.length - 1).parts;
+    assert.deepEqual([part.title, trace.entry(part.id).title], ["Skill \u00b7 [withheld]", "Skill \u00b7 [withheld]"]);
 });

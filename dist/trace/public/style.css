@@ -44,6 +44,7 @@ header p { flex-basis: 100%; }
 .pop-panel > span { display: block; margin-bottom: 6px; }
 
 /* The findings row: its body scrolls on its own, so the trace stays in view. */
+.sr-only { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 #improve { flex: none; background: var(--panel); border-bottom: 1px solid var(--rule); }
 #improve > summary { padding: 4px 12px; cursor: pointer; }
 #improve > summary h2 { display: inline; }

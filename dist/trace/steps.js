@@ -198,7 +198,8 @@ function buildSteps(rows) {
         const commandOf = (value) => type === "prompt" ? value.match(COMMAND)?.[1] : undefined;
         const command = commandOf(text);
         add(row, index, { type, title: command ?? line.split("\n")[0], input: text,
-            titlePick: (safe) => commandOf(safe) ?? (type === "notice" ? noticeTitle(safe) : safe), ...extra });
+            titlePick: (safe) => commandOf(safe) ?? (type === "notice" ? noticeTitle(safe) : safe),
+            ...(command ? { command } : {}), ...extra });
     };
     const onUser = (row, index) => {
         const blocks = blocksOf(row.message.content);

@@ -550,14 +550,14 @@ test("findings show the strip, cards and unchecked lines, without inventing miss
         findings: [card(1, { label: "inferred", more: 28, items: [
             { name: "kit:test", chars: 1420, note: "used in 7 other saved sessions" },
             { name: "<b>plain</b>", chars: null, note: null }] }), card(2)],
-        notChecked: ["Other sessions: no saved history was found."] }) });
+        notChecked: ["Other sessions: no saved history of them could be read."] }) });
     assert.equal($("improve").hidden, false);
     assert.ok(!$("improve").open);
     assert.equal($("improve-title").textContent, "What to improve (2)");
     const text = $("improve-body").textContent.replace(/\s+/g, " ");
     assert.match(text, /Always loaded inferred Shares of the known text only\. Tool definitions 24%/);
     assert.match(text, /Finding 1 inferred 1 of 90 calls failed Advice 1 kit:test 1,420 characters used in 7 other saved sessions <b>plain<\/b> \+28 more/);
-    assert.match(text, /Other sessions: no saved history was found\.$/);
+    assert.match(text, /Other sessions: no saved history of them could be read\.$/);
     assert.doesNotMatch(text, /null|\b0 characters|\+0|Could not|Show|Nothing/);
 });
 
@@ -622,4 +622,20 @@ test("failed findings say so on the row and leave the page working", async () =>
     assert.equal($("disconnected").hidden, true);
     await key("ArrowDown");
     assert.equal($("steps").attrs["aria-activedescendant"], "step-1");
+});
+
+test("step buttons that were left out are counted", async () => {
+    const { $ } = await load({ findings: report({ findings: [card(1, { steps: [4], moreSteps: 1234 })] }) });
+    assert.match($("improve-body").textContent, /Step 5 \+1,234 more/);
+});
+
+test("the findings row is announced from a polite live region outside the closed list", async () => {
+    assert.match(read("index.html").replace(/<details[^]*?<\/details>/g, ""),
+        /<p id="improve-status" class="sr-only" role="status"><\/p>/);
+    assert.match(read("style.css"), /\.sr-only \{[^}]*position: absolute;[^}]*clip-path/);
+    const done = await load({ findings: report({ findings: [card(1)] }) });
+    assert.equal(done.$("improve-status").textContent, "What to improve (1)");
+    const failed = await load({ failFindings: true });
+    assert.equal(failed.$("improve-status").textContent, "What to improve: could not load");
+    assert.deepEqual(nodes(failed.$("improve-body"), (n) => n.attrs.role === "alert"), []);
 });
