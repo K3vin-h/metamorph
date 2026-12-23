@@ -148,8 +148,10 @@
     }
 
     // Counts lead; then the used skills (current first), then those only loaded.
-    function skillLines(loadedKnown) {
+    function skillLines() {
         const skills = context.skills;
+        // One unresolved skill makes the count a guess.
+        const loadedKnown = skills.every((s) => s.loaded !== "unknown");
         const used = skills.filter((s) => s.used).sort((a, b) => b.current - a.current);
         const only = skills.filter((s) => !s.used && s.loaded === "yes");
         const available = skills.filter((s) => s.available === "yes").length;
@@ -178,7 +180,7 @@
         else
             node.removeAttribute("aria-current");
         // With no request link the skill list is still known.
-        const skills = kind === "skills" && context?.skills?.length ? skillLines(!isUnknown()) : null;
+        const skills = kind === "skills" && context?.skills?.length ? skillLines() : null;
         if (isUnknown()) {
             node.replaceChildren(name("unknown"), ...(skills ? [skills.counts, ...skills.names]
                 : [line("–", "tokens"), line(context ? "unknown" : "loading")]));
@@ -503,8 +505,19 @@
         });
     }
     // Stacked, the step details come before the chip, in the DOM too so Tab follows.
-    const arrange = () => byId("main").append(...(narrow.matches ? [byId("inspector"), byId("chip")]
-        : [byId("chip"), byId("inspector")]));
+    let stacked = false;
+    const arrange = () => {
+        if (narrow.matches === stacked)
+            return;
+        stacked = narrow.matches;
+        // Moving a node drops its focus and scroll position.
+        const held = document.activeElement;
+        const top = view.scrollTop;
+        byId("main").append(...(stacked ? [byId("inspector"), byId("chip")] : [byId("chip"), byId("inspector")]));
+        if (held)
+            focus(held);
+        view.scrollTop = top;
+    };
     narrow.addEventListener("change", arrange);
     arrange();
     byId("back").addEventListener("click", back);

@@ -488,3 +488,39 @@ test("large token counts read as millions, and unmeasured text is never zero cha
         contextData = original;
     }
 });
+
+test("skills with an unresolved loaded state get no loaded count, never zero", async () => {
+    const original = contextData;
+    contextData = (n) => ({ ...original(n), skills: [skill("a", { loaded: "unknown" }), skill("b")] });
+    try {
+        const { block } = await load();
+        assert.match(block("skills").textContent, /0 used · 2 available/);
+        assert.doesNotMatch(block("skills").textContent, /loaded only/);
+    }
+    finally {
+        contextData = original;
+    }
+});
+
+test("crossing 900px keeps focus and the details' scroll; an unchanged layout moves nothing", async () => {
+    const { $, state } = await load();
+    let moves = 0;
+    const main = $("main");
+    const append = main.append;
+    // As a browser does, moving a node drops focus and scroll.
+    main.append = (...nodes) => {
+        moves += 1;
+        active = undefined;
+        $("view").scrollTop = 0;
+        append.apply(main, nodes);
+    };
+    state.resized();
+    assert.equal(moves, 0);
+    $("view").focus();
+    $("view").scrollTop = 40;
+    state.small = true;
+    state.resized();
+    assert.equal(moves, 1);
+    assert.equal(active, $("view"));
+    assert.equal($("view").scrollTop, 40);
+});
