@@ -1,0 +1,756 @@
+"use strict";
+// Trace-only hardening: stricter redaction and denied-path detection for text shown on the trace page.
+// Best effort, not a guarantee. Every rule is bounded so hostile input stays close to linear.
+// Known limits, left on purpose: secrets in prose ("the password is X") and unquoted values that read as code
+// (password = abc.def, token: newToken, password: $NAME).
+const path = require("path");
+const { scrubSecrets } = require("../security.js");
+
+// What a caller gets instead of the raw text when scrubbing itself fails.
+const WITHHELD = "[withheld: could not be redacted]";
+// Stands in for a redacted value while scrubSecrets runs: too short for its KEY=VALUE rule, so the key survives.
+const MARK = "\uE000";
+
+// ---------------------------------------------------------------- redaction
+
+const HINT = /pass|pwd|secret|token|key|auth|cookie|credential/i;
+const EXEMPT = /_(?:name|path|file|filename|dir|url|uri|type|length|len|count|limit|field|label|header|expiry|expires|expires_in|ttl|policy|regex|pattern|prefix|suffix|env|var|enabled|required|input|error|manager|provider|service)$/;
+const STRONG = /password|passwd|passphrase|secret|api_?key|private_?key|access_?key|authorization|cookie|credential|token(?![a-z])|(?:^|_)(?:pass|pwd|auth)$|^(?:pg|db|mysql|redis|smtp)pass$/;
+
+// Keys repeat heavily in real output, so remember the answers (bounded).
+const known = new Map();
+
+function isSensitiveName(name) {
+    let answer = known.get(name);
+    if (answer === undefined) {
+        if (known.size >= 2000)
+            known.clear();
+        known.set(name, answer = sensitiveName(name));
+    }
+    return answer;
+}
+
+function sensitiveName(name) {
+    if (!HINT.test(name))
+        return false;
+    const n = name.replace(/^-+/, "").replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/-/g, "_").toLowerCase();
+    return STRONG.test(n) && !EXEMPT.test(n);
+}
+
+const TYPE_WORD = /^(?:string|number|boolean|str|int|bool|bytes|float|any|unknown|never|void|object|null|nil|none|undefined|true|false|required|optional|await|new|typeof|this|self)(?:\[\])?[?!]?$/i;
+const CALL = /^[A-Za-z_$][\w$]{0,80}(?:\??\.[A-Za-z_$][\w$]{0,80}){0,20}!?[([<]/;
+const PROPERTY = /^[A-Za-z_$][\w$]{0,80}(?:\??\.[A-Za-z_$][\w$]{0,80}){1,20}[?!]?$/;
+// Unquoted values lose their closing bracket to the trim, so these forms are open-ended.
+const PLACEHOLDER = /^(?:<[^<>]*>?|%\w*%?|\{\{.*|\*+|\.\.\.|\[?redacted\]?.*|(?:bearer|basic|token)\s*)$/i;
+// $NAME, ${NAME}, ${NAME:-} (the closing brace may have been trimmed off) and GitHub's ${{
+const REFERENCE = /^\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*(?::-)?\}?|\{\{)$/;
+// A quoted value is a literal unless the whole of it is plainly a template or a variable.
+const TEMPLATE = /^(?:<[^<>]*>|%[sdv]|%\w+%|\{\{[^{}]*\}\}|\$\{\{[^{}]*\}\}|\$\([^()]* [^()]*\)|\*+|\.\.\.|\[redacted\]|(?:bearer|basic|token)\s*)$/i;
+const VARIABLE = /^\$(?:\{[A-Za-z_]\w*(?::-)?\}|[A-Z_][A-Z0-9_]*)$/;
+const PEM_HEADER = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY/; // scrubSecrets handles the block
+
+// True when the value is plainly not a literal secret. `env` marks NAME=value, where dots and words are data.
+function isHarmless(value, name, { quoted = false, env = false } = {}) {
+    if (value === "" || value.startsWith(MARK) || PEM_HEADER.test(value))
+        return true;
+    if (quoted)
+        return TEMPLATE.test(value) || VARIABLE.test(value);
+    if (value.length > MAX_BARE)
+        return OPENER.test(value);
+    if (PLACEHOLDER.test(value) || REFERENCE.test(value) || TYPE_WORD.test(value) || value.toLowerCase() === name.toLowerCase())
+        return true;
+    if (OPENER.test(value) || /^-?\d{1,3}(?:\.\d+)?$/.test(value))
+        return true;
+    if (env)
+        return false;
+    if (CALL.test(value) || PROPERTY.test(value))
+        return true;
+    // userPassword, newToken, SecretStr: a reference to another name, not a literal
+    return /^[A-Za-z_$]+$/.test(value) && /[a-z][A-Z]/.test(value) && /password|secret|token|key|cookie|credential|str$/i.test(value);
+}
+
+const at = (re, text, i) => {
+    re.lastIndex = i;
+    return re.exec(text);
+};
+
+const ESCAPED = /(\\{1,7}["'])((?:[^"'\\\n]|\\+(?![\\"'])|(?<!\\)["'])*)/y;
+const QUOTED = /(["'`])((?:\\[\s\S]|(?!\1)[^\\]){0,4000})\1/y;
+const UNCLOSED = /(["'`])([^\n]*)/y;
+const WIDE = /[^\s"'`]+/y;
+const NARROW = /[^\s,;"'`]+/y;
+const QUERY = /[^\s&"'`#]+/y;
+
+const MAX_BARE = 2000;
+const OPENER = /^[:={[(|>]/;
+
+// The unquoted run at i. Reading all of it for every harmless one is quadratic, so a long run is read in
+// full only when it will be redacted: its whole length must go, or the tail of a secret would stay.
+function bareRun(re, text, i) {
+    const head = at(re, text.slice(i, i + MAX_BARE + 1), 0)?.[0];
+    return head === undefined || head.length <= MAX_BARE || OPENER.test(head) ? head : at(re, text, i)[0];
+}
+
+// The value starting at i: { start, value, quoted } or null.
+function readValue(text, i, bare) {
+    const q = at(ESCAPED, text, i) || at(QUOTED, text, i) || at(UNCLOSED, text, i);
+    if (q)
+        return { start: i + q[1].length, value: q[2], quoted: true };
+    const run = bareRun(bare, text, i);
+    if (run === undefined)
+        return null;
+    let end = run.length;
+    while (end > 0 && ")]}>.,;:".includes(run[end - 1]))
+        end -= 1;
+    // keep the closing bracket of a call or index so it still reads as code
+    return { start: i, value: CALL.test(run) ? run : run.slice(0, end), quoted: false };
+}
+
+// Runs a global regex over the text; `find` returns the [start, end) of a secret for a match, or null.
+function sweep(text, re, find) {
+    let out = "";
+    let done = 0;
+    re.lastIndex = 0;
+    for (let m = re.exec(text); m; m = re.exec(text)) {
+        const next = re.lastIndex;
+        const span = find(m, text);
+        re.lastIndex = next;
+        if (!span || span[1] <= span[0] || span[0] < done)
+            continue;
+        out += text.slice(done, span[0]) + MARK;
+        done = span[1];
+        re.lastIndex = Math.max(next, done);
+    }
+    return done === 0 ? text : out + text.slice(done);
+}
+
+const HEADER = /(?<![A-Za-z0-9_-])(?:(?:proxy-)?authorization|(?:set-)?cookie|x-api-key|x-auth-token)[ \t]{0,4}:[ \t]{0,4}/gi;
+const REST = /[^\r\n]*/y;
+const TO_DOUBLE = /[^\r\n"]*/y;
+const TO_SINGLE = /[^\r\n']*/y;
+const FIRST = /(?:(?:bearer|basic|token|digest)[ \t]{1,8})?([^\s,;"']{0,200})/iy;
+
+// Header values run to the end of the line, or to the quote that opened the header.
+function findHeader(m, text) {
+    const start = m.index + m[0].length;
+    if (/["'`[{(]/.test(text[start] ?? "") || isHarmless(at(FIRST, text, start)[1], "authorization"))
+        return null;
+    const quote = text[m.index - 1];
+    const value = at(quote === '"' ? TO_DOUBLE : quote === "'" ? TO_SINGLE : REST, text, start)[0];
+    return [start, start + value.length];
+}
+
+// name, then = or : (also => := == and JSON's closing quote, plain or escaped)
+const ASSIGN = /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{1,100})((?:\\{0,7}["']|\*\*|`)?\]?\??[ \t]{0,8}(?::=|=>|={1,3}|!==?|:)(?:\*\*)?[ \t]{0,8})/g;
+const LINE_START = /(?<=(?:^|\n)[ \t]{0,40}(?:\d{1,9}(?:\t|\u2192)|- )?[ \t]{0,40}["']?)/y;
+const PROSE = /[^,;(){}=|<>#"'`[\]\n]{0,4000}(?=\n|$)/y;
+
+const COMMA = /[^\s,;"'`(){}[\]=:]{1,500}(?:,[^\s,;"'`(){}[\]=:]{1,500}){1,20}(?=[ \t]*\r?(?:\n|$))/y;
+
+// Index after the bracket that closes the one at i, or the end of the text.
+function closing(text, i) {
+    let depth = 0;
+    let quote = "";
+    for (; i < text.length; i++) {
+        const c = text[i];
+        if (c === "\\")
+            i += 1;
+        else if (quote)
+            quote = c === quote ? "" : quote;
+        else if (c === '"' || c === "'")
+            quote = c;
+        else if (c === "[" || c === "{")
+            depth += 1;
+        else if ((c === "]" || c === "}") && (depth -= 1) === 0)
+            return i + 1;
+    }
+    return text.length;
+}
+
+function findAssignment(m, text) {
+    const name = m[1];
+    const sep = m[2];
+    const sensitive = isSensitiveName(name);
+    const env = sep === "=" && /^[A-Z][A-Z0-9_]{2,}$/.test(name);
+    // ${TOKEN:-default} is shell syntax, not an assignment
+    if ((!sensitive && !env) || (text[m.index - 1] === "{" && text[m.index - 2] === "$"))
+        return null;
+    const start = m.index + m[0].length;
+    // "password": ["X"] or {"value": "X"}: the whole structure goes, if it holds any string
+    if (sensitive && /^\\{0,7}["']/.test(sep) && sep.includes(":") && (text[start] === "[" || text[start] === "{")) {
+        const end = closing(text, start);
+        return /["']/.test(text.slice(start, end)) ? [start, end] : null;
+    }
+    const query = text[m.index - 1] === "?" || text[m.index - 1] === "&";
+    const found = readValue(text, start, sep !== "=" ? NARROW : query ? QUERY : WIDE);
+    if (!found)
+        return null;
+    const list = !found.quoted && /^["']?:[ \t]+$/.test(sep) && at(COMMA, text, found.start);
+    if (list)
+        found.value = list[0];
+    if (isHarmless(found.value, name, { quoted: found.quoted, env }))
+        return null;
+    // Any other UPPERCASE=value is redacted too, unless it is short, a number or a plain path.
+    if (!sensitive && (found.value.length < 8 || /^(?:-?[\d.]+|~?\.{0,2}\/[\w./-]*)$/.test(found.value)))
+        return null;
+    let { value } = found;
+    // YAML "password: several plain words" on its own line
+    if (!found.quoted && /^["']?:[ \t]+$/.test(sep) && at(LINE_START, text, m.index)) {
+        const prose = at(PROSE, text, found.start);
+        if (prose)
+            value = prose[0].trimEnd();
+    }
+    return [found.start, found.start + value.length];
+}
+
+const FLAG = /(?<![A-Za-z0-9_-])--[A-Za-z0-9_-]{0,40}?(?:password|passwd|secret|token|api[-_]?key|private[-_]key|access[-_]key)(?:[ \t]{1,8}(?!-)|\\{0,7}["'][ \t]{0,8},\s{0,16}(?=\\{0,7}["']))/gi;
+
+function findFlag(m, text) {
+    const found = readValue(text, m.index + m[0].length, NARROW);
+    if (!found || isHarmless(found.value, "", { quoted: found.quoted }))
+        return null;
+    return [found.start, found.start + found.value.length];
+}
+
+const USER = /(?<![A-Za-z0-9_-])(?:-u|--user)[ \t=]{0,4}["']?[^\s:"'/]{0,200}:/g;
+const PASSWORD = /[^\s"']+/y;
+
+function findUser(m, text) {
+    const start = m.index + m[0].length;
+    const value = bareRun(PASSWORD, text, start) ?? "";
+    // docker -u 1000:1000 is a uid and gid
+    return /^\d*$/.test(value) || isHarmless(value, "", { env: true }) ? null : [start, start + value.length];
+}
+
+const SCHEME = /:\/\//g;
+const USERINFO = /([^\s:/@"']{0,200})(:?)/y;
+const URL_PASSWORD = /[^\s/"']{1,500}/y;
+
+function findUrl(m, text) {
+    let start = m.index + 3;
+    const user = at(USERINFO, text, start);
+    let value;
+    if (user[2]) {
+        start += user[0].length;
+        const rest = at(URL_PASSWORD, text, start)?.[0] ?? "";
+        value = rest.slice(0, Math.max(rest.lastIndexOf("@"), 0));
+    }
+    else if (user[1].length >= 16 && text[start + user[1].length] === "@") {
+        value = user[1]; // https://TOKEN@host
+    }
+    else {
+        return null;
+    }
+    return value === "" || isHarmless(value, "", { env: true }) ? null : [start, start + value.length];
+}
+
+const MYSQL = /(?<![A-Za-z0-9_-])(?:mysql(?:dump|admin)?|mariadb(?:-dump)?)(?![A-Za-z0-9_-])/g;
+const ATTACHED = /[ \t]-p(?=[^\s])/g;
+const SSHPASS = /(?<![A-Za-z0-9_-])sshpass[ \t]+(?:-[A-Za-oq-z]+[ \t]+){0,4}-p[ \t]{0,8}/g;
+
+// `secret` given to readValue at i, as a span
+function literalAt(text, i, bare = WIDE) {
+    const found = readValue(text, i, bare);
+    return !found || isHarmless(found.value, "", { quoted: found.quoted, env: true }) ? null : [found.start, found.start + found.value.length];
+}
+
+// mysql -pVALUE: the flag must be attached, and on the same line as the program name
+function sweepMysql(text) {
+    let from = 0; // never look at the same stretch twice
+    return sweep(text, MYSQL, (m) => {
+        const start = Math.max(m.index + m[0].length, from);
+        const window = text.slice(start, start + 500).split("\n", 1)[0];
+        ATTACHED.lastIndex = 0;
+        const flag = ATTACHED.exec(window);
+        from = start + (flag ? flag.index : window.length);
+        return flag ? literalAt(text, start + flag.index + flag[0].length) : null;
+    });
+}
+
+const ECHO = /(?<![A-Za-z0-9_-])(?:echo|printf)[ \t]+(?:-[neE]{1,3}[ \t]+|(["']?)%s(?:\\n)?\1[ \t]+)?/g;
+
+const TO_STDIN = /^[^\n|]{0,500}\|[^\n]{0,500}?--password-stdin/;
+
+// echo VALUE | ... --password-stdin
+function findEcho(m, text) {
+    const span = literalAt(text, m.index + m[0].length);
+    return span && TO_STDIN.test(text.slice(span[1], span[1] + 500)) ? span : null;
+}
+
+// {"name": "password", "value": "X"}, the YAML form of it, and the reverse order
+const PAIR_NAME = /(?<![A-Za-z0-9_-])(?:name|key)(?:\\{0,7}["'])?[ \t]{0,8}:[ \t]{0,8}(?:\\{0,7}["'])?([A-Za-z0-9_.-]{1,100})/gi;
+const THEN_VALUE = /(?:\\{0,7}["'])?[ \t]{0,8},?\s{0,80}(?:\d{1,9}(?:\t|\u2192)[ \t]{0,40})?(?:\\{0,7}["'])?value(?:\\{0,7}["'])?[ \t]{0,8}:[ \t]{0,8}/iy;
+const VALUE_BEFORE = /(?<![A-Za-z0-9_-])value(?:\\{0,7}["'])?[ \t]{0,8}:[ \t]{0,8}((?:\\{0,7}["'])?)((?:\\[^\n"']|[^"'\\\n]){1,300}?)\1\s{0,80},?\s{0,80}(?:\\{0,7}["'])?$/di;
+
+function sweepPairs(text) {
+    return sweep(text, PAIR_NAME, (m) => {
+        if (!isSensitiveName(m[1]))
+            return null;
+        if (at(THEN_VALUE, text, m.index + m[0].length))
+            return literalAt(text, THEN_VALUE.lastIndex, NARROW);
+        const start = Math.max(0, m.index - 400);
+        const before = VALUE_BEFORE.exec(text.slice(start, m.index));
+        if (!before || isHarmless(before[2], "", { quoted: before[1] !== "", env: true }))
+            return null;
+        return [start + before.indices[2][0], start + before.indices[2][1]];
+    });
+}
+
+// "password:" or "password: |" with the value on the more-indented lines below
+const BLOCK_KEY = /^((?:[ \t]{0,40}\d{1,9}(?:\t|\u2192))?)([ \t]{0,80}(?:- )?)(["']?)([A-Za-z0-9_.-]{1,100})\3[ \t]{0,8}:[ \t]{0,8}([|>][+-]?\d?)?[ \t]{0,8}\r?$/gm;
+const BLOCK_LINE = /((?:[ \t]{0,40}\d{1,9}(?:\t|\u2192))?)([ \t]*)([^\n]*)(?:\n|$)/y;
+// Without | or >, only lines that cannot be nested YAML or code count as a value.
+const NOT_A_VALUE = /^(?:- |(?:pass|return|raise|break|continue|\.\.\.)(?![^\s]))|:(?:\s|$)|[=(){};]/;
+
+function findBlock(m, text) {
+    const indicator = m[5];
+    if (!isSensitiveName(m[4]))
+        return null;
+    let i = m.index + m[0].length + 1;
+    let start = -1;
+    let end = -1;
+    while (i < text.length) {
+        const line = at(BLOCK_LINE, text, i);
+        const content = line[3].trimEnd();
+        if (content !== "") {
+            if (line[2].length <= m[2].length)
+                break;
+            const first = i + line[1].length + line[2].length;
+            if (!indicator && !/^["'`]/.test(content)
+                && (NOT_A_VALUE.test(content) || (!content.includes(" ") && isHarmless(content.replace(/[,]$/, ""), m[4]))))
+                return null;
+            if (start === -1)
+                start = first;
+            end = first + content.length;
+        }
+        i += line[0].length;
+    }
+    return start === -1 ? null : [start, end];
+}
+
+// setPassword("X"), set_password(user, "X")
+const SETTER = /(?<![A-Za-z0-9_$])(?:set|with|update|use)_?([A-Za-z0-9_]{1,80})\([ \t]{0,8}(?:[A-Za-z_$][\w$.]{0,60},[ \t]{0,8})?(?=["'`])/gi;
+const findSetter = (m, text) => isSensitiveName(m[1]) ? literalAt(text, m.index + m[0].length) : null;
+
+const ELEMENT = /<([A-Za-z_][\w.:-]{0,80})(?:[ \t][^<>\n]{0,200})?>([^<>\n]{1,2000})(?=<\/\1>)/dg;
+const findElement = (m) => isSensitiveName(m[1]) && !isHarmless(m[2], "", { quoted: true }) ? m.indices[2] : null;
+
+// | password | X | : only a single word counts, so descriptions survive
+const CELL = /\|[ \t]{0,40}([^|\n]{1,60}?)[ \t]{0,40}\|[ \t]{0,40}(?=([^|\s]{1,500})[ \t]{0,200}(?:\||\r?$))/gm;
+
+function findCell(m) {
+    const name = m[1].replace(/[*`]/g, "");
+    if (!/^[A-Za-z0-9_. -]+$/.test(name) || !isSensitiveName(name.replace(/ /g, "_")))
+        return null;
+    const value = m[2].replace(/^[*`"']+|[*`"']+$/g, "");
+    if (/^(?::?-+:?|yes|no|n\/a|value|description)$/i.test(value) || isHarmless(value, name))
+        return null;
+    const start = m.index + m[0].length + m[2].indexOf(value);
+    return [start, start + value.length];
+}
+
+// "\n", %20 or a colour code leaves a letter right before a token and hides its start
+const GLUE = /(?:\\[nrtbf]|%[0-9A-Fa-f]{2}|\x1b\[[\d;]{0,20}[A-Za-z])(?=[A-Za-z])/g;
+const SPLIT = "\uE001";
+
+function redact(text) {
+    let out = text.replace(/[\uE000\uE001]/g, "\uFFFD").replace(GLUE, `$&${SPLIT}`);
+    out = sweep(out, BLOCK_KEY, findBlock);
+    out = sweepPairs(out);
+    out = sweep(out, SETTER, findSetter);
+    out = sweep(out, ELEMENT, findElement);
+    out = sweep(out, CELL, findCell);
+    out = sweepMysql(out);
+    out = sweep(out, SSHPASS, (m, t) => literalAt(t, m.index + m[0].length));
+    if (out.includes("--password-stdin"))
+        out = sweep(out, ECHO, findEcho);
+    out = sweep(out, HEADER, findHeader);
+    out = sweep(out, SCHEME, findUrl);
+    out = sweep(out, ASSIGN, findAssignment);
+    out = sweep(out, FLAG, findFlag);
+    out = sweep(out, USER, findUser);
+    return scrubSecrets(out).replaceAll(SPLIT, "").replaceAll(MARK, "[REDACTED]");
+}
+
+// Never returns the raw text on failure: the caller gets WITHHELD.
+function scrubStrict(text) {
+    try {
+        return typeof text === "string" ? redact(text) : WITHHELD;
+    }
+    catch {
+        return WITHHELD;
+    }
+}
+
+const MAX_DEPTH = 32;
+const MAX_NODES = 50000;
+
+// Structured tool input: redact by key name, scrub every string. Past a limit the rest is "[truncated]".
+function scrubValueStrict(value) {
+    let nodes = 0;
+    const open = new Set(); // ancestors only, so a shared (non-cyclic) object is shown each time
+    const walk = (v, depth) => {
+        if ((nodes += 1) > MAX_NODES)
+            return "[truncated]";
+        if (typeof v === "string")
+            return scrubStrict(v);
+        if (v === null || typeof v !== "object")
+            return v;
+        if (depth >= MAX_DEPTH || open.has(v))
+            return "[truncated]";
+        open.add(v);
+        let out;
+        if (Array.isArray(v)) {
+            out = [];
+            for (let i = 0; i < v.length && nodes <= MAX_NODES; i++)
+                out.push(walk(v[i], depth + 1));
+            if (out.length < v.length)
+                out.push("[truncated]");
+        }
+        else {
+            out = {};
+            const paired = Object.keys(v).some((k) => /^(?:name|key)$/i.test(k) && typeof v[k] === "string" && isSensitiveName(v[k]));
+            for (const k of Object.keys(v)) {
+                const full = nodes > MAX_NODES;
+                const child = full ? "[truncated]" : v[k];
+                const hidden = !full && (isSensitiveName(k) || (paired && k.toLowerCase() === "value")) && child !== "" && child !== null && typeof child !== "boolean" && child !== undefined;
+                // defineProperty so a "__proto__" key stays an ordinary key
+                Object.defineProperty(out, full ? "[truncated]" : scrubStrict(k), {
+                    value: full ? child : hidden ? "[REDACTED]" : walk(child, depth + 1),
+                    enumerable: true, writable: true, configurable: true,
+                });
+                if (full)
+                    break;
+            }
+        }
+        open.delete(v);
+        return out;
+    };
+    try {
+        return walk(value, 0);
+    }
+    catch {
+        return WITHHELD;
+    }
+}
+
+// ---------------------------------------------------------------- denied paths
+
+// Source files (secrets.ts, credentialsProvider.ts) stay readable; bare and data files do not.
+const DATA = ["json", "yaml", "yml", "toml", "ini", "env", "txt", "csv", "xml", "properties", "bak", "enc", "gpg", "db"];
+const DENY_ALWAYS = Object.freeze([
+    "**/.env*/**", "**/*.env*", "**/*credentials", "**/*credentials*/**", "**/secrets", "**/secrets/**",
+    ...DATA.flatMap((ext) => [`**/*credentials*.${ext}`, `**/secrets.${ext}`, `**/secrets-*.${ext}`, `**/secrets_*.${ext}`]),
+    // the folders themselves too, so "grep -r . ~/.ssh" is caught
+    "**/.ssh", "**/.ssh/**", "**/.aws", "**/.aws/**", "**/.gnupg", "**/.gnupg/**", "**/.kube", "**/.kube/**",
+    "**/.docker/config.json", "**/.netrc", "**/.npmrc", "**/.pgpass", "**/*.pem", "**/*.key",
+    "**/id_rsa*", "**/id_ed25519*", "**/id_ecdsa*", "**/service-account*.json", "**/.config/gh/hosts.yml",
+    "proc/*/environ", "**/.*_history",
+]);
+// Every built-in glob needs one of these in the path: a cheap test before the big regex.
+const BUILTIN_HINT = /\.env|environ|credentials|secrets|\.ssh|\.aws|\.gnupg|\.kube|\.docker|netrc|npmrc|pgpass|\.pem|\.key|id_(?:rsa|ed25519|ecdsa)|service-account|hosts\.yml|_history/i;
+
+// Same translation as permissions.globToRegex, joined so thousands of candidates don't recompile it.
+function globSource(glob, meta = /\*\*\/|\*\*|\*|[.+^${}()|[\]\\?]/g) {
+    return glob.replace(meta, (t) => t === "**/" ? "(?:[^/]+/)*" : t === "**" ? ".*" : t === "*" ? "[^/]*" : "\\" + t);
+}
+// The shared "**/" prefix is factored out: repeating it per glob makes every miss far slower.
+function compile(globs) {
+    const deep = globs.filter((g) => g.startsWith("**/")).map((g) => globSource(g.slice(3)));
+    const other = globs.filter((g) => !g.startsWith("**/")).map((g) => globSource(g));
+    // "?" is literal here. permissions.js leaves it to the regex engine, so that reading is added too
+    // where it compiles: the trace is never less strict than the watcher.
+    for (const glob of globs.filter((g) => g.includes("?"))) {
+        const loose = `(?:${globSource(glob, /\*\*\/|\*\*|\*|[.+^${}()|[\]\\]/g)})`;
+        try {
+            new RegExp(loose);
+            other.push(loose);
+        }
+        catch {
+            // not a pattern on its own: the literal reading stands
+        }
+    }
+    if (deep.length)
+        other.push(`(?:[^/]+/)*(?:${deep.join("|")})`);
+    return other.length ? new RegExp(`^(?:${other.join("|")})$`, "i") : null;
+}
+const BUILTIN = compile(DENY_ALWAYS);
+
+const MAX_PATH = 1024;
+const UNTIDY = /\/(?:\.{1,2}(?:\/|$)|\/|$)/;
+const SAMPLES = [".env", ".env.local", ".npmrc", ".netrc", ".pgpass", "prod.env", "server.pem", "server.key", "id_rsa", "id_ed25519", "credentials", "secrets"];
+const DATA_SAMPLES = ["secrets.yml", "secrets.yaml", "secrets.json", "credentials.json"];
+
+// One compiled deny check per privacy object, shared by isDenied and the scanners.
+const cache = new WeakMap();
+
+function compiled(privacy) {
+    let entry = cache.get(privacy);
+    if (!entry) {
+        const user = compile(privacy.denyGlobs ?? []);
+        const root = path.posix.resolve("/", privacy.claudeRoot);
+        const hit = (rel) => (BUILTIN_HINT.test(rel) && BUILTIN.test(rel)) || (user !== null && user.test(rel));
+        const relative = (abs) => abs.startsWith(root + "/") ? abs.slice(root.length + 1) : abs.slice(1);
+        cache.set(privacy, entry = { root, hit, relative });
+    }
+    return entry;
+}
+
+// The one reading of a path: forward slashes, no drive letter, absolute. ".." inside a name stays as it is.
+const slashes = (file) => file.replace(/\\/g, "/").replace(/^[A-Za-z]:/, "");
+
+function absolute(file, base) {
+    const piece = slashes(file);
+    const abs = piece.startsWith("/") ? piece : `${base}/${piece}`;
+    // resolve only what needs it: it is the slow part on large output
+    return abs[0] !== "/" || UNTIDY.test(abs) ? path.posix.resolve("/", abs) : abs;
+}
+
+// Is this one path denied? Fails closed on the roots and on anything unreadable, and folds case everywhere.
+function isDenied(file, privacy) {
+    try {
+        const { root, hit, relative } = compiled(privacy);
+        const abs = absolute(file, "/");
+        return abs === "/" || abs === root || hit(relative(abs));
+    }
+    catch {
+        return true;
+    }
+}
+
+// matcher(candidate, base) -> boolean. Unlike isDenied, the root folders themselves are not denied.
+function matcher(privacy) {
+    const { root, hit, relative } = compiled(privacy);
+    const memo = new Map(); // only long tokens are costly enough to remember
+    const test = (file, base) => {
+        // shortcut: only the tail of an over-long token is checked (NAME_MAX is 255), raise if real paths are longer
+        const piece = file.length > MAX_PATH ? file.slice(-MAX_PATH) : file;
+        const abs = absolute(piece, base);
+        return abs !== "/" && abs !== root && hit(relative(abs));
+    };
+    return (file, base) => {
+        if (file.length <= 200)
+            return test(file, base);
+        const key = base + "\0" + file;
+        let known = memo.get(key);
+        if (known === undefined)
+            memo.set(key, known = test(file, base));
+        return known;
+    };
+}
+
+const isGlobText = (s) => /[*?[]|\{[^{}]{0,200},/.test(s);
+const BRACE = /\{([^{}]{0,200},[^{}]{0,200})\}/;
+const MAX_EXPANSIONS = 64;
+
+// {a,b} the way the shell expands it; null when there are too many results.
+function expand(word) {
+    const list = [word];
+    for (let i = 0; i < list.length;) {
+        const m = BRACE.exec(list[i]);
+        if (!m) {
+            i += 1;
+            continue;
+        }
+        const [head, tail] = [list[i].slice(0, m.index), list[i].slice(m.index + m[0].length)];
+        list.splice(i, 1, ...m[1].split(",").map((part) => head + part + tail));
+        if (list.length > MAX_EXPANSIONS)
+            return null;
+    }
+    return list;
+}
+
+// One path segment of a glob. A leading wildcard does not match a dot file in a shell.
+function segment(glob) {
+    const source = glob.replace(/\*+|\?|\[[^\]]*\]|[.+^${}()|[\]\\]/g, (t) => t[0] === "*" ? ".*" : t === "?" || t.length > 1 ? "." : "\\" + t);
+    const re = new RegExp(`^${source}$`, "i");
+    const wild = /^[*?]/.test(glob);
+    return (name) => !(wild && name.startsWith(".")) && re.test(name);
+}
+
+// Denied files whose folder is harmless on its own, so "folder/*" has to be tried against them.
+const PATH_SAMPLES = [".docker/config.json", ".config/gh/hosts.yml", "proc/self/environ"].map((p) => p.split("/"));
+
+function oneGlobDenies(piece, base, denied) {
+    // as written first: "?" and "[id]" are also ordinary characters in a file name
+    if (denied(piece, base))
+        return true;
+    if (!isGlobText(piece))
+        return false;
+    const bare = piece.replace(/[*?]|\[[^\]]*\]?/g, "");
+    if (bare !== "" && bare !== "." && !bare.endsWith("/") && denied(bare, base))
+        return true;
+    const parts = piece.split("/");
+    const name = parts[parts.length - 1];
+    if (name.length > 100)
+        return false;
+    // anything inside a denied folder: ~/.ssh/*, secrets/*.json
+    const folder = parts.slice(0, -1).join("/").replace(/^(?:\*\*\/)+/, "");
+    if (folder !== "" && !isGlobText(folder) && isGlobText(name) && denied(folder + "/x", base))
+        return true;
+    // at least one segment must be spelled out, so "*/*/*" stays allowed
+    if (PATH_SAMPLES.some((sample) => parts.length >= sample.length
+        && parts.slice(-sample.length).every((part, i) => part.length <= 100 && segment(part)(sample[i]))
+        && parts.slice(-sample.length).some((part, i) => part === sample[i])))
+        return true;
+    // two literal letters or digits (one after a dot), or "*" and "foo.*" would deny everything
+    if (name.replace(/\[[^\]]*\]?/g, "").replace(/[^A-Za-z0-9]/g, "").length < (name.startsWith(".") ? 1 : 2))
+        return false;
+    const matches = segment(name);
+    // data-file samples only for a literal start, or "*.json" would be denied
+    return SAMPLES.some(matches) || (!/^[*?]/.test(name) && DATA_SAMPLES.some(matches));
+}
+
+// Could this shell or tool glob expand to a denied file?
+function globDenies(piece, base, denied) {
+    const words = expand(piece);
+    return words === null || words.some((word) => oneGlobDenies(word, base, denied));
+}
+
+const MAX_PIECES = 50000;
+const MAX_BASES = 8;
+const PATH_KEYS = /^(?:.*paths?|glob|file|file_?names?|args|argv|arguments|target_?file|uri|paths|files|dir|directory|folder|cwd)$/;
+// Shell text, whatever the tool is called.
+const COMMAND_KEYS = /^(?:command|commands|cmd|code|script|shell_command|cmdline|command_?line)$/;
+// Code, not a file: without this every grep for process.env would be withheld.
+const ENV_OBJECT = /^(?:!|\+|\.\.\.)*(?:(?:process|import\.meta|Deno)\.env(?:\??\.\w+)*|os\.environ|self\.env\.\w+)(?:\[\w*\]?)?[?!]?$/;
+// os.environ and self.env.x were withheld as file names before, so reading them as files still is.
+const ENV_FILE_READ = /(?:^|[\s;|&(])(?:cat|head|tail|less|more|source|cp|scp)[ \t]+(?:(?:-\S+|\d+)[ \t]+){0,4}["']?(?:os\.environ|self\.env\.)/;
+
+function deniedCommand(command, cwd, denied) {
+    const split = (t) => t.split(/[\s"'`=:;|&<>(),{}]+/).filter(Boolean);
+    const words = split(command);
+    const bases = [cwd];
+    for (let i = 0; i + 1 < words.length && bases.length < MAX_BASES; i++) {
+        if ((words[i] === "cd" || words[i] === "pushd" || words[i] === "-C") && !/[$*?[\\]/.test(words[i + 1]))
+            bases.push(path.posix.resolve("/", bases[bases.length - 1], words[i + 1]));
+    }
+    if (bases.length === MAX_BASES)
+        return true; // more folders than are followed: fail closed
+    // Also with the quotes taken out: the shell joins .e"n"v into one name.
+    const braced = command.split(/[\s"'`=:;|&<>()]+/).filter((w) => w.length <= 500 && BRACE.test(w));
+    const pieces = new Set([...words, ...split(command.replace(/["']/g, "")), ...braced]);
+    if (pieces.size > MAX_PIECES)
+        return true; // too much to inspect: fail closed
+    // bound the work: every piece is joined to every folder
+    if (pieces.size * bases.reduce((n, b) => n + b.length, 0) > 2e7)
+        return true;
+    const readsEnvFile = ENV_FILE_READ.test(command);
+    for (let piece of pieces) {
+        piece = piece.replace(/^@/, "").replace(/\\/g, "");
+        if (piece === "" || (ENV_OBJECT.test(piece) && !(readsEnvFile && /os\.|self\./.test(piece))))
+            continue;
+        for (const base of bases) {
+            if (globDenies(piece, base, denied))
+                return true;
+        }
+    }
+    return false;
+}
+
+function deniedPath(value, cwd, denied) {
+    let file = slashes(value.trim());
+    if (/^file:\/\//i.test(file))
+        file = slashes(decodeURIComponent(file.slice(7)));
+    return globDenies(file, cwd, denied);
+}
+
+// The value of a command-like key: text or an argv list. Any other shape cannot be checked.
+function deniedRun(value, cwd, denied) {
+    if (value === undefined || value === null)
+        return false;
+    if (Array.isArray(value))
+        return deniedCommand(value.filter((v) => typeof v === "string").join(" "), cwd, denied); // objects are walked
+    return typeof value !== "string" || deniedCommand(value, cwd, denied);
+}
+
+function deniedInput(name, input, cwd, denied) {
+    let nodes = 0;
+    const walk = (v, isPath, depth) => {
+        if ((nodes += 1) > MAX_PIECES || depth > MAX_DEPTH)
+            return true; // cannot inspect everything: fail closed
+        if (typeof v === "string")
+            return isPath && deniedPath(v, cwd, denied);
+        if (v === null || typeof v !== "object")
+            return false;
+        return Object.entries(v).some(([k, child]) => {
+            const key = k.toLowerCase();
+            return (COMMAND_KEYS.test(key) && deniedRun(child, cwd, denied))
+                || walk(child, (isPath && Array.isArray(v)) || PATH_KEYS.test(key) || (name === "Glob" && key === "pattern"), depth + 1);
+        });
+    };
+    return walk(input, false, 0);
+}
+
+// True when a tool call names a denied file. Any failure counts as denied.
+function deniedInCall(name, input, cwd, privacy) {
+    try {
+        // a string or number where the tool takes an object: nothing can be checked
+        if (input !== undefined && input !== null && typeof input !== "object")
+            return true;
+        return deniedInput(name, input, typeof cwd === "string" && cwd ? cwd : "/", matcher(privacy));
+    }
+    catch {
+        return true;
+    }
+}
+
+const CONTENT_LINE = /^\d{1,9}[:-]/;
+
+// Paths that this line attributes content to.
+function contentSources(line, next) {
+    const found = [];
+    const json = /^\{"type":"(?:match|context)","data":\{"path":\{"text":("(?:[^"\\]|\\.){0,2000}")/.exec(line);
+    if (json)
+        return [JSON.parse(json[1])];
+    const header = /^(?:---|\+\+\+|rename (?:from|to)|diff(?= -)) (.*)$/.exec(line);
+    if (header) {
+        const words = line.startsWith("diff ") ? header[1].split(" ").filter((w) => !w.startsWith("-")) : [header[1].split("\t")[0]];
+        for (const word of words)
+            found.push(word.replace(/^"|"$/g, "").replace(/^[ab]\//, ""));
+        return found.filter((p) => p !== "/dev/null");
+    }
+    const banner = /^==> (.*) <==$/.exec(line);
+    if (banner)
+        return [banner[1]];
+    // grep "path:text" and "path:12:text"; a lone "dir:" heading has no content
+    const colon = line.indexOf(":");
+    if (colon > 0 && colon < line.length - 1)
+        found.push(line.slice(0, colon));
+    // git grep REV prints "HEAD:path:text"
+    const second = colon > 0 ? line.indexOf(":", colon + 1) : -1;
+    if (second > colon + 1 && line[colon + 1] !== " ")
+        found.push(line.slice(colon + 1, second));
+    // grep context "path-12-text"
+    const context = /-\d{1,9}-/g;
+    for (let i = 0, m; i < 4 && (m = context.exec(line)); i++)
+        found.push(line.slice(0, m.index));
+    // ripgrep heading: the path alone, then numbered lines
+    if (CONTENT_LINE.test(next))
+        found.push(line);
+    // a sentence that merely mentions a file is not a path
+    return found.filter((p) => p !== "" && (p.includes("/") || !p.includes(" ")));
+}
+
+// True when output holds lines from a denied file. A bare listing of its name is not a leak.
+function deniedInOutput(text, cwd, privacy) {
+    try {
+        const denied = matcher(privacy);
+        const base = typeof cwd === "string" && cwd ? cwd : "/";
+        const lines = String(text).split("\n");
+        for (let i = 0; i < lines.length; i++) {
+            // shortcut: paths are looked for in the first 4096 characters of a line
+            if (lines[i] === "")
+                continue;
+            const line = lines[i].slice(0, 4096).replace(/\r$/, "").replace(/\x1b\[[\d;]{0,20}[A-Za-z]/g, "");
+            if (contentSources(line, lines[i + 1] ?? "").some((p) => denied(p, base)))
+                return true;
+        }
+        return false;
+    }
+    catch {
+        return true;
+    }
+}
+
+module.exports = { WITHHELD, scrubStrict, scrubValueStrict, isDenied, deniedInCall, deniedInOutput };
