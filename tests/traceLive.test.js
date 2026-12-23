@@ -192,12 +192,13 @@ test("one slow build is still followed; two in a row are not", () => {
 
 test("builds are timed by a clock that a change of the system time does not move", async () => {
     const root = mkTemp("mm-live-");
-    const [date, perf] = [Date.now, performance.now];
+    const [date, perf] = [Date.now, performance];
     try {
         const file = f.writeSession(root, [f.prompt("one")]);
         let [jumped, waited] = [0, 0];
         Date.now = () => date() + jumped;
-        performance.now = () => perf.call(performance) + waited;
+        // The whole object: Node 18 does not let its now() be replaced.
+        globalThis.performance = { now: () => perf.now() + waited };
         const live = await followTrace(file, async () => {
             jumped += 3600000; // The system time jumps during each build.
             return {};
@@ -210,7 +211,7 @@ test("builds are timed by a clock that a change of the system time does not move
         assert.deepEqual([state.version, state.reason], [2, null]);
     }
     finally {
-        [Date.now, performance.now] = [date, perf];
+        [Date.now, globalThis.performance] = [date, perf];
         rmTemp(root);
     }
 });
