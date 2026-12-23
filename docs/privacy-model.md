@@ -95,7 +95,9 @@ Secrets are scrubbed with `scrubSecrets` plus stricter rules for `trace`. Scrubb
 - some tool-specific options, such as `redis-cli -a` or `zip -P`
 - a secret with no name next to it and no known token shape
 - `cat .*`
-- `rg --heading` output without line numbers
+- `-C` with a folder given as a wildcard or variable, or named with one to three digits
+- a file name built from a variable, an escape such as `\x20`, or a wildcard in the middle (`cat private*notes.txt`), when only your own rule covers it
+- `rg --heading` output without line numbers, and headings or `rg --json` output for a name with a space, such as `my prod.env`
 - a renamed or linked copy of a denied file, or a script that prints secrets without naming a file
 - text repeating a denied file elsewhere, such as replies and subagent results: it is only scrubbed
 
@@ -103,6 +105,7 @@ Secrets are scrubbed with `scrubSecrets` plus stricter rules for `trace`. Scrubb
 
 - most `UPPERCASE=value` settings of 8 or more characters, and words after `token:` or `password:`
 - any command that names `.env`, `secrets` or `credentials` as a word, even in a commit message, search pattern or exclude: `git commit -m "rotate secrets"` is withheld
+- output with a line like `Fixed in .env:3: text`, because it looks like a search result
 - if you deny an ordinary source file, other attached code that shares lines with it
 
 ## Tool-input scrubbing (`full` mode)
