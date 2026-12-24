@@ -28,7 +28,9 @@ Settings are saved to $DATA/config.jsonc
 Press Enter to keep the current value [shown in brackets]
 ```
 
-Read the current config from `$DATA/config.jsonc` (use defaults if the file is missing; if it exists but cannot be read or parsed, or is not a JSON object, say so and stop without saving). With `--reset`, do not use the current file: start from defaults, even if it is broken.
+Before asking anything, with `--reset` too, check whether `$DATA/config.jsonc` is a symlink (`test -L`). If it is, say that the file is a link, that the user should edit the file it points to or replace the link with a regular file, and stop.
+
+Read the current config from `$DATA/config.jsonc` (use defaults if the file is missing; if it exists but cannot be read or parsed, is not a JSON object, has a `read`, `write` or `write.targets` that is not an object, or has a `read.denyGlobs`, `write.allow` or `write.deny` that is not a list of at most 100 strings of 1 to 256 characters, or has a `write.targets.agents`, `write.targets.skills`, `read.trackCursor`, `read.trackCodex` or `read.mistakeTracking` that is not `true` or `false`, or a `read.transcripts` other than `full`, `redacted` or `off`, say so and stop without saving; saving would drop those settings). With `--reset`, do not use the current file: start from defaults, even if it is broken.
 
 Ask each question in order. For each, show the current value in brackets. Accept Enter to keep it.
 
@@ -83,6 +85,7 @@ Deny-read globs — file patterns to never read (current list below)
 Add a pattern (or Enter to skip): 
 Remove a pattern by number (or Enter to skip): 
 ```
+At most 100 patterns of 1 to 256 characters are accepted; otherwise say so and ask again.
 Mention that these patterns also apply to `trace`, which withholds matching files.
 
 After all questions, show a summary diff of changes and ask:
@@ -90,7 +93,7 @@ After all questions, show a summary diff of changes and ask:
 Save these settings? [Y/n] 
 ```
 
-On confirm: write the updated config to `$DATA/config.jsonc` using `node "$ROOT/dist/index.js" config-write '<json>'`.
+On confirm: write the updated config to `$DATA/config.jsonc` using `node "$ROOT/dist/index.js" config-write '<json>'`. If the command fails, show its message and stop without reporting the settings as saved.
 
 **7. Cross-tool installation** (optional)
 

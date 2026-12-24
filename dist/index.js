@@ -68,7 +68,7 @@ async function runConfigWrite(json) {
     if (json.length > 64 * 1024) {
         throw new Error("config-write payload too large (max 64KB)");
     }
-    const { writeConfig, mergeWithDefaults } = await Promise.resolve().then(() => __importStar(require("./config.js")));
+    const { writeConfig, mergeWithDefaults, assertValidPayload } = await Promise.resolve().then(() => __importStar(require("./config.js")));
     let parsed;
     try {
         parsed = JSON.parse(json);
@@ -76,6 +76,7 @@ async function runConfigWrite(json) {
     catch {
         throw new Error("Invalid JSON for config-write");
     }
+    assertValidPayload(parsed);
     const validated = mergeWithDefaults(parsed);
     writeConfig(DATA_ROOT, validated);
     console.log("Config saved.");
@@ -213,6 +214,8 @@ async function main() {
                 await runConfigSet(args[0], args[1]);
                 break;
             case "config-write":
+                if (args[0] === undefined)
+                    throw new Error("Usage: config-write <json>");
                 await runConfigWrite(args[0]);
                 break;
             case "feedback-add":
@@ -293,7 +296,7 @@ async function main() {
     catch (err) {
         logError(command ?? "unknown", err);
         // Say why nothing changed; the log alone is invisible to whoever ran the command
-        if (command === "config-set") {
+        if (command === "config-set" || command === "config-write") {
             console.error(err.message);
         }
         if (command === "session-start" || command === "session-end") {

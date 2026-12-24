@@ -217,10 +217,12 @@ for (const args of [[], ["warmupSessions"]]) {
   });
 }
 
-test("config-set still accepts an explicit empty string value", () => {
-  withCustomConfig((root) => {
-    assert.equal(runCli(root, "config-set", "read.scope", "").status, 0);
-    assert.equal(loadConfig(root).read.scope, DEFAULTS.read.scope);
+test("config-set treats an explicit empty string as a value, not a missing argument", () => {
+  withCustomConfig((root, file) => {
+    const r = runCli(root, "config-set", "read.scope", "");
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /^read\.scope /);
+    assert.equal(fs.readFileSync(file, "utf8"), CUSTOM_LISTS);
   });
 });
 
@@ -229,7 +231,7 @@ test("setConfigValue refuses a dangling config.jsonc symlink and keeps the link"
     const target = path.join(root, "gone.jsonc");
     fs.rmSync(file);
     fs.symlinkSync(target, file);
-    assert.throws(() => setConfigValue(root, "warmupSessions", "9"), /Cannot read config\.jsonc in the data folder \(ENOENT\)/);
+    assert.throws(() => setConfigValue(root, "warmupSessions", "9"), /config\.jsonc in the data folder is a link/);
     assert.ok(fs.lstatSync(file).isSymbolicLink());
     assert.equal(fs.readlinkSync(file), target);
   });
@@ -265,5 +267,226 @@ test("setConfigValue keeps glob lists that sit exactly on the limits", () => {
     const cfg = loadConfig(root);
     assert.equal(cfg.warmupSessions, 9);
     assert.deepEqual([cfg.read.denyGlobs, cfg.write.allow, cfg.write.deny], [globs, globs, globs]);
+  });
+});
+
+const FULL_PAYLOAD = JSON.stringify({ ...DEFAULTS, warmupSessions: 12 });
+
+for (const [label, payload, message] of [
+  ["a string", '"private-value"', /^The config-write payload is not a JSON object\. Nothing was written\.$/],
+  ["an array", "[]", /is not a JSON object/],
+  ["null", "null", /is not a JSON object/],
+  ["a string read", '{"read":"private-value"}', /^read in the config-write payload must be an object\. Nothing was written\.$/],
+  ["a list write", '{"write":[]}', /^write in the config-write payload must be an object/],
+  ["a list write.targets", '{"write":{"targets":[]}}', /^write\.targets in the config-write payload/],
+  ["a string read.denyGlobs", '{"read":{"denyGlobs":"private/**"}}', /^read\.denyGlobs in the config-write payload must be a list/],
+  ["a non-string write.allow entry", '{"write":{"allow":[7]}}', /^write\.allow in the config-write payload/],
+  ["a null write.deny", '{"write":{"deny":null}}', /^write\.deny in the config-write payload/],
+]) {
+  test(`config-write refuses ${label}, says why, and writes nothing`, () => {
+    withCustomConfig((root, file) => {
+      const r = runCli(root, "config-write", payload);
+      assert.equal(r.status, 1);
+      assert.equal(r.stdout, "");
+      assert.match(r.stderr.trim(), message);
+      assert.ok(!r.stderr.includes("private"));
+      assert.equal(fs.readFileSync(file, "utf8"), CUSTOM_LISTS);
+    });
+  });
+}
+
+test("config-write with no argument prints usage and writes nothing", () => {
+  withCustomConfig((root, file) => {
+    const r = runCli(root, "config-write");
+    assert.equal(r.status, 1);
+    assert.equal(r.stdout, "");
+    assert.equal(r.stderr.trim(), "Usage: config-write <json>");
+    assert.equal(fs.readFileSync(file, "utf8"), CUSTOM_LISTS);
+  });
+});
+
+for (const [label, payload, warmup] of [["a full wizard payload", FULL_PAYLOAD, 12], ["an empty object", "{}", DEFAULTS.warmupSessions]]) {
+  test(`config-write saves ${label} over a broken file`, () => {
+    withCustomConfig((root, file) => {
+      fs.writeFileSync(file, TRAILING_COMMA, "utf8");
+      const r = runCli(root, "config-write", payload);
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.stdout.trim(), "Config saved.");
+      assert.equal(loadConfig(root).warmupSessions, warmup);
+    });
+  });
+}
+
+// The target lives in another folder, as with a dotfiles checkout.
+function withLinkedConfig(fn) {
+  withCustomConfig((root, file) => {
+    const elsewhere = mkTemp("mm-cfg-target-");
+    const target = path.join(elsewhere, "shared.jsonc");
+    try {
+      fs.writeFileSync(target, CUSTOM_LISTS, "utf8");
+      fs.rmSync(file);
+      fs.symlinkSync(target, file);
+      fn({ root, file, target, elsewhere });
+    } finally {
+      rmTemp(elsewhere);
+    }
+  });
+}
+
+const LINK_MESSAGE = "config.jsonc in the data folder is a link. Nothing was changed; edit the file it points to, or replace the link with a regular file.";
+const FOREIGN = '{ "permissions": { "deny": ["Read(private)"] }, "hooks": {} }\n';
+
+for (const [label, content] of [["a config", CUSTOM_LISTS], ["a foreign JSON file", FOREIGN], ["a broken file", TRAILING_COMMA], ["nothing", null]]) {
+  for (const args of [["config-set", "warmupSessions", "9"], ["config-write", FULL_PAYLOAD]]) {
+    test(`${args[0]} refuses a config.jsonc link to ${label} and changes nothing`, () => {
+      withLinkedConfig(({ root, file, target }) => {
+        if (content === null) fs.rmSync(target);
+        else fs.writeFileSync(target, content, "utf8");
+        const r = runCli(root, ...args);
+        assert.equal(r.status, 1);
+        assert.equal(r.stdout, "");
+        assert.equal(r.stderr.trim(), LINK_MESSAGE);
+        assert.equal(fs.readlinkSync(file), target);
+        if (content === null) assert.ok(!fs.existsSync(target));
+        else assert.equal(fs.readFileSync(target, "utf8"), content);
+      });
+    });
+  }
+}
+
+test("loadConfig still reads through a config.jsonc link", () => {
+  withLinkedConfig(({ root }) => {
+    assert.deepEqual(loadConfig(root).read.denyGlobs, ["private/**"]);
+  });
+});
+
+test("config-set and config-write work in a data folder reached through a linked parent", () => {
+  withCustomConfig((root) => {
+    const linked = `${root}-link`;
+    fs.symlinkSync(root, linked);
+    try {
+      assert.equal(runCli(linked, "config-set", "warmupSessions", "9").status, 0);
+      assert.equal(runCli(linked, "config-write", FULL_PAYLOAD).status, 0);
+      assert.equal(loadConfig(root).warmupSessions, 12);
+    } finally {
+      fs.unlinkSync(linked);
+    }
+  });
+});
+
+test("config-write gives fixed text when config.jsonc is a directory", () => {
+  withCustomConfig((root, file) => {
+    fs.rmSync(file);
+    fs.mkdirSync(file);
+    const r = runCli(root, "config-write", FULL_PAYLOAD);
+    assert.equal(r.status, 1);
+    assert.equal(r.stderr.trim(), "config.jsonc in the data folder is not a regular file. Nothing was changed.");
+  });
+});
+
+test("migration does not copy settings through a dangling config.jsonc link", () => {
+  withLinkedConfig(({ root: data, file, target }) => {
+    // Nested, so other tests' temp folders are not siblings the migration would scan
+    const base = mkTemp("mm-cfg-plugin-");
+    const plugin = path.join(base, "plugin");
+    try {
+      fs.mkdirSync(plugin);
+      fs.rmSync(target);
+      fs.writeFileSync(path.join(plugin, "config.jsonc"), CUSTOM_LISTS, "utf8");
+      const r = spawnSync(process.execPath, [path.join(__dirname, "..", "dist", "index.js"), "feedback-list"], {
+        env: { ...process.env, CLAUDE_PLUGIN_ROOT: plugin, CLAUDE_PLUGIN_DATA: data, HOME: data },
+        encoding: "utf8",
+      });
+      assert.equal(r.status, 0, r.stderr);
+      assert.ok(fs.existsSync(path.join(data, ".migrated")));
+      assert.ok(!fs.existsSync(target));
+      assert.equal(fs.readlinkSync(file), target);
+    } finally {
+      rmTemp(base);
+    }
+  });
+});
+
+for (const [key, value] of [
+  ["write.targets.agents", "0"],
+  ["write.targets.skills", "no"],
+  ["write.targets.claudeMd", "yes"],
+  ["read.transcripts", "Off"],
+  ["read.trackCursor", "no"],
+  ["read.trackCodex", "False"],
+  ["read.mistakeTracking", "off"],
+  ["read.scope", "all"],
+  ["read.cursorRoot", "/"],
+  ["improve.skipNeverInvoked", "1"],
+  ["warmupSessions", "999"],
+  ["flagThreshold", "high"],
+  ["mode", "auto"],
+  ["read.transcript", "off"],
+  ["constructor", "1"],
+]) {
+  test(`config-set refuses ${key}=${value}, names the key and writes nothing`, () => {
+    withCustomConfig((root, file) => {
+      assert.throws(() => setConfigValue(root, key, value), (err) => err.message.startsWith(`${key} `) && /Nothing was changed/.test(err.message));
+      assert.equal(fs.readFileSync(file, "utf8"), CUSTOM_LISTS);
+    });
+  });
+}
+
+for (const [key, value, expected] of [
+  ["write.targets.claudeMd", "true", "both"],
+  ["write.targets.claudeMd", "false", false],
+  ["write.targets.claudeMd", "local", "local"],
+  ["write.targets.agents", "false", false],
+  ["read.transcripts", "off", "off"],
+  ["warmupSessions", "50", 50],
+  ["flagThreshold", "0", 0],
+  ["mode", "suggest", "suggest"],
+]) {
+  test(`config-set saves ${key}=${value}`, () => {
+    withCustomConfig((root) => {
+      setConfigValue(root, key, value);
+      assert.equal(key.split(".").reduce((o, k) => o[k], loadConfig(root)), expected);
+    });
+  });
+}
+
+for (const [name, payload] of [
+  ["write.targets.agents", { write: { targets: { agents: "false" } } }],
+  ["write.targets.skills", { write: { targets: { skills: 0 } } }],
+  ["read.trackCursor", { read: { trackCursor: "no" } }],
+  ["read.trackCodex", { read: { trackCodex: null } }],
+  ["read.mistakeTracking", { read: { mistakeTracking: "false" } }],
+  ["read.transcripts", { read: { transcripts: "Off" } }],
+]) {
+  test(`a wrong-typed ${name} is refused in the file and in a config-write payload`, () => {
+    withCustomConfig((root, file) => {
+      const content = JSON.stringify(payload);
+      const w = runCli(root, "config-write", content);
+      assert.equal(w.status, 1);
+      assert.ok(w.stderr.startsWith(`${name} in the config-write payload must be `), w.stderr);
+      assert.equal(fs.readFileSync(file, "utf8"), CUSTOM_LISTS);
+      fs.writeFileSync(file, content, "utf8");
+      assert.throws(() => setConfigValue(root, "warmupSessions", "9"), (err) =>
+        err.message.startsWith(`${name} in config.jsonc in the data folder must be `));
+      assert.equal(fs.readFileSync(file, "utf8"), content);
+    });
+  });
+}
+
+test("loadConfig logs fixed text for a parse failure, never the file's contents", () => {
+  withCustomConfig((root, file) => {
+    fs.writeFileSync(file, '{ "private-value": nope }', "utf8");
+    assert.deepEqual(loadConfig(root), DEFAULTS);
+    const log = fs.readFileSync(path.join(root, "data", "hook-errors.log"), "utf8");
+    assert.match(log, /^\[[^\]]+\] load-config: config\.jsonc is not valid JSON; using defaults\n$/);
+  });
+});
+
+test("loadConfig still logs the real error for a file it cannot read", () => {
+  withCustomConfig((root, file) => {
+    fs.rmSync(file);
+    fs.mkdirSync(file);
+    loadConfig(root);
+    assert.match(fs.readFileSync(path.join(root, "data", "hook-errors.log"), "utf8"), /load-config: EISDIR/);
   });
 });
