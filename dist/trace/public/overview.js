@@ -1,16 +1,28 @@
 "use strict";
-// Asks for the overview once and, when the server has one, puts the chip above the step list.
+// Asks for the overview and, when the server has one, puts the chip above the step list.
 (() => {
     const page = globalThis.tracePage;
-    const { byId, el, note, count, plural, clock, load, failure, drawTree, drawDie, drawCallout, stateWords } = page;
+    const { byId, el, note, count, plural, clock, load, settle, failure, drawTree, drawDie, drawCallout, cutNote,
+        stateWords } = page;
     const MINUTE = 60000;
+    const MAX_GOAL = 300;
+    let root; // The section, once there is something to show.
+    let said; // The failure it shows, so that a retry that fails the same way is not announced again.
 
     // Made only when there is something to show, so without an overview the page has the markup it always had.
     function mount(...children) {
-        const root = el("section", "", ...children);
-        root.id = "overview";
-        root.setAttribute("aria-label", "Agents and chip");
-        byId("improve").before(root);
+        if (!root) {
+            root = el("section", "");
+            root.id = "overview";
+            root.setAttribute("aria-label", "Agents and chip");
+            byId("improve").before(root);
+        }
+        root.replaceChildren(...children);
+    }
+
+    function unmount() {
+        root?.remove();
+        root = undefined;
     }
 
     // A box that scrolls must be reachable by keyboard, with a name.
@@ -23,12 +35,13 @@
 
     function goalBar(overview, agents) {
         const chip = globalThis.metamorphChip;
-        const goal = chip.text(overview.session?.goal, 300);
-        const running = overview.session?.running;
+        const goal = chip.text(overview.session?.goal, MAX_GOAL);
+        // false means only that it is not known to be running.
+        const running = overview.session?.running === true ? "running" : "status unknown";
         return el("div", "ov-goal", el("h2", "", "Goal"),
             el("p", "ov-goal-text", goal ? `"${goal}"` : "unknown"),
-            el("p", "ov-goal-facts", running === true ? "running" : running === false ? "not running" : "status unknown",
-                " · ", plural(agents, "agent")));
+            el("p", "ov-goal-facts", running, " · ", plural(agents, "agent")),
+            cutNote(overview.session?.goal, MAX_GOAL));
     }
 
     // Rows in the order of the tree.
@@ -62,26 +75,35 @@
             bar.style.left = percent(span.start - first);
             bar.style.width = percent((over ? span.end : first + length) - span.start);
             const minutes = Math.round((span.end - span.start) / MINUTE);
-            const took = over ? (minutes < 1 ? "under 1 min" : `${count(minutes)} min`)
+            const long = () => `${count(Math.floor(minutes / 60))} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
+            const took = over ? (minutes < 1 ? "under 1 min" : minutes < 60 ? `${minutes} min` : long())
                 : node.status === "running" ? "still running" : "end not known";
             return el("li", "ov-span", name, el("span", "ov-track", bar),
                 el("span", "ov-when", `${clock(span.from)}, ${took}`));
         };
         return el("div", "ov-timeline", el("h2", "", "Timeline"), note("Times are an estimate from the logs."),
-            scrolls(el("ul", "ov-list", ...flat(nodes).map(row)), "Timeline rows"));
+            scrolls(el("div", "ov-rows", el("ul", "ov-list", ...flat(nodes).map(row))), "Timeline rows"));
     }
 
     function draw(data) {
         const chip = globalThis.metamorphChip;
-        // No such route (version 1), or a refused token: the page stays as it was.
-        if (data instanceof Error) {
-            if (data.status === 404 || data.status === 401)
-                return;
-            mount(failure("the overview", data));
+        // A refused token: the banner says so.
+        if (data instanceof Error && data.status === 401)
+            return;
+        // Any other failure but "no such route" is asked again.
+        settle("overview", data, page.overview);
+        if (data instanceof Error && data.status !== 404) {
+            if (said !== data.message) {
+                said = data.message;
+                mount(failure("the overview", data));
+            }
             return;
         }
-        if (data?.version !== 1 || !chip.agentsOf(data).some((a) => a.id === "main"))
+        // No such route (version 1), or no overview: the page stays as it was.
+        if (data instanceof Error || data?.version !== 1 || !chip.agentsOf(data).some((a) => a.id === "main")) {
+            unmount();
             return;
+        }
 
         let scene;
         let die;
@@ -96,6 +118,7 @@
             for (const [name, cell] of die.buttons)
                 cell.setAttribute("aria-pressed", String(name === id));
             callout.replaceChildren(...drawCallout(data, scene, id));
+            callout.scrollTop = 0;
             const { name, value, sentence } = scene.blocks.find((b) => b.id === id);
             live.textContent = `${scene.label}, ${name}: ${value}. ${sentence}`;
         }
@@ -112,14 +135,20 @@
         const nodes = chip.treeOf(data);
         const tree = drawTree(nodes, pickAgent);
         const notices = (Array.isArray(data.notices) ? data.notices : []).map((n) => chip.text(n, 300)).filter(Boolean);
-        mount(goalBar(data, chip.agentsOf(data).length), scrolls(el("ul", "ov-list ov-notices muted", ...notices.map((n) => el("li", "ov-notice", n))), "Notices"),
+        const noticeBox = notices.length > 0 && scrolls(el("div", "ov-notices muted",
+            el("ul", "ov-list", ...notices.map((n) => el("li", "ov-notice", n)))), "Notices");
+        mount(...[goalBar(data, chip.agentsOf(data).length), noticeBox,
             el("div", "ov-grid",
                 el("nav", "ov-agents", el("h2", "", "Agents"), tree.list),
                 callout, stage),
-            timeline(data, nodes), note("The steps below are the main agent's."), live);
+            timeline(data, nodes), note("The steps below are the main agent's."), live].filter(Boolean));
         pickAgent("main");
         live.textContent = "";
         document.body.className = "ov-on";
+        // The overview goes in above the step list; keys must not move a selection that is off the screen.
+        const list = byId("steps");
+        if (document.activeElement === list)
+            list.blur();
     }
 
     page.overview = () => load("overview", "/api/overview", draw);

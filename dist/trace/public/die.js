@@ -28,14 +28,17 @@
             const art = svg("svg", { viewBox: "0 0 100 100", preserveAspectRatio: "none", "aria-hidden": "true" });
             art.append(...block.marks.flatMap(pieces));
             const value = block.number === null ? "unknown" : block.number.toLocaleString("en-US");
+            // Short in the block, in full in the callout.
+            const seen = block.number === null ? "unknown" : short(block.number);
             const cell = button("ov-cell", el("span", "ov-cell-head",
-                el("span", "ov-cell-name", block.name), " ", // Short in the block, in full in its name and the callout.
-                el("span", "ov-cell-value", block.number === null ? "unknown" : short(block.number))), art);
+                el("span", "ov-cell-name", block.name), " ", el("span", "ov-cell-value", seen)), art);
             cell.dataset.block = block.id;
             const [left, top, width, height] = block.at;
             // Set through the object, which the page's policy allows; a style attribute it would not.
             Object.assign(cell.style, { left: `${left}%`, top: `${top}%`, width: `${width}%`, height: `${height}%` });
-            cell.setAttribute("aria-label", `${block.name}: ${value}. ${block.sentence}`);
+            // The name starts with the words on the button, so that saying them finds it.
+            const full = seen === value ? "" : ` (${value})`;
+            cell.setAttribute("aria-label", `${block.name} ${seen}${full}. ${block.sentence}`);
             cell.addEventListener("click", () => pick(block.id));
             buttons.set(block.id, cell);
             return cell;

@@ -11,7 +11,8 @@ body.ov-on { display: block; height: auto; }
 #overview :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .ov-list, .ov-tree ul { list-style: none; margin: 0; padding: 0; }
 /* Log text stays in its own box: direction marks and stacked accents can't reach past it. */
-.ov-name, .ov-notice, .ov-path, .ov-sentence, .ov-goal-text, .ov-report p, .ov-line p { unicode-bidi: isolate;
+.ov-name, .ov-notice, .ov-path, .ov-sentence, .ov-goal-text, .ov-warning, .ov-report p, .ov-line p {
+  unicode-bidi: isolate;
   overflow-wrap: anywhere; overflow: hidden; }
 .ov-path { display: inline-block; max-width: 100%; vertical-align: bottom; }
 .ov-notices { max-height: 5em; overflow: auto; margin-top: 4px; }
@@ -51,9 +52,11 @@ body.ov-on { display: block; height: auto; }
 .ov-file, .ov-line { padding: 6px 0; border-top: 1px solid var(--hair); }
 .ov-path { font: 12px var(--mono); }
 .ov-line p { font-size: 13px; }
-#overview .ov-toggle { margin-top: 4px; padding: 1px 8px; font-size: 12px; }
+#overview .ov-toggle { min-height: 24px; margin-top: 4px; padding: 1px 8px; font-size: 12px; }
 .ov-report { margin-top: 6px; padding-left: 8px; border-left: 1px solid var(--line); }
-.ov-report p:last-child { white-space: pre-wrap; }
+.ov-words { white-space: pre-wrap; }
+.ov-own { padding: 6px 0; border-top: 1px solid var(--hair); }
+.ov-warnings { margin: 2px 0; padding-left: 14px; font-size: 12px; color: var(--denial); }
 
 /* The die: one gradient frame around pure black; blocks sit at the places of the contract's table. */
 .ov-die { padding: 7px; border-radius: 16px; background: var(--frame); }
@@ -78,7 +81,7 @@ body.ov-on { display: block; height: auto; }
   overflow-wrap: anywhere; }
 
 .ov-timeline { margin: 18px 0 8px; padding-top: 12px; border-top: 1px solid var(--hair); }
-.ov-timeline .ov-list { max-height: 240px; overflow: auto; margin-top: 6px; }
+.ov-rows { max-height: 240px; overflow: auto; margin-top: 6px; }
 .ov-span { display: grid; grid-template-columns: minmax(0, 220px) minmax(0, 1fr) 210px; gap: 10px; align-items: center;
   font-size: 12px; min-height: 20px; }
 .ov-span .ov-name { font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

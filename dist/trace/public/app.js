@@ -75,8 +75,11 @@
     // Draws a trace: the first one, or a newer one of the same log.
     function draw(data) {
         // Everything on the page is fetched again below, so earlier failures start over.
+        // The overview is not fetched again here, so a failed one is sent now.
+        const overview = retries.overview;
         for (const slot in retries)
             delete retries[slot];
+        overview?.run();
         const opening = version === 0;
         const first = now.steps.length === 0;
         const atEnd = now.selected === now.steps.length - 1;
@@ -117,7 +120,8 @@
         if (first) {
             byId("main").hidden = false;
             // Steps that arrive later don't pull focus off a control the user is on.
-            if (opening || document.activeElement === document.body)
+            // Not with the overview above: the list is then off the screen.
+            if (document.body.className !== "ov-on" && (opening || document.activeElement === document.body))
                 focus(list);
             select(0);
             return;

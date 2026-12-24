@@ -1,5 +1,5 @@
 "use strict";
-// The web view's scripts against a stand-in DOM. Not a browser test.
+// The whole page's scripts, with the web view, against a stand-in DOM. Not a browser test.
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
@@ -14,101 +14,237 @@ const DIST = path.join(__dirname, "..", "dist");
 const PUBLIC = path.join(DIST, "trace", "public");
 const read = (file) => fs.readFileSync(file, "utf8");
 const FIXTURE = JSON.parse(read(path.join(__dirname, "fixtures", "overview.json")));
-// Every script the page loads for the view, in the page's own order.
-const SCRIPTS = [...read(path.join(PUBLIC, "index.html")).matchAll(/<script src="\/([\w./-]+)"><\/script>/g)]
-    .map((match) => match[1]).filter((name) => !["app.js", "context.js", "steps.js"].includes(name))
-    .map((name) => name.startsWith("chip/") ? path.join(DIST, name) : path.join(PUBLIC, name));
+const HTML = read(path.join(PUBLIC, "index.html"));
+// In the page's own order.
+const SCRIPTS = [...HTML.matchAll(/<script src="\/([\w./-]+)"><\/script>/g)]
+    .map((match) => match[1].startsWith("chip/") ? path.join(DIST, match[1]) : path.join(PUBLIC, match[1]));
+const VIEW = SCRIPTS.filter((file) => !/(api|app|context|steps)\.js$/.test(file));
 
 class Node {
-    constructor(tag) {
-        Object.assign(this, { tag, children: [], attrs: {}, listeners: {}, dataset: {}, style: {}, className: "",
-            own: "", hidden: false });
+    constructor(tag, doc) {
+        Object.assign(this, { tag, doc, children: [], attrs: {}, listeners: {}, dataset: {}, style: {}, className: "",
+            own: "", hidden: false, scrollTop: 0, parent: null });
     }
     set textContent(value) { this.own = String(value); this.children = []; }
     get textContent() { return this.own + this.children.map((c) => c.textContent).join(" "); }
     append(...nodes) {
-        this.children = this.children.concat(nodes.map((node) => typeof node === "string"
-            ? Object.assign(new Node("#text"), { own: node }) : node));
+        const made = nodes.map((node) => typeof node === "string"
+            ? Object.assign(new Node("#text", this.doc), { own: node }) : node);
+        made.forEach((node) => { node.parent = this; });
+        this.children = this.children.concat(made);
     }
     replaceChildren(...nodes) { this.children = []; this.own = ""; this.append(...nodes); }
+    before(node) { this.doc.inserted[this.doc.inserted.length] = node; }
+    remove() { this.doc.inserted = this.doc.inserted.filter((n) => n !== this); }
     setAttribute(name, value) { this.attrs[name] = String(value); }
+    removeAttribute(name) { delete this.attrs[name]; }
     addEventListener(type, listener) { this.listeners[type] = listener; }
-    click() { this.listeners.click({ target: this, preventDefault: () => {} }); }
+    fire(type, event = {}) { this.listeners[type]({ target: this, preventDefault: () => {}, ...event }); }
+    click() { this.fire("click"); }
     all() { return [this, ...this.children.flatMap((c) => c.all())]; }
+    querySelectorAll(selector) { return this.all().slice(1).filter((n) => has(n, selector.slice(1))); }
+    contains(node) { return this.all().includes(node); }
+    focus() { this.doc.active = this; }
+    blur() { if (this.doc.active === this) this.doc.active = null; }
+    scrollIntoView() {}
+    getBoundingClientRect() { return { top: 0, bottom: 0 }; }
 }
 const has = (node, name) => (node.attrs.class ?? node.className).split(" ").includes(name);
 const find = (root, name) => root.all().filter((n) => has(n, name));
 const shown = (node) => node.hidden ? "" : node.own + node.children.map(shown).join(" ");
 const press = (root, label) => root.all().find((n) => n.tag === "button" && n.textContent === label).click();
+const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
 
-async function view(overview, status = 200) {
-    let root;
-    const improve = Object.assign(new Node("details"), { before: (node) => { root = node; } });
-    const ids = new Map([["disconnected", new Node("p")], ["improve", improve]]);
-    const body = new Node("body");
-    const document = { body, getElementById: (id) => ids.get(id), createElement: (tag) => new Node(tag),
-        createElementNS: (_, tag) => new Node(tag) };
-    const calls = [];
+const STEPS = [0, 1, 2].map((n) => ({ n, type: "reply", title: `Step ${n}`, time: "2026-01-01T00:00:00Z", linkTo: null }));
+
+function fakeDocument() {
+    const doc = { inserted: [], active: null };
+    const ids = new Map();
+    const blocks = [];
+    for (const [, tag, attrs] of HTML.matchAll(/<(\w+)\s([^>]*)>/g)) {
+        const id = attrs.match(/\bid="([\w-]+)"/)?.[1];
+        const kind = attrs.match(/data-kind="(\w+)"/)?.[1];
+        const node = new Node(tag, doc);
+        if (id)
+            ids.set(id, node);
+        if (kind)
+            blocks[blocks.length] = Object.assign(node, { className: "block", dataset: { kind } });
+    }
+    const body = new Node("body", doc);
+    Object.assign(doc, { body, getElementById: (id) => ids.get(id) ?? doc.inserted.find((n) => n.id === id), createElement: (tag) => new Node(tag, doc),
+        createElementNS: (_, tag) => new Node(tag, doc), querySelectorAll: () => blocks });
+    Object.defineProperty(doc, "activeElement", { get: () => doc.active ?? body });
+    return { doc, ids };
+}
+
+// overview, status: what /api/overview answers. All of `state` can be changed while the page runs.
+async function load(overview, status = 200, options = {}) {
+    const { doc, ids } = fakeDocument();
+    const state = { overview, status, version: 1, steps: STEPS, calls: [], down: false, hold: false, held: null,
+        ping: null, ...options };
+    const data = (url) => {
+        if (url === "/api/trace") {
+            return { version: state.version, steps: state.steps, summary: { sessionId: "s", title: "A title", counts: {},
+                usedSkills: [], fileCount: 0, stepSkills: {}, skipped: 0, unknownTypes: {} } };
+        }
+        if (url === "/api/ping")
+            return { version: state.version, reason: null, running: true };
+        if (url === "/api/findings")
+            return { overhead: null, findings: [], notChecked: [] };
+        if (url.endsWith("/context"))
+            return { basis: "unknown", reason: "unknown", unresolved: null, totalTokens: null, blocks: [], parts: [], skills: [] };
+        return { ...STEPS[0], skillTag: null, paths: [], input: null, result: null };
+    };
+    const answer = (url) => {
+        const code = url === "/api/overview" ? state.status : 200;
+        const body = code === 200 ? { success: true, data: url === "/api/overview" ? state.overview : data(url) }
+            : { success: false, error: code === 404 ? "Not found" : "Internal error" };
+        return { status: code, json: async () => body };
+    };
     const page = vm.createContext({
-        document, URLSearchParams, AbortController, setTimeout, clearTimeout,
+        document: doc, URLSearchParams, AbortController, setTimeout, clearTimeout,
         location: { hash: "#token=abc", pathname: "/" }, history: { replaceState: () => {} }, addEventListener: () => {},
-        fetch: async (url) => {
-            calls[calls.length] = url;
-            return { status, json: async () => status === 200 ? { success: true, data: overview }
-                : { success: false, error: status === 404 ? "Not found" : "Internal error" } };
+        matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+        setInterval: (run) => { state.ping = run; },
+        fetch: (url) => {
+            state.calls[state.calls.length] = url;
+            if (url === "/api/overview" && state.down)
+                return Promise.reject(new Error("gone"));
+            if (url === "/api/overview" && state.hold)
+                return new Promise((resolve) => { state.held = () => resolve(answer(url)); });
+            return Promise.resolve(answer(url));
         },
     });
     for (const file of SCRIPTS)
         vm.runInContext(read(file), page, { filename: file });
-    assert.deepEqual(calls, [], "nothing is asked before the trace is drawn");
-    page.tracePage.overview();
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    const one = (name) => find(root, name)[0];
-    const agent = (label) => find(root, "ov-agent").find((b) => b.textContent.startsWith(label));
-    const cell = (name) => find(root, "ov-cell").find((b) => b.dataset.block === name);
+    await settle();
+    const list = ids.get("steps");
+    const root = () => doc.inserted[0];
+    const one = (name) => find(root(), name)[0];
+    const agent = (label) => find(root(), "ov-agent").find((b) => b.textContent.startsWith(label));
+    const cell = (name) => find(root(), "ov-cell").find((b) => b.dataset.block === name);
     const callout = () => one("ov-callout");
-    return { root, body, calls, one, agent, cell, callout };
+    const asked = () => state.calls.filter((url) => url === "/api/overview").length;
+    const ping = async (times = 1) => {
+        for (let i = 0; i < times; i++) {
+            state.ping();
+            await settle();
+        }
+    };
+    return { doc, ids, state, list, body: doc.body, root, one, agent, cell, callout, asked, ping };
 }
 
-test("a 404 leaves the page as it was; so does an answer that is no overview", async () => {
+test("a 404 leaves the page as it was, is asked once, and the step list keeps the focus", async () => {
     for (const [data, status] of [[null, 404], [{ id: "x", title: "Rules" }, 200], [{ version: 1, agents: [] }, 200],
         [{ ...FIXTURE, version: 2 }, 200]]) {
-        const { root, body, calls } = await view(data, status);
-        assert.deepEqual(calls, ["/api/overview"]);
-        assert.equal(root, undefined);
-        assert.equal(body.className, "");
+        const page = await load(data, status);
+        assert.equal(page.root(), undefined);
+        assert.equal(page.body.className, "");
+        assert.ok(page.state.calls.indexOf("/api/trace") < page.state.calls.indexOf("/api/overview"));
+        await page.ping(4);
+        assert.equal(page.asked(), 1);
+        assert.equal(page.doc.activeElement, page.list);
+        page.list.fire("keydown", { key: "ArrowDown" });
+        assert.equal(page.list.attrs["aria-activedescendant"], "step-1");
     }
 });
 
-test("another failure is said in words", async () => {
-    const { root } = await view(null, 500);
-    assert.match(root.textContent, /Could not load the overview: Internal error/);
+test("a refused token says nothing here and is not asked again", async () => {
+    const page = await load(null, 401);
+    await page.ping(4);
+    assert.equal(page.root(), undefined);
+    assert.equal(page.asked(), 1);
+});
+
+test("another failure is said in words, then asked again until it works", async () => {
+    for (const failing of [{ status: 500 }, { down: true }]) {
+        const page = await load(FIXTURE, failing.status ?? 200, failing);
+        assert.match(page.root().textContent, /Could not load the overview: (Internal error|no answer)/);
+        assert.equal(page.doc.activeElement, page.list, "a one-line alert leaves the list on screen");
+        const alert = page.root().children[0];
+        await page.ping();
+        assert.equal(page.asked(), 2);
+        assert.equal(page.root().children[0], alert, "the same words are not said twice");
+        Object.assign(page.state, { status: 200, down: false });
+        await page.ping(2);
+        assert.equal(page.asked(), 3);
+        assert.doesNotMatch(page.root().textContent, /Could not load/);
+        assert.equal(page.doc.inserted.length, 1);
+        assert.ok(page.one("ov-die"));
+    }
+});
+
+test("a failed overview is asked again when the trace moves on", async () => {
+    const page = await load(FIXTURE, 500);
+    Object.assign(page.state, { status: 200, version: 2 });
+    await page.ping();
+    assert.ok(page.one("ov-die"));
+});
+
+test("an alert goes away when a later answer says there is no overview", async () => {
+    const page = await load(FIXTURE, 500);
+    page.state.status = 404;
+    await page.ping();
+    assert.equal(page.root(), undefined);
+});
+
+test("a late answer takes the focus off the step list, which it moves off the screen", async () => {
+    const page = await load(FIXTURE, 200, { hold: true });
+    assert.equal(page.doc.activeElement, page.list);
+    page.list.fire("keydown", { key: "ArrowDown" });
+    page.state.held();
+    await settle();
+    assert.ok(page.one("ov-die"));
+    assert.equal(page.doc.activeElement, page.body);
+    assert.equal(page.list.attrs["aria-activedescendant"], "step-1");
+});
+
+test("a trace update leaves the mounted overview alone", async () => {
+    const page = await load(FIXTURE, 200, { steps: [] });
+    page.agent("Fix the limiter tests").click();
+    const die = page.one("ov-die");
+    Object.assign(page.state, { steps: STEPS, version: 2 });
+    await page.ping();
+    assert.equal(page.list.children.length, 3);
+    assert.equal(page.one("ov-die"), die);
+    assert.equal(page.asked(), 1);
+    // The first steps arrive below the overview, so they don't pull the focus down there.
+    assert.equal(page.doc.activeElement, page.body);
 });
 
 test("goal bar, agents, chip and callout are drawn from the fixture, main and GOAL first", async () => {
-    const { root, body, one, agent, cell, callout } = await view(FIXTURE);
-    assert.equal(root.id, "overview");
-    assert.equal(body.className, "ov-on");
+    const page = await load(FIXTURE);
+    const { one, agent, cell, callout } = page;
+    assert.equal(page.root().id, "overview");
+    assert.equal(page.body.className, "ov-on");
     assert.match(one("ov-goal").textContent, /Add rate limiting to the sample API\.[^]*running[^]*12 agents/);
-    assert.match(root.textContent, /command line/);
+    assert.match(page.root().textContent, /command line/);
     assert.equal(agent("main").tag, "button");
     assert.equal(agent("main").attrs["aria-current"], "true");
     assert.match(agent("Fix the limiter tests").textContent, /finished[^]*warnings/);
     assert.match(agent("a7777777777777777").textContent, /Hidden by you/);
     assert.match(agent("a8888888888888888").textContent, /Blocked by your permission rules/);
-    assert.deepEqual(find(root, "ov-cell").map((b) => b.dataset.block),
+    assert.deepEqual(find(page.root(), "ov-cell").map((b) => b.dataset.block),
         ["goal", "context", "skills", "tools", "files", "errors", "result"]);
     assert.equal(cell("tools").style.left, "34%");
     assert.equal(cell("tools").style.width, "29%");
     assert.equal(cell("goal").attrs["aria-pressed"], "true");
-    assert.match(cell("tools").attrs["aria-label"], /^TOOLS: 23\. /);
+    // The name a screen reader or voice control hears starts with the words on the button.
+    assert.match(cell("tools").attrs["aria-label"], /^TOOLS 23\. /);
+    assert.match(cell("context").attrs["aria-label"], /^CONTEXT 18k \(18,000\)\. /);
     assert.match(callout().textContent, /GOAL[^]*12\s+steps[^]*Add rate limiting/);
     cell("skills").click();
     assert.match(callout().textContent, /1\s+skill\s+planner/);
 });
 
+test("a session that is not known to be running is not called stopped", async () => {
+    const { one } = await load(samples.onlyMain());
+    assert.match(one("ov-goal").textContent, /status unknown/);
+    assert.doesNotMatch(one("ov-goal").textContent, /not running/);
+});
+
 test("a failed mark is broken in two, others are one piece, in words too", async () => {
-    const { cell, callout } = await view(FIXTURE);
+    const { cell, callout } = await load(FIXTURE);
     cell("errors").click();
     const rects = cell("errors").all().filter((n) => n.tag === "rect");
     assert.equal(rects.length, 2);
@@ -119,14 +255,16 @@ test("a failed mark is broken in two, others are one piece, in words too", async
     assert.match(callout().textContent, /ERRORS[^]*1[^]*Bash 1/);
 });
 
-test("picking an agent redraws chip and callout; closed agents have words and no numbers", async () => {
-    const { agent, cell, callout } = await view(FIXTURE);
+test("picking redraws chip and callout from the top; closed agents have words and no numbers", async () => {
+    const { agent, cell, callout } = await load(FIXTURE);
+    callout().scrollTop = 40;
     cell("context").click();
+    assert.equal(callout().scrollTop, 0);
     assert.match(callout().textContent, /18,000[^]*tokens in the last request/);
     agent("a7777777777777777").click();
     assert.equal(agent("a7777777777777777").attrs["aria-current"], "true");
     assert.equal(agent("main").attrs["aria-current"], "false");
-    assert.equal(cell("context").attrs["aria-label"], "CONTEXT: unknown. Hidden by you");
+    assert.equal(cell("context").attrs["aria-label"], "CONTEXT unknown. Hidden by you");
     assert.equal(cell("context").attrs["aria-pressed"], "true");
     assert.match(callout().textContent, /unknown[^]*Hidden by you/);
     cell("files").click();
@@ -134,24 +272,36 @@ test("picking an agent redraws chip and callout; closed agents have words and no
 });
 
 test("the file list says it may be incomplete and is capped", async () => {
-    const { agent, cell, callout } = await view(FIXTURE);
+    const { agent, cell, callout } = await load(FIXTURE);
     agent("Add the rate limiter").click();
     cell("files").click();
     assert.match(callout().textContent, /may be incomplete[^]*src\/limit\.js[^]*edited[^]*src\/app\.js[^]*read/);
-    const many = await view(samples.thousandFiles());
+    const many = await load(samples.thousandFiles());
     many.agent("Task of a1").click();
     many.cell("files").click();
     assert.equal(find(many.callout(), "ov-file").length, 100);
     assert.match(many.callout().textContent, /900 more/);
 });
 
-test("main's RESULT has a line per subagent; a report shows only after its button", async () => {
-    const { cell, callout } = await view(FIXTURE);
+test("main's RESULT has its warnings and report, and a line per subagent with theirs", async () => {
+    const { cell, callout } = await load(FIXTURE);
     cell("result").click();
+    const [own] = find(callout(), "ov-own");
+    assert.match(own.textContent, /Error: Bash · npm test/);
+    assert.doesNotMatch(shown(own), /The limiter is in place/);
+    press(own, "Show report");
+    assert.match(shown(own), /reported by the agent[^]*The limiter is in place/);
+
     const lines = find(callout(), "ov-line");
     assert.equal(lines.length, 11);
     const line = lines.find((l) => l.textContent.startsWith("Fix the limiter tests"));
-    assert.match(line.textContent, /Fix the limiter tests\. Report[^]*finished[^]*2 files[^]*1 commit[^]*warnings/);
+    assert.match(line.textContent, /Fix the limiter tests\. Report[^]*finished[^]*2 files[^]*1 commit[^]*4 warnings/);
+    assert.match(line.textContent, /Error: Bash · npm run build/);
+    assert.match(line.textContent, /Conflict: src\/limit\.js/);
+    assert.match(line.textContent, /Contradicted claim: test/);
+    assert.equal(find(line, "ov-warning").length, 4);
+    // A claim that was not contradicted is no warning.
+    assert.doesNotMatch(lines.find((l) => l.textContent.startsWith("Find the config loader")).textContent, /claim/);
     assert.doesNotMatch(shown(line), /All tests pass|reported by the agent/);
     press(line, "Show report");
     assert.match(shown(line), /reported by the agent[^]*All tests pass\./);
@@ -160,11 +310,46 @@ test("main's RESULT has a line per subagent; a report shows only after its butto
     assert.match(lines.find((l) => l.textContent.startsWith("a7777777777777777")).textContent, /Hidden by you/);
 });
 
+test("many warnings are cut with their count; unknown lists are not zero; marks say what they count", async () => {
+    const huge = await load(samples.hugeNumbers());
+    huge.cell("result").click();
+    const [own] = find(huge.callout(), "ov-own");
+    assert.equal(find(own, "ov-warning").length, 20);
+    assert.match(own.textContent, /480 more/);
+    const data = structuredClone(FIXTURE);
+    Object.assign(data.agents[1], { files: null, commits: null });
+    const unknown = await load(data);
+    unknown.cell("result").click();
+    assert.match(find(unknown.callout(), "ov-line")[0].textContent, /files unknown · commits unknown/);
+    const sixty = await load(samples.sixtyAgents());
+    sixty.cell("result").click();
+    assert.doesNotMatch(sixty.callout().textContent, /stands for/);
+    const many = structuredClone(FIXTURE);
+    many.agents = many.agents.concat(Array.from({ length: 60 }, (_, i) => ({ ...many.agents[1], id: `b${i}` })));
+    const grouped = await load(many);
+    grouped.cell("result").click();
+    assert.match(grouped.callout().textContent, /stands for 2 subagents/);
+});
+
+test("a long goal or report says how much of it is shown; the GOAL callout keeps the words", async () => {
+    const data = structuredClone(FIXTURE);
+    const goal = `first line\n${"word ".repeat(100)}the end`;
+    data.session.goal = goal;
+    data.agents[0].goal = goal;
+    data.agents[0].report = "x".repeat(5000);
+    const { one, cell, callout } = await load(data);
+    assert.match(one("ov-goal").textContent, /Showing first 300 of 518 characters\./);
+    assert.match(callout().textContent, /first line\nword [^]*the end/);
+    assert.doesNotMatch(callout().textContent, /Showing first/);
+    cell("result").click();
+    assert.match(callout().textContent, /Showing first 4,000 of 5,000 characters\./);
+});
+
 test("groups open and close", async () => {
-    const { root } = await view(samples.sixtyAgents());
-    const group = find(root, "ov-group").find((b) => b.textContent.startsWith("Explore"));
+    const { root } = await load(samples.sixtyAgents());
+    const group = find(root(), "ov-group").find((b) => b.textContent.startsWith("Explore"));
     assert.match(group.textContent, /Explore[^]*× 20/);
-    const list = find(root, "ov-members")[0];
+    const list = find(root(), "ov-members")[0];
     assert.equal(group.attrs["aria-expanded"], "false");
     assert.equal(list.hidden, true);
     group.click();
@@ -175,7 +360,7 @@ test("groups open and close", async () => {
 });
 
 test("the timeline says it is an estimate; closed agents have words and no bar", async () => {
-    const { one } = await view(FIXTURE);
+    const { one } = await load(FIXTURE);
     const timeline = one("ov-timeline");
     assert.match(timeline.textContent, /estimate/);
     const rows = find(timeline, "ov-span");
@@ -191,22 +376,45 @@ test("the timeline says it is an estimate; closed agents have words and no bar",
     assert.match(row("Review the limiter").textContent, /still running/);
 });
 
+test("an hour and more is said in hours", async () => {
+    const huge = await load(samples.hugeNumbers());
+    assert.match(huge.one("ov-timeline").textContent, /10,000 h(?! \d)/);
+    const data = structuredClone(FIXTURE);
+    data.timeline.spans[1].end = "2026-01-05T10:32:00.000Z";
+    const { one } = await load(data);
+    assert.match(one("ov-timeline").textContent, /1 h 30 min/);
+});
+
+test("boxes that scroll are named regions around their lists, and there is none without content", async () => {
+    const { root, one } = await load(FIXTURE);
+    for (const region of root().all().filter((n) => n.attrs.role === "region")) {
+        assert.notEqual(region.tag, "ul");
+        assert.equal(region.attrs.tabindex, "0");
+        assert.ok(region.attrs["aria-label"]);
+    }
+    assert.equal(one("ov-notices").attrs.role, "region");
+    assert.equal(one("ov-rows").attrs.role, "region");
+    assert.equal(one("ov-callout").attrs.role, "region");
+    const quiet = await load(samples.onlyMain());
+    assert.equal(quiet.one("ov-notices"), undefined);
+});
+
 test("every sample draws, every agent can be picked, and no control characters reach the page", async () => {
     for (const { name, make } of samples.SAMPLES) {
-        const { root, cell } = await view(make());
-        assert.ok(root, name);
+        const { root, cell } = await load(make());
+        assert.ok(root(), name);
         const check = () => {
-            const text = root.all().map((n) => [n.own, ...Object.values(n.attrs)].join(" ")).join(" ");
+            const text = root().all().map((n) => [n.own, ...Object.values(n.attrs)].join(" ")).join(" ");
             assert.doesNotMatch(text.replace(/\n/g, ""),
                 /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/, name);
             assert.doesNotMatch(text, /NaN|\[object/, name);
         };
         // The main agent last, so its line per subagent is checked with every report open.
-        for (const button of find(root, "ov-agent").reverse()) {
+        for (const button of find(root(), "ov-agent").reverse()) {
             button.click();
             for (const block of ["goal", "files", "result"]) {
                 cell(block).click();
-                for (const report of root.all().filter((n) => n.tag === "button" && n.textContent === "Show report"))
+                for (const report of root().all().filter((n) => n.tag === "button" && n.textContent === "Show report"))
                     report.click();
                 check();
             }
@@ -235,16 +443,6 @@ test("the sample server refuses what is no made-up overview, with one line", () 
     }
 });
 
-test("boxes that scroll can be reached by keyboard and have a name", async () => {
-    const { root } = await view(FIXTURE);
-    for (const name of ["ov-callout", "ov-notices"]) {
-        const [box] = find(root, name);
-        assert.equal(box.attrs.tabindex, "0", name);
-        assert.ok(box.attrs["aria-label"], name);
-    }
-    assert.equal(find(find(root, "ov-timeline")[0], "ov-list")[0].attrs.tabindex, "0");
-});
-
 test("the page serves the view and the two chip files from fixed entries, under the same policy", async () => {
     const root = mkTemp("mm-ov-");
     const server = await startServer({}, { port: 0 });
@@ -258,7 +456,7 @@ test("the page serves the view and the two chip files from fixed entries, under 
         }
         for (const url of ["/chip/demo.js", "/chip/..%2f..%2fconfig.js"])
             assert.equal((await fetch(base + url)).status, 401, url);
-        const scripts = SCRIPTS.map((file) => read(file)).join("\n");
+        const scripts = VIEW.map((file) => read(file)).join("\n");
         assert.doesNotMatch(scripts, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|setAttribute\("style"/);
         assert.doesNotMatch(read(path.join(PUBLIC, "overview.css")), /@import|url\(/);
     }
