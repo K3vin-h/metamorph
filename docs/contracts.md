@@ -203,6 +203,8 @@ The picture, the text version and the SVG all use this table.
   the rest.
 - Repeats: three or more open siblings with the same `type` are one group. Agents with `type` `null` are not grouped.
 - Agents with `parentId` `null` stand in a group of their own, "Started by: unknown".
+- At most 50 levels are drawn (`MAX_DEPTH`, main is 0). Deeper agents stand flat under the last level, in their order, never
+  under "Started by: unknown".
 - Warnings in main's RESULT block: each subagent's errors, its conflicts and its contradicted claims.
 - The ten-part context view needs a step and stays in the existing trace view. 2E connects it.
 - Drawing code takes an `Overview` as its argument. In Wave 1 only tests and development scripts read
