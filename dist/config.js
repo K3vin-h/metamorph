@@ -217,8 +217,54 @@ function writeConfig(pluginRoot, config) {
     (0, atomicWrite_js_1.atomicWrite)(configPath, json);
 }
 const SAFE_KEY_RE = /^[a-zA-Z][a-zA-Z0-9_]*$/;
+const isPlainObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+const isGlobList = (v) => Array.isArray(v) && v.length <= MAX_GLOBS
+    && v.every((g) => typeof g === "string" && g.length > 0 && g.length <= MAX_GLOB_LENGTH);
+// mergeWithDefaults silently drops these, so writing its result back would lose the user's rules
+function assertRulesSurviveMerge(config) {
+    const check = (name, value, isValid, expected) => {
+        if (value !== undefined && !isValid(value)) {
+            throw new Error(`${name} in config.jsonc in the data folder must be ${expected}. Nothing was changed; fix the file and try again.`);
+        }
+    };
+    const { read, write } = config;
+    const globList = `a list of at most ${MAX_GLOBS} strings of 1 to ${MAX_GLOB_LENGTH} characters`;
+    check("read", read, isPlainObject, "an object");
+    check("write", write, isPlainObject, "an object");
+    check("write.targets", write?.targets, isPlainObject, "an object");
+    check("read.denyGlobs", read?.denyGlobs, isGlobList, globList);
+    check("write.allow", write?.allow, isGlobList, globList);
+    check("write.deny", write?.deny, isGlobList, globList);
+}
+// loadConfig falls back to defaults, which would overwrite the user's rules if written back
+function readConfigForUpdate(pluginRoot) {
+    const configPath = path.join(pluginRoot, "config.jsonc");
+    let raw;
+    try {
+        raw = fs.readFileSync(configPath, "utf8");
+    }
+    catch (err) {
+        // A dangling symlink also reads as ENOENT, and writing would replace the link
+        if ((0, hookErrors_js_1.isNodeError)(err, "ENOENT") && !fs.lstatSync(configPath, { throwIfNoEntry: false }))
+            return cloneDefaults();
+        throw new Error(`Cannot read config.jsonc in the data folder (${err.code}). Nothing was changed.`);
+    }
+    let parsed;
+    try {
+        parsed = JSON.parse(stripJsoncComments(raw));
+    }
+    catch {
+        // Fixed text: the parser's message can quote the file
+        throw new Error("config.jsonc in the data folder is not valid JSON. Nothing was changed; fix the file and try again.");
+    }
+    if (!isPlainObject(parsed)) {
+        throw new Error("config.jsonc in the data folder is not a JSON object. Nothing was changed; fix the file and try again.");
+    }
+    assertRulesSurviveMerge(parsed);
+    return mergeWithDefaults(parsed);
+}
 function setConfigValue(pluginRoot, keyPath, rawValue) {
-    const config = loadConfig(pluginRoot);
+    const config = readConfigForUpdate(pluginRoot);
     const keys = keyPath.split(".");
     // Block prototype pollution — every key segment must be a safe identifier (M-6)
     for (const k of keys) {

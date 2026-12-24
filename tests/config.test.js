@@ -156,3 +156,114 @@ test("config-set on a list exits non-zero, explains why, and leaves config.jsonc
     assert.equal(fs.readFileSync(file, "utf8"), CUSTOM_LISTS);
   });
 });
+
+const TRAILING_COMMA = '{ "read": { "denyGlobs": ["private/**"], "transcripts": "off" }, }\n';
+const UNPARSEABLE_MESSAGE = "config.jsonc in the data folder is not valid JSON. Nothing was changed; fix the file and try again.";
+
+function runCli(root, ...args) {
+  return spawnSync(process.execPath, [path.join(__dirname, "..", "dist", "index.js"), ...args], {
+    env: { ...process.env, CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_DATA: root, HOME: root },
+    encoding: "utf8",
+  });
+}
+
+for (const [label, content, message] of [
+  ["a trailing comma", TRAILING_COMMA, /not valid JSON/],
+  ["a top-level array", "[]\n", /not a JSON object/],
+  ["a top-level null", "null\n", /not a JSON object/],
+]) {
+  test(`setConfigValue refuses a config.jsonc with ${label} and leaves it unchanged`, () => {
+    withCustomConfig((root, file) => {
+      fs.writeFileSync(file, content, "utf8");
+      assert.throws(() => setConfigValue(root, "warmupSessions", "9"), message);
+      assert.equal(fs.readFileSync(file, "utf8"), content);
+    });
+  });
+}
+
+// A directory in place of the file is unreadable for every user, root included.
+test("setConfigValue refuses a config.jsonc that cannot be read", () => {
+  withCustomConfig((root, file) => {
+    fs.rmSync(file);
+    fs.mkdirSync(file);
+    assert.throws(() => setConfigValue(root, "warmupSessions", "9"), /Cannot read config\.jsonc in the data folder \(EISDIR\)/);
+    assert.ok(fs.statSync(file).isDirectory());
+  });
+});
+
+test("config-set on an unparseable config exits non-zero without printing its contents", () => {
+  withCustomConfig((root, file) => {
+    fs.writeFileSync(file, TRAILING_COMMA, "utf8");
+    const r = runCli(root, "config-set", "warmupSessions", "9");
+    assert.equal(r.status, 1);
+    assert.equal(r.stdout, "");
+    assert.equal(r.stderr.trim(), UNPARSEABLE_MESSAGE);
+    assert.equal(fs.readFileSync(file, "utf8"), TRAILING_COMMA);
+  });
+});
+
+for (const args of [[], ["warmupSessions"]]) {
+  test(`config-set with ${args.length} argument(s) prints usage and writes nothing`, () => {
+    const root = mkTemp("mm-cfg-");
+    try {
+      const r = runCli(root, "config-set", ...args);
+      assert.equal(r.status, 1);
+      assert.equal(r.stdout, "");
+      assert.equal(r.stderr.trim(), "Usage: config-set <key> <value>");
+      assert.equal(fs.existsSync(path.join(root, "config.jsonc")), false);
+    } finally {
+      rmTemp(root);
+    }
+  });
+}
+
+test("config-set still accepts an explicit empty string value", () => {
+  withCustomConfig((root) => {
+    assert.equal(runCli(root, "config-set", "read.scope", "").status, 0);
+    assert.equal(loadConfig(root).read.scope, DEFAULTS.read.scope);
+  });
+});
+
+test("setConfigValue refuses a dangling config.jsonc symlink and keeps the link", () => {
+  withCustomConfig((root, file) => {
+    const target = path.join(root, "gone.jsonc");
+    fs.rmSync(file);
+    fs.symlinkSync(target, file);
+    assert.throws(() => setConfigValue(root, "warmupSessions", "9"), /Cannot read config\.jsonc in the data folder \(ENOENT\)/);
+    assert.ok(fs.lstatSync(file).isSymbolicLink());
+    assert.equal(fs.readlinkSync(file), target);
+  });
+});
+
+for (const [label, config, setting] of [
+  ["a string for read.denyGlobs", { read: { denyGlobs: "private/**" } }, "read.denyGlobs"],
+  ["101 deny globs", { read: { denyGlobs: Array(101).fill("private/**") } }, "read.denyGlobs"],
+  ["a 257-character deny glob", { read: { denyGlobs: ["p".repeat(257)] } }, "read.denyGlobs"],
+  ["an empty write.allow entry", { write: { allow: [""] } }, "write.allow"],
+  ["a non-string write.deny entry", { write: { deny: ["agents/locked.md", 7] } }, "write.deny"],
+  ["a null write.deny", { write: { deny: null } }, "write.deny"],
+  ["a list for read", { read: ["off"] }, "read"],
+  ["a string for write", { write: "private-value" }, "write"],
+  ["a list for write.targets", { write: { targets: ["agents"] } }, "write.targets"],
+]) {
+  test(`setConfigValue refuses ${label} and leaves config.jsonc unchanged`, () => {
+    withCustomConfig((root, file) => {
+      const content = JSON.stringify(config);
+      fs.writeFileSync(file, content, "utf8");
+      assert.throws(() => setConfigValue(root, "warmupSessions", "9"), (err) =>
+        err.message.startsWith(`${setting} in config.jsonc in the data folder must be `) && !err.message.includes("private"));
+      assert.equal(fs.readFileSync(file, "utf8"), content);
+    });
+  });
+}
+
+test("setConfigValue keeps glob lists that sit exactly on the limits", () => {
+  withCustomConfig((root, file) => {
+    const globs = Array.from({ length: 100 }, (_, i) => String(i).padStart(256, "g"));
+    fs.writeFileSync(file, JSON.stringify({ read: { denyGlobs: globs }, write: { allow: globs, deny: globs } }), "utf8");
+    setConfigValue(root, "warmupSessions", "9");
+    const cfg = loadConfig(root);
+    assert.equal(cfg.warmupSessions, 9);
+    assert.deepEqual([cfg.read.denyGlobs, cfg.write.allow, cfg.write.deny], [globs, globs, globs]);
+  });
+});
