@@ -290,6 +290,10 @@ async function main() {
     }
     catch (err) {
         logError(command ?? "unknown", err);
+        // Say why nothing changed; the log alone is invisible to whoever ran the command
+        if (command === "config-set") {
+            console.error(err.message);
+        }
         if (command === "session-start" || command === "session-end") {
             process.exit(0);
         }

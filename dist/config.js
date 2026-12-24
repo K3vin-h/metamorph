@@ -237,13 +237,22 @@ function setConfigValue(pluginRoot, keyPath, rawValue) {
     // Set nested key
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let obj = config;
+    // The value is always a scalar, so writing over a list or group would reset it to defaults
+    const notSettable = `${keyPath} is a list or group, which config-set cannot change. Edit config.jsonc in the data folder.`;
     for (let i = 0; i < keys.length - 1; i++) {
         if (typeof obj[keys[i]] !== "object" || obj[keys[i]] === null) {
             throw new Error(`Invalid config key path: ${keyPath}`);
         }
         obj = obj[keys[i]];
+        if (Array.isArray(obj)) {
+            throw new Error(notSettable);
+        }
     }
-    obj[keys[keys.length - 1]] = value;
+    const last = keys[keys.length - 1];
+    if (typeof obj[last] === "object" && obj[last] !== null) {
+        throw new Error(notSettable);
+    }
+    obj[last] = value;
     // Re-merge with defaults to validate all bounds
     const validated = mergeWithDefaults(config);
     writeConfig(pluginRoot, validated);

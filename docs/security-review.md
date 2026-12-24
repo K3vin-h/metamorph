@@ -62,7 +62,7 @@ The reading side, covered more fully in [privacy-model.md](privacy-model.md). It
 
 Prototype pollution is a JavaScript attack: objects share a hidden parent (the *prototype*), so setting a key named `__proto__` can secretly change behavior for every object in the program.
 
-When you change a setting (e.g. via `/metamorph-config set`), every segment of the setting's name must match a strict plain-identifier rule (`SAFE_KEY_RE` — letters/numbers/underscores, starting with a letter). Dangerous names like `__proto__`, `constructor`, or `prototype` are rejected with `Invalid config key segment`. Loading settings also falls back to a fresh copy of the defaults (the safest configuration, `CLAUDE.md` writes off) if the file is missing or broken, and every numeric setting is clamped to a sensible range. `read.cursorRoot` and `read.codexRoot` are ignored unless they sit strictly inside your home directory.
+When you change a setting (e.g. via `/metamorph-config set`), every segment of the setting's name must match a strict plain-identifier rule (`SAFE_KEY_RE` — letters/numbers/underscores, starting with a letter). Dangerous names like `__proto__`, `constructor`, or `prototype` are rejected with `Invalid config key segment`. `config-set` also refuses to overwrite a list or group, such as `read.denyGlobs` or `read`; edit `config.jsonc` for those. Loading settings also falls back to a fresh copy of the defaults (the safest configuration, `CLAUDE.md` writes off) if the file is missing or broken, and every numeric setting is clamped to a sensible range. `read.cursorRoot` and `read.codexRoot` are ignored unless they sit strictly inside your home directory.
 
 ## Control 5 — content validation (`validateContent`)
 
