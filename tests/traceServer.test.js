@@ -16,6 +16,7 @@ function assertSafeHeaders(headers) {
     assert.equal(headers["x-content-type-options"], "nosniff");
     assert.equal(headers["cache-control"], "no-store");
     assert.equal(headers["referrer-policy"], "no-referrer");
+    assert.equal(headers["cross-origin-resource-policy"], "same-origin");
 }
 
 function call(server, url, { host, token = server.token, method = "GET" } = {}) {

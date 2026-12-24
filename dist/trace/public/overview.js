@@ -44,8 +44,19 @@
             cutNote(overview.session?.goal, MAX_GOAL));
     }
 
-    // Rows in the order of the tree.
-    const flat = (nodes) => nodes.flatMap((n) => [...(n.kind === "agent" ? [n] : []), ...flat(n.children)]);
+    // The agents in the order of the tree. A loop, for the same reason as in tree.js.
+    function flat(nodes) {
+        const agents = [];
+        const todo = [...nodes].reverse();
+        while (todo.length) {
+            const node = todo.pop();
+            if (node.kind === "agent")
+                agents.push(node);
+            for (let i = node.children.length - 1; i >= 0; i--)
+                todo.push(node.children[i]);
+        }
+        return agents;
+    }
 
     function timeline(overview, nodes) {
         const chip = globalThis.metamorphChip;
@@ -68,7 +79,7 @@
             const span = node.access === "open" && spans.get(node.id);
             const name = el("span", "ov-name", node.label);
             if (!span)
-                return el("li", "ov-span", name, el("span", "ov-track"),
+                return el("li", node.access === "open" ? "ov-span" : "ov-span ov-shut", name, el("span", "ov-track"),
                     el("span", "ov-when", node.access === "open" ? "time not known" : stateWords(node)));
             const over = !Number.isNaN(span.end);
             const bar = el("span", over ? "ov-bar" : "ov-bar ov-open");
@@ -145,10 +156,12 @@
         pickAgent("main");
         live.textContent = "";
         document.body.className = "ov-on";
-        // The overview goes in above the step list; keys must not move a selection that is off the screen.
-        const list = byId("steps");
-        if (document.activeElement === list)
-            list.blur();
+        // The overview goes in above the step list; keys must not move a selection that is off the screen. A blur
+        // is not enough: Tab would go on from the list, past the whole overview.
+        if (document.activeElement === byId("steps")) {
+            root.setAttribute("tabindex", "-1");
+            root.focus({ preventScroll: true });
+        }
     }
 
     page.overview = () => load("overview", "/api/overview", draw);

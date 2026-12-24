@@ -2,7 +2,7 @@
 // Shows the web page with made-up data, for looking at it. It reads no session: nothing here opens a log.
 //   node scripts/serve-sample.mjs [name | overview.json] [--port N] [--none]
 // --none leaves /api/overview out, which is the page as version 1 shows it.
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import http from "node:http";
 
@@ -13,7 +13,11 @@ const { checkOverview } = require("../tests/_overviewCheck.js");
 const args = process.argv.slice(2);
 const none = args.includes("--none");
 const at = args.indexOf("--port");
-const port = at < 0 ? 0 : Number(args[at + 1]);
+const port = at < 0 ? 0 : /^\d{1,5}$/.test(args[at + 1] ?? "") ? Number(args[at + 1]) : NaN;
+if (!(port <= 65535)) {
+    console.error("--port needs a number from 0 to 65535.");
+    process.exit(1);
+}
 const wanted = args.find((a, i) => !a.startsWith("--") && (at < 0 || i !== at + 1));
 const fixture = new URL("../tests/fixtures/overview.json", import.meta.url);
 
@@ -22,8 +26,8 @@ function overviewOf(name) {
     if (sample)
         return sample.make();
     const file = name ?? fixture;
-    // A session log is .jsonl: refused by its name, before anything is read.
-    if (name && !name.endsWith(".json") || !statSync(file).isFile())
+    // A session log is .jsonl: refused by the name of what a link leads to, before anything is read.
+    if (name && !realpathSync(name).endsWith(".json") || !statSync(file).isFile())
         throw new Error("not an overview file");
     const overview = JSON.parse(readFileSync(file, "utf8"));
     checkOverview(overview);
@@ -56,15 +60,16 @@ const trace = {
 const live = { trace: () => trace, version: () => 1, poll: () => ({ version: 1, reason: null, running: false }) };
 
 // The real server does everything but /api/overview, which it does not have yet.
+const { startServer, HEADERS, HOST } = require("../dist/trace/server.js");
 let token;
 const create = http.createServer;
 http.createServer = (handler) => create((req, res) => {
-    if (none || req.url !== "/api/overview" || req.headers.authorization !== `Bearer ${token}`)
+    if (none || req.url !== "/api/overview" || req.method !== "GET" || !HOST.test(req.headers.host ?? "")
+        || req.headers.authorization !== `Bearer ${token}`)
         return handler(req, res);
-    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+    res.writeHead(200, { ...HEADERS, "Content-Type": "application/json; charset=utf-8" });
     res.end(JSON.stringify({ success: true, data: overview }));
 });
-const { startServer } = require("../dist/trace/server.js");
 const server = await startServer(live, { port });
 token = server.token;
 console.log(server.url);

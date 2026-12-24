@@ -19,6 +19,8 @@ const HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Cache-Control": "no-store",
     "Referrer-Policy": "no-referrer",
+    // Other websites can't load the page's scripts, so they can't find out that this runs.
+    "Cross-Origin-Resource-Policy": "same-origin",
 };
 const ROUTES = [
     [/^\/api\/ping$/, (trace, _, live) => live.poll()],
@@ -87,4 +89,4 @@ async function startServer(live, { port }) {
     return { address, port: actual, token, url: `http://127.0.0.1:${actual}/#token=${token}`, close };
 }
 
-module.exports = { startServer };
+module.exports = { startServer, HEADERS, HOST };

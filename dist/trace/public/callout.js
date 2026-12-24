@@ -45,17 +45,30 @@
             files.length > MAX_FILES && note(`${count(files.length - MAX_FILES)} more not listed.`)];
     }
 
+    // Claims and conflicts by agent, read once per draw: looked up per agent they cost agents times entries.
+    function namedIn(overview) {
+        const byAgent = new Map();
+        const add = (id, line) => {
+            if (!byAgent.has(id))
+                byAgent.set(id, []);
+            byAgent.get(id).push(line);
+        };
+        for (const c of rows(overview.claims)) {
+            if (c.verdict === "contradicted")
+                add(words(c.agentId), `Contradicted claim: ${words(c.kind) ?? "unknown"}`);
+        }
+        for (const c of rows(overview.conflicts)) {
+            const line = `Conflict: ${words(c.path, 300) ?? "unknown"}`;
+            for (const id of new Set((Array.isArray(c.agents) ? c.agents : []).map((a) => words(a))))
+                add(id, line);
+        }
+        return byAgent;
+    }
+
     // What counts as a warning of an agent, a line each. The rare kinds first, so that the cut keeps them.
-    function warningList(overview, agent) {
-        const chip = globalThis.metamorphChip;
-        const lines = [
-            ...rows(overview.claims).filter((c) => c.verdict === "contradicted" && words(c.agentId) === agent.id)
-                .map((c) => `Contradicted claim: ${words(c.kind) ?? "unknown"}`),
-            ...rows(overview.conflicts)
-                .filter((c) => Array.isArray(c.agents) && c.agents.some((id) => words(id) === agent.id))
-                .map((c) => `Conflict: ${words(c.path, 300) ?? "unknown"}`),
-            ...rows(agent.errors).map((e) => `Error: ${chip.text(e.title, 200) ?? "unknown"}`),
-        ];
+    function warningList(named, agent) {
+        const lines = (named.get(agent.id) ?? [])
+            .concat(rows(agent.errors).map((e) => `Error: ${words(e.title, 200) ?? "unknown"}`));
         return lines.length > 0 && el("div", "", el("ul", "ov-warnings",
             ...lines.slice(0, MAX_WARNINGS).map((line) => el("li", "ov-warning", line))),
         lines.length > MAX_WARNINGS && note(`${count(lines.length - MAX_WARNINGS)} more not listed.`));
@@ -64,19 +77,19 @@
     const counted = (value, word) => Array.isArray(value) ? plural(rows(value).length, word) : `${word}s unknown`;
 
     // main's RESULT: its own warnings and report, then a line per subagent.
-    function subagentLines(overview) {
+    function subagentLines(overview, named) {
         const chip = globalThis.metamorphChip;
         const lines = chip.agentsOf(overview).filter((a) => a.id !== "main").map((a) => {
             const access = chip.accessOf(a);
             const name = el("h4", "ov-name", chip.labelOf(a));
             if (access !== "open")
-                return el("li", "ov-line", name, note(stateWords({ access })));
+                return el("li", "ov-line ov-shut", name, note(stateWords({ access })));
             const warnings = chip.warningsOf(overview, a);
             const facts = [stateWords({ access, status: words(a.status) ?? "unknown" }),
                 counted(a.files, "file"), counted(a.commits, "commit"),
                 plural(warnings, "warning")];
             return el("li", "ov-line", name, el("p", "ov-words", paragraphs(a.goal) || "Goal unknown"), cutNote(a.goal),
-                el("p", warnings ? "ov-warn" : "muted", facts.join(" · ")), warningList(overview, a), report(a));
+                el("p", warnings ? "ov-warn" : "muted", facts.join(" · ")), warningList(named, a), report(a));
         });
         return lines.length ? el("ul", "ov-list", ...lines) : note("No subagents.");
     }
@@ -88,10 +101,11 @@
         if (scene.note)
             return [...head, el("p", "ov-number", "unknown"), el("p", "ov-sentence", scene.note)];
         const isMain = agent.id === "main";
+        const named = id === "result" && isMain ? namedIn(overview) : null;
         const extra = id === "files" ? fileList(agent)
             : id !== "result" ? [] : !isMain ? [report(agent)]
-                : [el("div", "ov-own", el("h4", "ov-name", "main"), warningList(overview, agent), report(agent)),
-                    subagentLines(overview)];
+                : [el("div", "ov-own", el("h4", "ov-name", "main"), warningList(named, agent), report(agent)),
+                    subagentLines(overview, named)];
         // The goal word for word; the scene's sentence is cut to fit a chip.
         const goal = id === "goal" ? paragraphs(agent.goal) : "";
         return [...head,

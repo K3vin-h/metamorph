@@ -12,10 +12,18 @@
     // nodes: what treeOf returns. Returns the list and the agent buttons by id.
     function drawTree(nodes, pick) {
         const buttons = new Map();
+        const top = el("ul", "ov-tree");
+        // The lists still to fill. A loop, so that a long chain of agents can't run out of stack.
+        const todo = [[nodes, top]];
+        function sublist(children, className) {
+            const list = el("ul", className);
+            todo.push([children, list]);
+            return list;
+        }
         function item(node) {
             if (node.kind === "group") {
                 const toggle = button("ov-group", el("span", "ov-name", node.label), ` × ${node.count} `, warningWords(node));
-                const members = list(node.children, "ov-members");
+                const members = sublist(node.children, "ov-members");
                 members.hidden = true;
                 toggle.setAttribute("aria-expanded", "false");
                 toggle.addEventListener("click", () => {
@@ -28,10 +36,13 @@
                 el("span", "ov-state", stateWords(node)), " ", warningWords(node));
             own.addEventListener("click", () => pick(node.id));
             buttons.set(node.id, own);
-            return el("li", "", own, node.children.length > 0 && list(node.children, ""));
+            return el("li", "", own, node.children.length > 0 && sublist(node.children, ""));
         }
-        const list = (children, className) => el("ul", className, ...children.map(item));
-        return { list: list(nodes, "ov-tree"), buttons };
+        while (todo.length) {
+            const [children, list] = todo.pop();
+            list.append(...children.map(item));
+        }
+        return { list: top, buttons };
     }
 
     Object.assign(page, { drawTree, stateWords });

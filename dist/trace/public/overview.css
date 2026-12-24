@@ -6,6 +6,8 @@ body.ov-on { display: block; height: auto; }
 @media (min-width: 900px) { body.ov-on main { height: 90vh; height: 90dvh; } }
 
 #overview h4 { margin: 0; font-size: 13px; }
+/* Focused only to say where Tab goes on from. */
+#overview:focus { outline: none; }
 #overview button { border-color: var(--hair); }
 #overview button:hover { border-color: var(--line); }
 #overview :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -41,6 +43,9 @@ body.ov-on { display: block; height: auto; }
 .ov-group[aria-expanded="true"]::before { content: "- "; }
 #overview .ov-agent[aria-current="true"] { border-color: #fff; }
 .ov-state, .ov-warn { font-size: 12px; color: var(--muted); }
+/* A closed row is told apart by its frame and slant too, not only by what it says: an agent can be named that. */
+#overview .ov-is-excluded, #overview .ov-is-denied { border-style: dashed; border-color: var(--line); }
+.ov-is-excluded .ov-state, .ov-is-denied .ov-state, .ov-shut .ov-when, .ov-shut .muted, .ov-closed { font-style: italic; }
 .ov-warn { color: var(--denial); }
 
 .ov-block-name { margin: 0; font-size: 13px; letter-spacing: .2em; }
@@ -86,6 +91,7 @@ body.ov-on { display: block; height: auto; }
   font-size: 12px; min-height: 20px; }
 .ov-span .ov-name { font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ov-track { position: relative; height: 8px; border-bottom: 1px solid var(--hair); }
+.ov-shut .ov-track { border-bottom: 1px dashed var(--line); }
 .ov-bar { position: absolute; top: 0; height: 7px; min-width: 2px; background: #7d93a8; }
 .ov-open { background: transparent; border: 1px solid #fff; }
 .ov-when { color: var(--muted); }

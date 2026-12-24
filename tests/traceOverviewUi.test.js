@@ -5,7 +5,8 @@ const assert = require("node:assert");
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
-const { spawnSync } = require("child_process");
+const http = require("http");
+const { spawn, spawnSync } = require("child_process");
 const { mkTemp, rmTemp } = require("./_setup.js");
 const samples = require("./_overviewSamples.js");
 const { startServer } = require("../dist/trace/server.js");
@@ -131,7 +132,7 @@ async function load(overview, status = 200, options = {}) {
             await settle();
         }
     };
-    return { doc, ids, state, list, body: doc.body, root, one, agent, cell, callout, asked, ping };
+    return { context: page, doc, ids, state, list, body: doc.body, root, one, agent, cell, callout, asked, ping };
 }
 
 test("a 404 leaves the page as it was, is asked once, and the step list keeps the focus", async () => {
@@ -195,7 +196,9 @@ test("a late answer takes the focus off the step list, which it moves off the sc
     page.state.held();
     await settle();
     assert.ok(page.one("ov-die"));
-    assert.equal(page.doc.activeElement, page.body);
+    // On the section, so that Tab goes on from there and not from the list.
+    assert.equal(page.doc.activeElement, page.root());
+    assert.equal(page.root().attrs.tabindex, "-1");
     assert.equal(page.list.attrs["aria-activedescendant"], "step-1");
 });
 
@@ -436,6 +439,127 @@ test("the sample server refuses what is no made-up overview, with one line", () 
             assert.equal(run.status, 1, arg);
             assert.equal(run.stdout, "", arg);
             assert.match(run.stderr, /^Not a sample name or a made-up overview file\.[^\n]*\n$/, arg);
+        }
+    }
+    finally {
+        rmTemp(root);
+    }
+});
+
+test("a chain far deeper than any real one is drawn without recursion", async () => {
+    const page = await load(FIXTURE, 200, { hold: true });
+    let chain = [];
+    for (let i = 20000; i > 0; i--) {
+        chain = [{ kind: "agent", id: `a${i}`, label: `a${i}`, status: "finished", access: "open", warnings: 0,
+            children: chain }];
+    }
+    page.context.metamorphChip.treeOf = () => chain;
+    page.state.held();
+    await settle();
+    // An alert would be its only child.
+    assert.ok(page.root().children.length > 1, page.root().children[0].textContent);
+});
+
+test("main's RESULT reads the warnings once, not once for every agent", async () => {
+    const page = await load(samples.sixtyAgents(), 200, { hold: true });
+    let reads = 0;
+    const calls = new Map();
+    const chip = page.context.metamorphChip;
+    const real = chip.warningsOf;
+    chip.warningsOf = (overview, a) => {
+        calls.set(a.id, (calls.get(a.id) ?? 0) + 1);
+        return 0;
+    };
+    const data = samples.sixtyAgents();
+    const conflicts = data.conflicts;
+    Object.defineProperty(data, "conflicts", { get: () => { reads += 1; return conflicts; } });
+    page.state.overview = data;
+    page.state.held();
+    await settle();
+    calls.clear();
+    reads = 0;
+    page.cell("result").click();
+    assert.ok(typeof real === "function");
+    assert.ok([...calls.values()].every((n) => n === 1), "warningsOf once per agent at most");
+    // Once by sceneOf, once by the callout.
+    assert.ok(reads <= 2, `conflicts read ${reads} times`);
+});
+
+test("closed rows look like notices in more than words and colour", async () => {
+    const { agent, one, cell, callout } = await load(FIXTURE);
+    assert.ok(has(agent("a7777777777777777"), "ov-is-excluded"));
+    assert.ok(has(agent("a8888888888888888"), "ov-is-denied"));
+    const rows = find(one("ov-timeline"), "ov-span");
+    assert.deepEqual(rows.filter((r) => has(r, "ov-shut")).map((r) => r.textContent.split(" ")[0]),
+        ["a7777777777777777", "a8888888888888888"]);
+    cell("result").click();
+    assert.equal(find(callout(), "ov-line").filter((line) => has(line, "ov-shut")).length, 2);
+    const css = read(path.join(PUBLIC, "overview.css"));
+    assert.match(css, /\.ov-is-excluded[^{]*\.ov-is-denied[^{]*\{[^}]*border-style: dashed/);
+    assert.match(css, /\.ov-is-excluded \.ov-state[^{]*\.ov-shut[^{]*\{[^}]*font-style: italic/);
+    assert.match(css, /\.ov-shut \.ov-track[^{]*\{[^}]*dashed/);
+});
+
+// Starts the sample server and gives its address and token.
+async function serving(args) {
+    const script = path.join(__dirname, "..", "scripts", "serve-sample.mjs");
+    const child = spawn(process.execPath, [script, ...args]);
+    const line = await new Promise((resolve, reject) => {
+        child.stdout.once("data", (chunk) => resolve(String(chunk).trim()));
+        child.once("exit", () => reject(new Error("the sample server did not start")));
+    });
+    const [, port, token] = line.match(/:(\d+)\/#token=([0-9a-f]+)$/);
+    const call = (url, { method = "GET", host = `127.0.0.1:${port}`, auth = token } = {}) => new Promise((resolve, reject) => {
+        const headers = { Host: host, Authorization: `Bearer ${auth}` };
+        const req = http.request({ host: "127.0.0.1", port, path: url, method, headers }, (res) => {
+            let body = "";
+            res.on("data", (chunk) => { body += chunk; });
+            res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body }));
+        });
+        req.on("error", reject);
+        req.end();
+    });
+    return { call, stop: () => child.kill() };
+}
+
+test("the sample server guards /api/overview as the real server guards its routes", async () => {
+    const server = await serving(["onlyMain"]);
+    try {
+        const good = await server.call("/api/overview");
+        assert.equal(good.status, 200);
+        assert.equal(JSON.parse(good.body).data.version, 1);
+        const real = await server.call("/api/ping");
+        for (const name of ["content-security-policy", "x-content-type-options", "cache-control", "referrer-policy",
+            "cross-origin-resource-policy", "content-type"])
+            assert.equal(good.headers[name], real.headers[name], name);
+        assert.ok(good.headers["content-security-policy"]);
+        assert.equal((await server.call("/api/overview", { host: "evil.example" })).status, 403);
+        assert.equal((await server.call("/api/overview", { auth: "0" })).status, 401);
+        const posted = await server.call("/api/overview", { method: "POST" });
+        assert.ok(posted.status !== 200 && !posted.body.includes("agents"));
+    }
+    finally {
+        server.stop();
+    }
+});
+
+test("the sample server judges a link by where it leads, and says what --port needs", () => {
+    const root = mkTemp("mm-ov-");
+    try {
+        const script = path.join(__dirname, "..", "scripts", "serve-sample.mjs");
+        const target = path.join(root, "log.jsonl");
+        fs.writeFileSync(target, JSON.stringify(FIXTURE));
+        const link = path.join(root, "nice.json");
+        fs.symlinkSync(target, link);
+        const run = (args) => spawnSync(process.execPath, [script, ...args], { encoding: "utf8", timeout: 20000 });
+        const linked = run([link]);
+        assert.equal(linked.status, 1);
+        assert.match(linked.stderr, /^Not a sample name[^\n]*\n$/);
+        for (const args of [["--port"], ["--port", "onlyMain"], ["--port", "70000"]]) {
+            const bad = run(args);
+            assert.equal(bad.status, 1, args.join(" "));
+            assert.equal(bad.stdout, "");
+            assert.equal(bad.stderr, "--port needs a number from 0 to 65535.\n", args.join(" "));
         }
     }
     finally {
