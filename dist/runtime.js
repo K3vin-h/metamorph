@@ -50,7 +50,8 @@ function copyPathIfMissing(src, dest) {
         }
         return;
     }
-    if (fs.existsSync(dest))
+    // lstat: existsSync is false for a dangling link, and copying would write through it
+    if (fs.lstatSync(dest, { throwIfNoEntry: false }))
         return;
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.copyFileSync(src, dest);

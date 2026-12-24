@@ -37,6 +37,7 @@ exports.DEFAULTS = void 0;
 exports.loadConfig = loadConfig;
 exports.writeConfig = writeConfig;
 exports.setConfigValue = setConfigValue;
+exports.assertValidPayload = assertValidPayload;
 exports.mergeWithDefaults = mergeWithDefaults;
 exports.stripJsoncComments = stripJsoncComments;
 const fs = __importStar(require("fs"));
@@ -206,14 +207,27 @@ function loadConfig(pluginRoot) {
         if ((0, hookErrors_js_1.isNodeError)(err, "ENOENT")) {
             return cloneDefaults();
         }
-        (0, hookErrors_js_1.logHookError)(pluginRoot, "load-config", err);
+        // Fixed text for a parse failure: the parser's message can quote the file
+        (0, hookErrors_js_1.logHookError)(pluginRoot, "load-config", err instanceof SyntaxError ? "config.jsonc is not valid JSON; using defaults" : err);
         return cloneDefaults();
     }
+}
+// Saving through a link can overwrite a foreign file, and renaming over it would detach it
+function assertPlainConfigFile(configPath) {
+    const stat = fs.lstatSync(configPath, { throwIfNoEntry: false });
+    if (stat?.isSymbolicLink()) {
+        throw new Error("config.jsonc in the data folder is a link. Nothing was changed; edit the file it points to, or replace the link with a regular file.");
+    }
+    return stat;
 }
 function writeConfig(pluginRoot, config) {
     const configPath = path.join(pluginRoot, "config.jsonc");
     const json = JSON.stringify(config, null, 2);
     fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    const stat = assertPlainConfigFile(configPath);
+    if (stat && !stat.isFile()) {
+        throw new Error("config.jsonc in the data folder is not a regular file. Nothing was changed.");
+    }
     (0, atomicWrite_js_1.atomicWrite)(configPath, json);
 }
 const SAFE_KEY_RE = /^[a-zA-Z][a-zA-Z0-9_]*$/;
@@ -221,10 +235,10 @@ const isPlainObject = (v) => typeof v === "object" && v !== null && !Array.isArr
 const isGlobList = (v) => Array.isArray(v) && v.length <= MAX_GLOBS
     && v.every((g) => typeof g === "string" && g.length > 0 && g.length <= MAX_GLOB_LENGTH);
 // mergeWithDefaults silently drops these, so writing its result back would lose the user's rules
-function assertRulesSurviveMerge(config) {
+function assertRulesSurviveMerge(config, source = "config.jsonc in the data folder", outcome = "Nothing was changed; fix the file and try again.") {
     const check = (name, value, isValid, expected) => {
         if (value !== undefined && !isValid(value)) {
-            throw new Error(`${name} in config.jsonc in the data folder must be ${expected}. Nothing was changed; fix the file and try again.`);
+            throw new Error(`${name} in ${source} must be ${expected}. ${outcome}`);
         }
     };
     const { read, write } = config;
@@ -235,17 +249,31 @@ function assertRulesSurviveMerge(config) {
     check("read.denyGlobs", read?.denyGlobs, isGlobList, globList);
     check("write.allow", write?.allow, isGlobList, globList);
     check("write.deny", write?.deny, isGlobList, globList);
+    const isBoolean = (v) => typeof v === "boolean";
+    check("write.targets.agents", write?.targets?.agents, isBoolean, "true or false");
+    check("write.targets.skills", write?.targets?.skills, isBoolean, "true or false");
+    check("read.trackCursor", read?.trackCursor, isBoolean, "true or false");
+    check("read.trackCodex", read?.trackCodex, isBoolean, "true or false");
+    check("read.mistakeTracking", read?.mistakeTracking, isBoolean, "true or false");
+    check("read.transcripts", read?.transcripts, isValidPrivacyMode, '"full", "redacted" or "off"');
+}
+// config-write replaces the whole file, so only the payload is checked
+function assertValidPayload(payload) {
+    if (!isPlainObject(payload)) {
+        throw new Error("The config-write payload is not a JSON object. Nothing was written.");
+    }
+    assertRulesSurviveMerge(payload, "the config-write payload", "Nothing was written.");
 }
 // loadConfig falls back to defaults, which would overwrite the user's rules if written back
 function readConfigForUpdate(pluginRoot) {
     const configPath = path.join(pluginRoot, "config.jsonc");
+    assertPlainConfigFile(configPath);
     let raw;
     try {
         raw = fs.readFileSync(configPath, "utf8");
     }
     catch (err) {
-        // A dangling symlink also reads as ENOENT, and writing would replace the link
-        if ((0, hookErrors_js_1.isNodeError)(err, "ENOENT") && !fs.lstatSync(configPath, { throwIfNoEntry: false }))
+        if ((0, hookErrors_js_1.isNodeError)(err, "ENOENT"))
             return cloneDefaults();
         throw new Error(`Cannot read config.jsonc in the data folder (${err.code}). Nothing was changed.`);
     }
@@ -301,6 +329,11 @@ function setConfigValue(pluginRoot, keyPath, rawValue) {
     obj[last] = value;
     // Re-merge with defaults to validate all bounds
     const validated = mergeWithDefaults(config);
+    // A value the merge replaces, clamps or drops must not be reported as saved; true is documented for claudeMd
+    const expected = keyPath === "write.targets.claudeMd" && value === true ? "both" : value;
+    if (keys.reduce((o, k) => o?.[k], validated) !== expected) {
+        throw new Error(`${keyPath} is not a setting, or does not accept that value. Nothing was changed.`);
+    }
     writeConfig(pluginRoot, validated);
 }
 //# sourceMappingURL=config.js.map
