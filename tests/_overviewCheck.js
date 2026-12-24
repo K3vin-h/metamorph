@@ -171,6 +171,7 @@ const RULES = {
         assert.ok(["running", "unknown", null].includes(main.status), "status of main");
         for (const a of agents) {
             assert.match(a.id, /^[A-Za-z0-9_-]+$/, "agent ID");
+            assert.strictEqual(new Set(a.skills).size, a.skills.length, `${a.id}: a skill twice`);
             assert.strictEqual(a.durationMs === null, a.endedAt === null, `${a.id}: durationMs`);
             for (const { n } of [...a.errors, ...a.checks])
                 assert.ok(n < a.steps, `${a.id}: step ${n} of ${a.steps}`);

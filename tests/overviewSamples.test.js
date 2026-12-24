@@ -3,7 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const path = require("path");
-const { checkOverview } = require("./_overviewCheck.js");
+const { checkOverview, RULES } = require("./_overviewCheck.js");
 const samples = require("./_overviewSamples.js");
 
 const { SAMPLES } = samples;
@@ -63,7 +63,7 @@ const BROKEN = [
     ["an unknown type while excluded", "closedRows", (o) => { o.agents[1].type = null; }, /while excluded/],
     ["text in a closed row", "closedRows",
         (o) => { o.agents.find((a) => a.access === "denied").description = "secret"; }, /closed row/],
-    ["an open child of an excluded agent", "closedRows",
+    ["a child of an excluded agent that is not excluded", "closedRows",
         (o) => { o.agents.find((a) => a.id === "x-child").access = "denied"; }, /started by an excluded agent/],
     ["fewer errors than failed calls", "allFailing", (o) => { o.agents[0].errors.pop(); }, /too few errors/],
     ["a claim on a closed agent", "closedRows",
@@ -74,7 +74,22 @@ const BROKEN = [
     ["steps for a claim not found", "noChecks", (o) => { o.claims[0].stepNs = [1]; }, /not found/],
     ["a missing span", "onlyMain", (o) => { o.timeline.spans = []; }, /spans/],
     ["a wrong timeline end", "onlyMain", (o) => { o.timeline.end = null; }, /timeline\.end/],
+    ["a parent that is not there", "threeLevels", (o) => { o.agents[1].parentId = "gone"; }, /no agent gone/],
+    ["unknown parents out of ID order", "everythingUnknown",
+        (o) => { o.agents.push(...o.agents.splice(o.agents.findIndex((a) => a.id === "Z-lost"), 1)); }, /order of agents/],
+    ["an unknown parent called logged", "everythingUnknown",
+        (o) => { o.agents.find((a) => a.id === "Z-lost").linkLabel = "logged"; }, /Z-lost/],
+    ["a space in an ID", "threeLevels", (o) => { o.agents.find((a) => a.id === "d1shut").id = "d1 shut"; }, /agent ID/],
+    ["a type on main", "onlyMain", (o) => { o.agents[0].type = "Explore"; }, /main has no meta/],
+    ["a skill listed twice", "onlyMain", (o) => { o.agents[0].skills = ["a", "a"]; }, /a skill twice/],
 ];
+
+// The shape check catches an extra key first, so this rule is tried alone.
+test("the checker refuses a file key", () => {
+    const overview = samples.onlyMain();
+    overview.agents[0].file = "/x";
+    assert.throws(() => RULES.noFileKey(overview), { code: "ERR_ASSERTION", message: /a file key/ });
+});
 
 for (const [kind, name, spoil, says] of BROKEN)
     test(`the checker refuses ${kind}`, () => {

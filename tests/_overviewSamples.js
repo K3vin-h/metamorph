@@ -202,8 +202,10 @@ function hostileStrings() {
         rows.push(agent(id, "main", i + 1, i + 2, {
             // Three in a row share a type, so that a group gets a hostile label.
             type: texts[i - i % 3], description: text, model: text, toolUseId: text, goal: text, report: text,
-            tools: [tool(text, 2, 1), tool("constructor", 1)], skills: [text, "__proto__"],
-            files: [file(text), file(h.path, "read", "inferred")],
+            tools: [tool(text, 2, 1), tool("constructor", 1)], skills: [...new Set([text, "__proto__"])],
+            // The first two edit every path, so that the conflicts are real; a path is listed once.
+            files: i < 2 ? texts.map((t) => file(t))
+                : [...new Set([text, h.path])].map((t) => file(t, "edited", "inferred")),
             commits: [{ hash: i % 2 ? text : null, subject: text, label: "logged" }],
             errors: [{ n: 1, title: text }], checks: [checkAt(2, null)],
         }));
@@ -228,7 +230,7 @@ function thousandFiles() {
         (_, i) => file(path(i), i % 3 ? "edited" : "read", i % 2 ? "logged" : "inferred"));
     return build([mainAgent(0, 30), agent("a1", "main", 1, 20, { files: files(1000) }),
         agent("a2", "main", 2, 25, { files: files(500) })], {
-        conflicts: Array.from({ length: 300 },
+        conflicts: Array.from({ length: 167 },
             (_, i) => ({ path: path(i * 3 + 1), agents: ["a1", "a2"], overlapping: true, label: "logged" })),
     });
 }
