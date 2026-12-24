@@ -14,6 +14,7 @@
 
     const rows = (value) => Array.isArray(value) ? value.filter((x) => x && typeof x === "object") : [];
     const words = (value, max) => globalThis.metamorphChip.text(value, max);
+    const ID = 255; // As the chip reads an ID: cut shorter, two agents could be one.
     // A goal or report keeps its lines.
     const paragraphs = (value) => typeof value === "string"
         ? value.slice(0, MAX_TEXT).split("\n").map((line) => words(line, MAX_TEXT) ?? "").join("\n").trim() : "";
@@ -55,11 +56,11 @@
         };
         for (const c of rows(overview.claims)) {
             if (c.verdict === "contradicted")
-                add(words(c.agentId), `Contradicted claim: ${words(c.kind) ?? "unknown"}`);
+                add(words(c.agentId, ID), `Contradicted claim: ${words(c.kind) ?? "unknown"}`);
         }
         for (const c of rows(overview.conflicts)) {
             const line = `Conflict: ${words(c.path, 300) ?? "unknown"}`;
-            for (const id of new Set((Array.isArray(c.agents) ? c.agents : []).map((a) => words(a))))
+            for (const id of new Set((Array.isArray(c.agents) ? c.agents : []).map((a) => words(a, ID))))
                 add(id, line);
         }
         return byAgent;
@@ -115,6 +116,9 @@
             goal && cutNote(agent.goal),
             block.perMark > 1 && note(`Each mark in this block stands for ${count(block.perMark)} ${
                 id === "result" && isMain ? "subagents" : MARKED[id]}.`),
+            id === "result" && isMain && rows(overview.agents).length > 1 && note(
+                "The marks in this block are subagents, not check results: a broken one has warnings, a half one is "
+                + "not finished or not opened."),
             ...extra].filter(Boolean);
     }
 

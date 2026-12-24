@@ -49,9 +49,8 @@
     const count = (n) => Number(n).toLocaleString("en-US");
     const plural = (n, word, many = `${word}s`) => `${count(n)} ${n === 1 ? word : many}`;
     const items = (n) => plural(n, "item");
-    const one = (n) => n.toFixed(1).replace(/\.0$/, "");
-    // From 999,950 the thousands would round to "1000k".
-    const short = (n) => n < 1000 ? String(n) : n < 999950 ? `${one(n / 1000)}k` : `${one(n / 1000000)}M`;
+    // The chip's rule, looked up when used: its script comes after this one.
+    const short = (n) => globalThis.metamorphChip.short(n);
     const clock = (time) => time && !Number.isNaN(Date.parse(time))
         ? new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }) : "--:--";
     const marks = (item) => ["redacted", "withheld"].filter((m) => item[m]).map((m) => el("span", "mark", m));

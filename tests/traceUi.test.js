@@ -7,9 +7,11 @@ const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
 
-const read = (name) => fs.readFileSync(path.join(__dirname, "..", "dist", "trace", "public", name), "utf8");
+// The chip's scripts are served from beside the trace folder.
+const read = (name) => fs.readFileSync(path.join(__dirname, "..", "dist",
+    ...(name.startsWith("chip/") ? [name] : ["trace", "public", name])), "utf8");
 // In the order the page loads them, so a script that is missing or out of order fails here too.
-const SCRIPTS = [...read("index.html").matchAll(/<script src="\/([\w.-]+)"><\/script>/g)].map((match) => match[1]);
+const SCRIPTS = [...read("index.html").matchAll(/<script src="\/([\w./-]+)"><\/script>/g)].map((match) => match[1]);
 
 test("the page has nothing the CSP would block and never parses log text as HTML", () => {
     const html = read("index.html");

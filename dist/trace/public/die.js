@@ -30,7 +30,8 @@
             const value = block.number === null ? "unknown" : block.number.toLocaleString("en-US");
             // Short in the block, in full in the callout.
             const seen = block.number === null ? "unknown" : short(block.number);
-            const cell = button("ov-cell", el("span", "ov-cell-head",
+            // The chip's three looks: known, unknown, closed.
+            const cell = button(`ov-cell ov-block-${block.state}`, el("span", "ov-cell-head",
                 el("span", "ov-cell-name", block.name), " ", el("span", "ov-cell-value", seen)), art);
             cell.dataset.block = block.id;
             const [left, top, width, height] = block.at;

@@ -408,7 +408,8 @@ test("every sample draws, every agent can be picked, and no control characters r
         assert.ok(root(), name);
         const check = () => {
             const text = root().all().map((n) => [n.own, ...Object.values(n.attrs)].join(" ")).join(" ");
-            assert.doesNotMatch(text.replace(/\n/g, ""),
+            // The one pair the scene adds around a name with right-to-left letters.
+            assert.doesNotMatch(text.replace(/\u2068([^\u2066-\u2069]*)\u2069/g, "$1").replace(/\n/g, ""),
                 /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/, name);
             assert.doesNotMatch(text, /NaN|\[object/, name);
         };
@@ -423,6 +424,71 @@ test("every sample draws, every agent can be picked, and no control characters r
             }
         }
     }
+});
+
+test("a right-to-left tool name keeps its pair of isolates, and nothing else passes", async () => {
+    const data = structuredClone(FIXTURE);
+    data.agents[0].tools[1].name = "\u202e\u05d0\u05d1";
+    const { cell, callout } = await load(data);
+    cell("tools").click();
+    assert.ok(callout().textContent.includes("\u2068\u05d0\u05d1\u2069 14"));
+});
+
+test("warnings are found for an agent whose ID is long", async () => {
+    const data = structuredClone(FIXTURE);
+    const id = `a${"7".repeat(120)}`;
+    data.agents[1].id = id;
+    data.claims[0] = { agentId: id, kind: "lint", verdict: "contradicted", stepNs: [1] };
+    const { cell, callout } = await load(data);
+    cell("result").click();
+    assert.match(find(callout(), "ov-line")[0].textContent, /1 warning[^]*Contradicted claim: lint/);
+    const span = structuredClone(FIXTURE);
+    span.agents[1].id = id;
+    span.timeline.spans.find((s) => s.agentId === FIXTURE.agents[1].id).agentId = id;
+    const timed = await load(span);
+    assert.doesNotMatch(timed.one("ov-timeline").textContent, /time not known/);
+});
+
+test("the three looks of a block: known, unknown, closed", async () => {
+    const { agent, cell } = await load(samples.everythingUnknown());
+    assert.ok(has(cell("goal"), "ov-block-unknown"));
+    assert.ok(has(cell("skills"), "ov-block-known"));
+    const fixture = await load(FIXTURE);
+    fixture.agent("a7777777777777777").click();
+    assert.ok(has(fixture.cell("goal"), "ov-block-closed"));
+    const css = read(path.join(PUBLIC, "overview.css"));
+    assert.match(css, /\.ov-block-unknown \{[^}]*border-style: dashed/);
+    assert.match(css, /\.ov-block-closed \{[^}]*repeating-linear-gradient/);
+});
+
+test("main's RESULT says that its marks are subagents, and has no number without a check", async () => {
+    const { cell, callout } = await load(FIXTURE);
+    cell("result").click();
+    assert.match(callout().textContent, /unknown[^]*no checks logged; \d+ of 11 subagents have warnings/);
+    assert.match(callout().textContent, /marks in this block are subagents, not check results/i);
+    const alone = await load(samples.onlyMain());
+    alone.cell("result").click();
+    assert.doesNotMatch(alone.callout().textContent, /are subagents/);
+});
+
+test("a group of agents typed main can't be taken for the main agent", async () => {
+    const data = structuredClone(FIXTURE);
+    data.agents.filter((a) => a.id !== "main" && a.access === "open").slice(0, 3).forEach((a) => {
+        a.type = "main";
+        a.parentId = "main";
+    });
+    const { root } = await load(data);
+    const [group] = find(root(), "ov-group").filter((b) => b.textContent.startsWith("main"));
+    assert.match(group.textContent, /^main\s+× 3/);
+    assert.equal(find(root(), "ov-agent").filter((b) => find(b, "ov-name")[0].textContent === "main").length, 1);
+});
+
+test("the page takes its short numbers and closed words from the chip", async () => {
+    const page = await load(FIXTURE);
+    assert.equal(page.context.tracePage.short(999950), "1M");
+    assert.equal(page.context.tracePage.short(null), "unknown");
+    page.context.metamorphChip.NOTES.excluded = "Gone";
+    assert.equal(page.context.tracePage.stateWords({ access: "excluded" }), "Gone");
 });
 
 test("the sample server refuses what is no made-up overview, with one line", () => {

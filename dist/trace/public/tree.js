@@ -3,9 +3,7 @@
 (() => {
     const page = globalThis.tracePage;
     const { el, button, plural } = page;
-    const NOTES = { excluded: "Hidden by you", denied: "Blocked by your permission rules" };
-
-    const stateWords = (node) => node.access !== "open" ? NOTES[node.access]
+    const stateWords = (node) => node.access !== "open" ? globalThis.metamorphChip.NOTES[node.access]
         : node.status === "unknown" ? "status unknown" : node.status;
     const warningWords = (node) => node.warnings > 0 && el("span", "ov-warn", `! ${plural(node.warnings, "warning")}`);
 

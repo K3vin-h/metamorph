@@ -6,6 +6,7 @@
         stateWords } = page;
     const MINUTE = 60000;
     const MAX_GOAL = 300;
+    const ID = 255; // As the chip reads an ID.
     let root; // The section, once there is something to show.
     let said; // The failure it shows, so that a retry that fails the same way is not announced again.
 
@@ -62,7 +63,7 @@
         const chip = globalThis.metamorphChip;
         const spans = new Map();
         for (const span of Array.isArray(overview.timeline?.spans) ? overview.timeline.spans : []) {
-            const id = chip.text(span?.agentId);
+            const id = chip.text(span?.agentId, ID);
             const start = Date.parse(span?.start);
             if (id !== null && !Number.isNaN(start))
                 spans.set(id, { start, end: Date.parse(span.end), from: span.start });
