@@ -6,6 +6,7 @@
     const TOKENS_PER_LINE = 10000;
     const SHORT = 80;
     const LONG = 300;
+    const ID = 255; // an id cut shorter could make two agents one
     const UNKNOWN = "unknown";
     const NOTES = { excluded: "Hidden by you", denied: "Blocked by your permission rules" };
     // The table in docs/contracts.md.
@@ -19,18 +20,20 @@
         ["result", "RESULT", [42, 68, 58, 32]],
     ];
 
-    // Log text is never trusted: one line, no control or direction characters, cut by code points.
+    // Log text is never trusted: one line, nothing that cannot be seen or reorders text, no tall stacks
+    // of marks, cut by code points. Joined emoji may come apart.
     function text(value, max = SHORT) {
         if (typeof value !== "string")
             return null;
         const clean = value.slice(0, max * 4).replace(/\s+/g, " ")
-            .replace(/[\p{Cc}\p{Cs}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, "").trim();
-        // Invisible characters alone are no name.
-        if (!/[^\p{Default_Ignorable_Code_Point}\s\u2800]/u.test(clean))
+            .replace(/[\p{C}\p{Default_Ignorable_Code_Point}\u2800]/gu, "")
+            .replace(/(\p{M}{2})\p{M}+/gu, "$1").trim();
+        if (!/[^\p{M} ]/u.test(clean))
             return null;
         const points = Array.from(clean);
         return points.length > max ? points.slice(0, max - 1).join("") + "…" : clean;
     }
+    const idOf = (value) => text(value, ID);
 
     // One rule for long numbers, here and on the page: 1,234 reads 1.2k, and there is never a "1000k".
     function short(n) {
@@ -59,9 +62,9 @@
     function agentsOf(overview) {
         const byId = new Map();
         for (const a of list(overview?.agents) || []) {
-            const id = text(a.id);
+            const id = idOf(a.id);
             if (id !== null && !byId.has(id))
-                byId.set(id, { ...a, id, parentId: text(a.parentId) });
+                byId.set(id, { ...a, id, parentId: idOf(a.parentId) });
         }
         return [...byId.values()];
     }
@@ -69,17 +72,40 @@
     function labelOf(a) {
         if (a.id === "main")
             return "main";
-        return (accessOf(a) === "open" && (text(a.description) || text(a.type))) || a.id;
+        const name = (accessOf(a) === "open" && (text(a.description) || text(a.type))) || text(a.id);
+        // A subagent may not pass for main.
+        const reads = name.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
+        return reads === "main" ? `${name} (${a.id})` : name;
+    }
+
+    // How many conflicts and contradicted claims name each agent, counted once per overview.
+    const named = new WeakMap();
+    function namedIn(overview) {
+        let counts = named.get(overview);
+        if (counts)
+            return counts;
+        counts = new Map();
+        const cleaned = new Map();
+        const clean = (id) => {
+            if (!cleaned.has(id))
+                cleaned.set(id, idOf(id));
+            return cleaned.get(id);
+        };
+        const add = (id) => counts.set(id, (counts.get(id) || 0) + 1);
+        for (const conflict of list(overview.conflicts) || [])
+            if (Array.isArray(conflict.agents))
+                new Set(conflict.agents.map(clean)).forEach(add);
+        for (const claim of list(overview.claims) || [])
+            if (claim.verdict === "contradicted")
+                add(clean(claim.agentId));
+        named.set(overview, counts);
+        return counts;
     }
 
     function warningsOf(overview, a) {
         if (accessOf(a) !== "open")
             return 0;
-        const conflicts = (list(overview.conflicts) || [])
-            .filter((c) => Array.isArray(c.agents) && c.agents.some((id) => text(id) === a.id));
-        const claims = (list(overview.claims) || [])
-            .filter((c) => c.verdict === "contradicted" && text(c.agentId) === a.id);
-        return (list(a.errors) || []).length + conflicts.length + claims.length;
+        return (list(a.errors) || []).length + (namedIn(overview).get(a.id) || 0);
     }
 
     const round = (n) => Math.round(n * 100) / 100;
@@ -116,7 +142,7 @@
         let low = 1;
         let high = used[0].calls;
         while (low < high) {
-            const middle = Math.floor((low + high) / 2);
+            const middle = low + Math.floor((high - low) / 2); // the sum of the two may not be exact
             if (fits(middle))
                 high = middle;
             else
@@ -134,7 +160,21 @@
 
     // "Bash 14, Agent 9"
     const tally = (pairs) => pairs.filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1])
-        .map(([name, n]) => `${text(name) || UNKNOWN} ${short(n)}`);
+        .map(([name, n]) => `${isolated(text(name) || UNKNOWN)} ${short(n)}`);
+    // A name with right-to-left letters is isolated, so that it cannot move its number.
+    const RTL = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u;
+    const isolated = (name) => RTL.test(name) ? `\u2068${name}\u2069` : name;
+    // Only whole parts are kept, so a cut never falls between the two marks of an isolate.
+    function joined(parts) {
+        let out = "";
+        for (const part of parts) {
+            const next = out ? `${out}, ${part}` : part;
+            if (Array.from(next).length > LONG - 3)
+                return `${out}, …`;
+            out = next;
+        }
+        return out || "none";
+    }
 
     const block = (number, sentence, drawn = { marks: [], perMark: 1 }) =>
         ({ number, sentence: text(sentence, LONG) || UNKNOWN, ...drawn });
@@ -160,8 +200,9 @@
             const calls = tools && total(tools.map((t) => count(t.calls)));
             if (calls === null)
                 return block(null, null);
-            const top = tally(tools.map((t) => [t.name, t.calls])).slice(0, 3).join(", ");
-            return block(calls, top || "none", columns(tools));
+            const top = joined(tally(tools.map((t) => [t.name, t.calls])).slice(0, 3));
+            // Set behind block(), which would clean the isolates away.
+            return { ...block(calls, null, columns(tools)), sentence: top };
         },
         files(a) {
             const files = list(a.files);
@@ -180,7 +221,7 @@
             const parts = tally(perTool);
             if (rest > 0)
                 parts.push(`other ${short(rest)}`);
-            return block(errors.length, parts.join(", ") || "none", run(errors.length, down, () => "failed"));
+            return { ...block(errors.length, null, run(errors.length, down, () => "failed")), sentence: joined(parts) };
         },
         // main draws a line per subagent instead of one per check. A result nobody knows is never a pass,
         // and never a 0: the number is null when no check has one.

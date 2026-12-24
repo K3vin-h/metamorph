@@ -110,3 +110,16 @@ test("an unexpected error says nothing of its own", () => {
     const code = entry(["--overview", FILE], deps, { write: (s) => { said += s; } });
     assert.deepEqual([code, said], [1, "could not draw this overview\n"]);
 });
+
+test("the picture's name ends in .png, and a failed write leaves no file behind", () => {
+    for (const name of ["chip", "chip.txt", ".bashrc", "png"])
+        assert.throws(() => run(["--overview", FILE, "--picture", path.join(dir, name)]), /\.png/, name);
+    const target = path.join(dir, "half.png");
+    const deps = { sceneOf: () => sceneOf(fixture, "main"), png: () => 42 };
+    assert.throws(() => main(["--overview", FILE, "--picture", target], deps), /cannot write/);
+    assert.ok(!fs.existsSync(target));
+    const mine = path.join(dir, "mine.png");
+    fs.writeFileSync(mine, "mine");
+    assert.throws(() => main(["--overview", FILE, "--picture", mine], deps), /already exists/);
+    assert.strictEqual(fs.readFileSync(mine, "utf8"), "mine");
+});

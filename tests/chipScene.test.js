@@ -4,8 +4,10 @@ const assert = require("node:assert");
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
+const { spawnSync } = require("child_process");
+const { cpuTimed } = require("./_setup.js");
 
-const { sceneOf, short, NOTES } = require("../dist/chip/scene.js");
+const { sceneOf, short, text, NOTES } = require("../dist/chip/scene.js");
 
 const overview = require("./fixtures/overview.json");
 const copy = () => structuredClone(overview);
@@ -261,6 +263,69 @@ test("control characters are removed and long text is cut", () => {
     assert.strictEqual(blockOf(scene, "errors").sentence, "a[31mb cd 🚀 1");
     assert.strictEqual(blockOf(scene, "goal").sentence, "🚀".repeat(299) + "…");
     assert.strictEqual(one({ description: "x".repeat(500) }).label, "x".repeat(79) + "…");
+});
+
+test("text drops what cannot be seen and stacks of marks, and keeps what can", () => {
+    assert.strictEqual(text("a\u200db\ufe0f\u2800c\u00ad\u{e0041}\ue000\u{10ffff}d"), "abcd");
+    assert.strictEqual(text("Z" + "\u0301".repeat(50) + " e\u0301\u0302"), "Z\u0301\u0301 e\u0301\u0302");
+    for (const nothing of ["\u0301\u0301", "\u200b\u200d", "\u2800", " \ue000 "])
+        assert.strictEqual(text(nothing), null, JSON.stringify(nothing));
+    assert.strictEqual(one({ description: "\u0301" }).label, "Explore");
+});
+
+test("an agent that reads main without being main shows its id", () => {
+    for (const name of ["main", " MAIN ", "ma\u200bin", "m\u0301ain", "\uff4dain"])
+        assert.match(one({ description: name }).label, /^.+ \(a9999999999999999\)$/, name);
+    assert.strictEqual(one({ description: null, type: "main" }).label, "main (a9999999999999999)");
+    assert.strictEqual(one({ description: "mainly" }).label, "mainly");
+});
+
+test("a right-to-left tool name cannot move its number", () => {
+    const tools = [{ name: "\u05d0\u05d1", calls: 7, errors: 2, denials: 0 }];
+    const scene = one({ tools, errors: [{}, {}] });
+    assert.strictEqual(blockOf(one({ tools: [{ name: "Bash", calls: 1, errors: 0, denials: 0 }] }), "tools").sentence, "Bash 1");
+    for (const id of ["tools", "errors"])
+        assert.match(blockOf(scene, id).sentence, /^\u2068\u05d0\u05d1\u2069 \d$/);
+    // A long list is cut between names, never inside an isolate.
+    const many = Array.from({ length: 40 }, (_, i) => ({ name: "n".repeat(30) + i, calls: 2, errors: 1, denials: 0 }));
+    const { sentence } = blockOf(one({ tools: many.map((t) => ({ ...t, name: "\u05d0" + t.name })), errors: Array.from({ length: 40 }, () => ({})) }), "errors");
+    assert.ok(Array.from(sentence).length <= 300);
+    assert.strictEqual(sentence.split("\u2068").length, sentence.split("\u2069").length);
+    assert.match(sentence, /…$/);
+});
+
+test("huge counts end", () => {
+    const script = `const { sceneOf } = require(${JSON.stringify(require.resolve("../dist/chip/scene.js"))});
+        const all = Array.from({ length: 60 }, (_, i) =>
+            ({ name: "t" + i, calls: ${Number.MAX_SAFE_INTEGER - 3}, errors: 0, denials: 0 }));
+        const tools = sceneOf({ agents: [{ id: "a", access: "open", tools: all }] }, "a").blocks[3];
+        process.stdout.write(String(tools.marks.length));`;
+    const got = spawnSync(process.execPath, ["-e", script], { encoding: "utf8", timeout: 20000 });
+    assert.strictEqual(got.status, 0, got.stderr || "did not end");
+    assert.ok(Number(got.stdout) <= 60);
+});
+
+test("ids that differ only after 80 characters stay two agents", () => {
+    const id = (end) => "a".repeat(120) + end;
+    const data = { agents: [{ id: id("x"), access: "open", steps: 1 }, { id: id("y"), access: "open", steps: 2 }],
+        conflicts: [{ agents: [id("y"), id("y")] }], claims: [{ agentId: id("y"), verdict: "contradicted" }] };
+    assert.strictEqual(blockOf(sceneOf(data, id("y")), "goal").number, 2);
+    assert.deepStrictEqual([sceneOf(data, id("x")).warnings, sceneOf(data, id("y")).warnings], [0, 2]);
+});
+
+test("warnings of thousands of agents are counted once per overview", () => {
+    const agents = [{ id: "main", access: "open" },
+        ...Array.from({ length: 4000 }, (_, i) => ({ id: `a${i}`, parentId: "main", access: "open" }))];
+    const wide = { agents, claims: [], conflicts: agents.slice(1).map((a) => ({ agents: [a.id, "main"] })) };
+    const shared = { agents: agents.slice(0, 1001), claims: [],
+        conflicts: Array.from({ length: 200 }, () => ({ agents: agents.slice(1, 1001).map((a) => a.id) })) };
+    const { treeOf } = require("../dist/chip/agentTree.js");
+    for (const [data, each] of [[wide, 1], [shared, 200]]) {
+        const [scene, tree] = cpuTimed(900, () => [sceneOf(data, "main"), treeOf(data)], "warnings");
+        const subs = data.agents.length - 1;
+        assert.ok(blockOf(scene, "result").sentence.includes(`${short(subs)} of ${short(subs)} subagents`));
+        assert.strictEqual(tree[0].children[0].warnings, each);
+    }
 });
 
 test("no such agent, or no overview, is null", () => {

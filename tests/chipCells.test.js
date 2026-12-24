@@ -123,12 +123,12 @@ test("every row is exactly as wide as asked, also with wide characters and emoji
 });
 
 test("no control, direction or escape character from the data reaches the output", () => {
-    const hostile = `a${ESC}[31mred${ESC}]0;title\x07\u009b2J\u202egnp\u2066\u200b\r\n\tb\ud800`;
+    const hostile = `\u2800\u2068a${ESC}[31mred${ESC}]0;title\x07\u009b2J\u202egnp\u2066\u200b\r\n\tb\ud800`;
     const bad = scene({ label: hostile, status: hostile, access: hostile, note: hostile, warnings: hostile });
     for (const b of bad.blocks) Object.assign(b, { name: hostile, value: hostile, sentence: hostile });
     for (const columns of [30, 40, 80]) {
         const out = text(draw(columns, {}, bad));
-        assert.doesNotMatch(out.replace(/\n/g, ""), /[\p{C}\u2028\u2029]/u);
+        assert.doesNotMatch(out.replace(/\n/g, ""), /[\p{C}\u2028\u2029\u2800\u2068\u2069]/u);
         assert.match(out, /red/);
     }
 });

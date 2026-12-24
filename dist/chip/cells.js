@@ -32,7 +32,7 @@ function clean(value) {
         .normalize("NFC")
         .replace(/[\s\p{Zl}\p{Zp}]+/gu, " ")
         // Flag letters and skin tones join or not by terminal, so no count of them is right everywhere.
-        .replace(/[\p{C}\p{M}\p{Default_Ignorable_Code_Point}\p{Regional_Indicator}\p{Emoji_Modifier}\u1160-\u11ff]/gu, "")
+        .replace(/[\p{C}\p{M}\p{Default_Ignorable_Code_Point}\p{Regional_Indicator}\p{Emoji_Modifier}\u1160-\u11ff\u2800]/gu, "")
         .trim();
 }
 

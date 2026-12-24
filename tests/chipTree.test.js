@@ -2,7 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert");
 
-const { treeOf } = require("../dist/chip/agentTree.js");
+const { treeOf, MAX_DEPTH } = require("../dist/chip/agentTree.js");
 
 const overview = require("./fixtures/overview.json");
 
@@ -86,4 +86,41 @@ test("labels are cleaned", () => {
     assert.strictEqual(main.children[0].label, "xy");
     const same = (id) => agent(id, "main", { type: "T\u0007" });
     assert.strictEqual(tree(same("a"), same("b"), same("c"))[0].children[0].label, "T");
+});
+
+// Walked without recursion, as the tree must be built.
+function walk(nodes) {
+    const out = [];
+    const stack = nodes.map((node) => ({ node, depth: 0 })).reverse();
+    while (stack.length) {
+        const { node, depth } = stack.pop();
+        out.push({ node, depth });
+        for (const child of [...node.children].reverse())
+            stack.push({ node: child, depth: depth + 1 });
+    }
+    return out;
+}
+
+test("a chain of 5,000 parents hangs flat under the last allowed node, in its order", () => {
+    const chain = Array.from({ length: 5000 }, (_, i) => agent(`n${i}`, i ? `n${i - 1}` : "main"));
+    chain[4999].errors = [{}];
+    const nodes = tree(...chain);
+    const seen = walk(nodes);
+    assert.strictEqual(MAX_DEPTH, 50);
+    assert.strictEqual(nodes.length, 1, "nothing is lost under an unknown parent");
+    assert.strictEqual(seen.length, 5001);
+    assert.strictEqual(Math.max(...seen.map((s) => s.depth)), MAX_DEPTH);
+    assert.deepStrictEqual(seen.map((s) => s.node.id), ["main", ...chain.map((a) => a.id)]);
+    const last = seen[MAX_DEPTH - 1].node;
+    assert.strictEqual(last.children.length, 5001 - MAX_DEPTH);
+});
+
+test("a circle of 5,000 parents ends, and a group still counts what it hides", () => {
+    const circle = Array.from({ length: 5000 }, (_, i) => agent(`c${i}`, `c${(i + 4999) % 5000}`));
+    const [main, lost] = tree(...circle);
+    assert.strictEqual(main.id, "main");
+    assert.strictEqual(walk([lost]).filter((s) => s.node.kind === "agent").length, 5000);
+    const deep = Array.from({ length: 200 }, (_, i) => agent(`n${i}`, i ? `n${i - 1}` : "t0", { errors: [{}] }));
+    const [root] = tree(...["t0", "t1", "t2"].map((id) => agent(id, "main", { type: "Explore" })), ...deep);
+    assert.strictEqual(root.children[0].warnings, 200);
 });

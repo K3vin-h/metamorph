@@ -24,6 +24,7 @@ function options(argv) {
         out[argv[i].slice(2)] = value;
     }
     if (!out.overview) refuse(USAGE);
+    if (out.picture !== undefined && !/\.png$/i.test(out.picture)) refuse("--picture needs a name that ends in .png");
     if (out.width !== undefined && !(/^\d{1,3}$/.test(out.width) && Number(out.width) >= 1 && Number(out.width) <= 500))
         refuse("--width must be a whole number from 1 to 500");
     return out;
@@ -73,10 +74,24 @@ function main(argv, { env = process.env, stdout = process.stdout, sceneOf, png }
     }
     if (asked.picture === undefined) return show(scene, selected, asked.width, env, stdout);
     const bytes = (png || require("./picture.js").png)(scene, { width: PICTURE, height: PICTURE, selected });
+    write(asked.picture, bytes);
+}
+
+// Never over a file or through a link, and a write that fails takes the new file away again.
+function write(file, bytes) {
+    let handle;
     try {
-        fs.writeFileSync(asked.picture, bytes, { flag: "wx" }); // never over a file or through a link
+        handle = fs.openSync(file, "wx");
     } catch (err) {
         refuse(err.code === "EEXIST" ? "the picture file already exists" : "cannot write the picture file");
+    }
+    try {
+        fs.writeFileSync(handle, bytes);
+    } catch {
+        fs.rmSync(file, { force: true });
+        refuse("cannot write the picture file");
+    } finally {
+        fs.closeSync(handle);
     }
 }
 

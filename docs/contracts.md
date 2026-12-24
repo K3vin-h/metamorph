@@ -195,7 +195,8 @@ The picture, the text version and the SVG all use this table.
   `"closed"` (an excluded or denied agent). The three look different in every drawing: the picture draws a solid edge, a
   dashed one and hatching; characters draw the number, the word "unknown" and shading.
 - Long numbers have one rule, `short(n)` of `scene.js`: 999 stays, 1,234 is `1.2k`, then `M`, `G` and `T`. `value` keeps
-  the full number as text; sentences use `short`.
+  the full number as text; sentences use `short`. A tool name with right-to-left letters stands between U+2068 and
+  U+2069 in a sentence, so it cannot move its number.
 - RESULT's sentence says "no checks logged" for none and adds ", N results unknown" for checks without a result. For
   main it adds "; N of M subagents have warnings" and, when there are any, "N not opened, N still running". Main's marks
   are one per subagent: failed with warnings, otherwise a whole line only for an open, finished one and half a line for
