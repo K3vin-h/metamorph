@@ -1,5 +1,6 @@
 "use strict";
-// Static rules for the page, plus runs of app.js against a stand-in DOM and stubbed API data. Not a browser test.
+// Static rules for the page, plus runs of the page's scripts against a
+// stand-in DOM and stubbed API data. Not a browser test.
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
@@ -7,11 +8,14 @@ const path = require("path");
 const vm = require("vm");
 
 const read = (name) => fs.readFileSync(path.join(__dirname, "..", "dist", "trace", "public", name), "utf8");
+// In the order the page loads them, so a script that is missing or out of order fails here too.
+const SCRIPTS = [...read("index.html").matchAll(/<script src="\/([\w.-]+)"><\/script>/g)].map((match) => match[1]);
 
 test("the page has nothing the CSP would block and never parses log text as HTML", () => {
     const html = read("index.html");
     assert.ok(!/\sstyle=|\son\w+=|<script(?![^>]*\ssrc=)|<style|https?:/i.test(html));
-    assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|setAttribute\("style"/.test(read("app.js")));
+    assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|setAttribute\("style"/
+        .test(SCRIPTS.map(read).join("\n")));
     assert.ok(!/@import|url\(|gradient/.test(read("style.css")));
 });
 
@@ -125,7 +129,7 @@ async function load(options = {}) {
         return kind === "ping" ? { version: state.version, reason: null, running: true, ...state.follow }
             : { id: key, title: "Rules", ...value("entry body"), ...state.entry };
     };
-    vm.runInNewContext(read("app.js"), {
+    const page = vm.createContext({
         document, URLSearchParams, AbortController,
         // The long request limits are fired by hand; the rest are real.
         setTimeout: (run, ms) => {
@@ -171,6 +175,8 @@ async function load(options = {}) {
             });
         },
     });
+    for (const name of SCRIPTS)
+        vm.runInContext(read(name), page, { filename: name });
     await settle();
     const $ = (id) => ids.get(id);
     const key = async (name) => {

@@ -65,7 +65,10 @@ test("serves the API with a token, static files without one, and safe headers on
             assert.equal(JSON.parse(res.body).success, true);
             assert.match(res.headers["content-type"], /^application\/json/);
         }
-        for (const url of ["/", "/app.js", "/style.css", "/api/ping"]) {
+        const html = fs.readFileSync(`${__dirname}/../dist/trace/public/index.html`, "utf8");
+        const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map((match) => match[1]);
+        assert.ok(scripts.includes("/app.js"));
+        for (const url of ["/", ...scripts, "/style.css", "/api/ping"]) {
             const res = await call(server, url, { token: url.startsWith("/api") ? server.token : null });
             assert.equal(res.status, 200, url);
             assertSafeHeaders(res.headers);
