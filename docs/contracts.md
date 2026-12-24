@@ -188,12 +188,21 @@ The picture, the text version and the SVG all use this table.
 | TOOLS | 34, 19, 29, 46 | sum of `calls` | the tools used most |
 | FILES | 66, 33, 34, 32 | `files` | how many were edited; the list may be incomplete |
 | ERRORS | 0, 68, 39, 32 | `errors` | how many per tool |
-| RESULT | 42, 68, 58, 32 | `checks` with `ok: true` | of how many checks; the report stays behind its button |
+| RESULT | 42, 68, 58, 32 | `checks` with `ok: true`; `null` when no check has `ok` `true` or `false` | of how many checks; the report stays behind its button |
 
 - `null` is drawn as "unknown", never as 0.
+- `sceneOf` (`dist/chip/scene.js`) gives each block a `state`: `"known"`, `"unknown"` (`number` is `null`) or
+  `"closed"` (an excluded or denied agent). The three look different in every drawing: the picture draws a solid edge, a
+  dashed one and hatching; characters draw the number, the word "unknown" and shading.
+- Long numbers have one rule, `short(n)` of `scene.js`: 999 stays, 1,234 is `1.2k`, then `M`, `G` and `T`. `value` keeps
+  the full number as text; sentences use `short`.
+- RESULT's sentence says "no checks logged" for none and adds ", N results unknown" for checks without a result. For
+  main it adds "; N of M subagents have warnings" and, when there are any, "N not opened, N still running". Main's marks
+  are one per subagent: failed with warnings, otherwise a whole line only for an open, finished one and half a line for
+  the rest.
 - Repeats: three or more open siblings with the same `type` are one group. Agents with `type` `null` are not grouped.
 - Agents with `parentId` `null` stand in a group of their own, "Started by: unknown".
-- Warnings in main's RESULT block: the agent's errors, its conflicts and its contradicted claims.
+- Warnings in main's RESULT block: each subagent's errors, its conflicts and its contradicted claims.
 - The ten-part context view needs a step and stays in the existing trace view. 2E connects it.
 - Drawing code takes an `Overview` as its argument. In Wave 1 only tests and development scripts read
   `tests/fixtures/overview.json`, which is not in the package. 1C's drawing program takes it with `--overview <file>`.

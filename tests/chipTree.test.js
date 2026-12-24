@@ -47,6 +47,16 @@ test("three or more open siblings of one type make a group", () => {
     assert.deepStrictEqual([group.count, group.warnings], [3, 3]);
 });
 
+test("a group counts the warnings of everything it hides", () => {
+    const t = (id) => agent(id, "main", { type: "Explore" });
+    const [main, lost] = tree(t("a"), t("b"), t("c"),
+        agent("d", "a", { errors: [{}, {}] }), agent("e", "d", { errors: [{}] }),
+        agent("x", "gone"), agent("y", "x", { errors: [{}] }));
+    const [group] = main.children;
+    assert.deepStrictEqual([group.warnings, group.children[0].warnings, main.warnings], [3, 0, 0]);
+    assert.strictEqual(lost.warnings, 1);
+});
+
 test("agents without a type are never grouped", () => {
     const [main] = tree(agent("a"), agent("b"), agent("c"));
     assert.deepStrictEqual(shape(main.children), ["a", "b", "c"]);

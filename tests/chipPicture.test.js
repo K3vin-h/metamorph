@@ -288,11 +288,36 @@ test("every agent of every sample is drawn within 2 MB", () => {
     }
 });
 
-test("a closed agent is an empty die, not an unknown one", () => {
+test("a closed agent looks unlike one that counts 0 and unlike an unknown one", () => {
     const closed = overview.agents.filter((a) => a.access !== "open");
     assert.ok(closed.length);
-    const zero = png(only("tools", [], 0), { width: 400, height: 400 });
-    for (const { id } of closed) assert.ok(png(sceneOf(overview, id), { width: 400, height: 400 }).equals(zero), id);
+    const nothing = (number) => ({ blocks: only("tools", [], 0).blocks.map((b) => ({ ...b, number })) });
+    for (const size of [200, 400, 1000]) {
+        const shut = draw(sceneOf(overview, closed[0].id), size);
+        for (const other of [nothing(0), nothing(null)]) {
+            const open = draw(other, size);
+            for (const id of Object.keys(AT)) {
+                const [x0, y0, x1, y1] = outline(id, size);
+                let differ = 0;
+                for (let y = y0 + Math.round(size * 0.07); y < y1 - 3; y++)
+                    for (let x = x0 + 3; x < x1 - 3; x++) if (shut.colour(x, y) !== open.colour(x, y)) differ++;
+                assert.ok(differ > 10, `${id} at ${size}`);
+            }
+        }
+    }
+    // Its edge is solid, not the dashes of unknown.
+    const [x0, y0, , y1] = outline("tools", 400);
+    const edge = draw(sceneOf(overview, closed[0].id), 400);
+    for (let y = y0 + 3; y < y1 - 3; y++) assert.equal(edge.colour(x0 + 3, y), "46,53,68", `edge at ${y}`);
+    for (const { id } of closed) assert.ok(png(sceneOf(overview, id)).equals(png(sceneOf(overview, closed[0].id))), id);
+});
+
+test("the dashes of an unknown block stand out from black", () => {
+    const picture = draw(only("tools", [], null), 400);
+    const [x0, y0, , y1] = outline("tools", 400);
+    const seen = new Set();
+    for (let y = y0 + 3; y < y1 - 3; y++) seen.add(picture.colour(x0 + 3, y)); // inside the selection ring the outline was found by
+    assert.deepEqual([...seen].sort(), [BLACK, "106,119,145"].sort());
 });
 
 test("unknown is drawn differently from nothing", () => {

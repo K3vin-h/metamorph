@@ -12,7 +12,9 @@ const SOFT_HUES = 24;
 const LEVELS = 4;
 const SOFT = GRADIENT + HUES;
 const STOPS = [[255, 146, 43], [51, 154, 240], [132, 94, 247], [240, 101, 149], [255, 146, 43]];
-// The colour at a turn around the frame (0 to 1), at a strength (0 to 1).
+// How far round the frame a point is (0 to 1), seen from the centre.
+const turnOf = (dx, dy) => (Math.atan2(dy, dx) / (2 * Math.PI) + 1.375) % 1;
+// The colour at a turn around the frame, at a strength (0 to 1).
 function hue(turn, strength) {
     const at = turn * (STOPS.length - 1);
     const from = STOPS[Math.floor(at)];
@@ -66,7 +68,7 @@ function paintDie(px, width, left, top, side, frame) {
                 px[row + x] = DIE;
                 continue;
             }
-            const turn = (Math.atan2(dy, dx) / (2 * Math.PI) + 1.375) % 1;
+            const turn = turnOf(dx, dy);
             px[row + x] = lit === LEVELS
                 ? GRADIENT + Math.floor(turn * HUES)
                 : SOFT + Math.floor(turn * SOFT_HUES) * (LEVELS - 1) + lit - 1;
@@ -110,10 +112,15 @@ function paint(scene, width, height, selected) {
         if (!at) continue;
         const [bx0, bx1] = [at[0], at[2]].map((v) => left + inset + Math.round((v / 100) * inner));
         const [by0, by1] = [at[1], at[3]].map((v) => top + inset + Math.round((v / 100) * inner));
-        // Unknown is dashed, so it never looks like an empty block that counts 0.
-        // A closed agent has a note: its die is empty, not unknown.
-        const unknown = block.number === null && !scene.note;
-        ring(bx0, by0, bx1, by1, edge, EDGE, unknown ? Math.max(2, Math.round(side / 90)) : undefined);
+        // Three looks: a count has a solid edge, unknown a lighter dashed one, and a closed agent is hatched.
+        const closed = Boolean(scene.note);
+        if (block.number === null && !closed) ring(bx0, by0, bx1, by1, edge, LINE, Math.max(2, Math.round(side / 90)));
+        else ring(bx0, by0, bx1, by1, edge, EDGE);
+        if (closed) {
+            const step = Math.max(6, Math.round(side / 50));
+            for (let y = by0 + head; y < by1 - pad; y++)
+                for (let x = bx0 + pad; x < bx1 - pad; x++) if ((x + y) % step < edge) px[y * width + x] = LINE;
+        }
         const w = bx1 - bx0 - 2 * pad;
         const h = by1 - by0 - head - pad;
 
@@ -205,4 +212,4 @@ function png(scene, { width, height, selected } = {}) {
     ]);
 }
 
-module.exports = { png };
+module.exports = { png, hue, turnOf };

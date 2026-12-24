@@ -5,7 +5,7 @@ const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
 
-const { sceneOf } = require("../dist/chip/scene.js");
+const { sceneOf, short, NOTES } = require("../dist/chip/scene.js");
 
 const overview = require("./fixtures/overview.json");
 const copy = () => structuredClone(overview);
@@ -46,9 +46,10 @@ test("numbers and marks follow the data of every open agent", () => {
         const scene = sceneOf(overview, a.id);
         const calls = sum(a.tools, (t) => t.calls);
         const passed = a.checks.filter((c) => c.ok === true).length;
-        const numbers = [a.steps, a.context.totalTokens, a.skills.length, calls, a.files.length, a.errors.length, passed];
+        const numbers = [a.steps, a.context.totalTokens, a.skills.length, calls, a.files.length, a.errors.length,
+            a.checks.some((c) => typeof c.ok === "boolean") ? passed : null];
         assert.deepStrictEqual(scene.blocks.map((b) => b.number), numbers, a.id);
-        assert.deepStrictEqual(scene.blocks.map((b) => b.value), numbers.map(String), a.id);
+        assert.deepStrictEqual(scene.blocks.map((b) => b.value), numbers.map((n) => n === null ? "unknown" : String(n)), a.id);
         const results = a.id === "main" ? overview.agents.length - 1 : a.checks.length;
         assert.deepStrictEqual(scene.blocks.map((b) => b.marks.length),
             [a.steps, Math.ceil(a.context.totalTokens / 10000), a.skills.length, calls, a.files.length,
@@ -66,7 +67,7 @@ test("the sentences of the contract table", () => {
         "Bash 14, Agent 9",
         "0 edited; the list may be incomplete",
         "Bash 1",
-        "of 0 checks passed",
+        "no checks logged; 4 of 11 subagents have warnings; 2 not opened, 1 still running",
     ]);
     const limiter = sceneOf(overview, "a1111111111111111");
     assert.strictEqual(blockOf(limiter, "files").sentence, "1 edited; the list may be incomplete");
@@ -75,6 +76,68 @@ test("the sentences of the contract table", () => {
     assert.strictEqual(blockOf(sceneOf(overview, "a9999999999999999"), "errors").sentence, "none");
     assert.strictEqual(blockOf(sceneOf(overview, "a2222222222222222"), "result").sentence, "of 1 check passed");
     assert.doesNotMatch(JSON.stringify(main), /All tests pass|docs are updated/);
+});
+
+test("RESULT never shows success or zero for what is not known", () => {
+    const result = (checks) => {
+        const b = blockOf(one({ checks }), "result");
+        return [b.number, b.value, b.sentence, b.state];
+    };
+    assert.deepStrictEqual(result([]), [null, "unknown", "no checks logged", "unknown"]);
+    assert.deepStrictEqual(result([{ ok: null }]), [null, "unknown", "1 check logged, 1 result unknown", "unknown"]);
+    assert.deepStrictEqual(result([{ ok: true }, { ok: null }, {}]), [1, "1", "of 3 checks passed, 2 results unknown", "known"]);
+    assert.deepStrictEqual(result([{ ok: false }]), [0, "0", "of 1 check passed", "known"]);
+});
+
+test("main's RESULT says which subagents are not opened or still running, and draws them as half lines", () => {
+    const main = { id: "main", access: "open", checks: [{ ok: true }] };
+    const sub = (id, more) => ({ id, parentId: "main", access: "open", status: "finished", errors: [], ...more });
+    const of = (...subs) => blockOf(sceneOf({ agents: [main, ...subs] }, "main"), "result");
+    const block = of(sub("a"), sub("b", { status: "running" }), sub("c", { access: "excluded", status: "running" }),
+        sub("d", { access: "denied" }), sub("e", { status: "unknown" }), sub("f", { status: "running", errors: [{}] }));
+    assert.strictEqual(block.sentence,
+        "of 1 check passed; 1 of 6 subagents have warnings; 2 not opened, 2 still running");
+    assert.deepStrictEqual(block.marks.map((m) => [m.w, m.tone]),
+        [[92, "line"], [46, "line"], [46, "line"], [46, "line"], [46, "line"], [92, "failed"]]);
+    assert.strictEqual(of(sub("a", { errors: [{}] })).sentence,
+        "of 1 check passed; 1 of 1 subagent has warnings");
+    assert.strictEqual(of().sentence, "of 1 check passed");
+});
+
+test("every block says whether it is known, unknown or closed", () => {
+    const zero = one({});
+    assert.strictEqual(blockOf(zero, "goal").state, "known");
+    assert.strictEqual(blockOf(one({ steps: null }), "goal").state, "unknown");
+    const closed = one({ access: "excluded" });
+    assert.ok(closed.blocks.every((b) => b.state === "closed"));
+    assert.deepStrictEqual(NOTES, { excluded: "Hidden by you", denied: "Blocked by your permission rules" });
+});
+
+test("short: one rule for long numbers", () => {
+    const cases = [[0, "0"], [999, "999"], [1000, "1k"], [1234, "1.2k"], [22500, "22.5k"], [123456, "123.5k"],
+        [999949, "999.9k"], [999950, "1M"], [999999999, "1G"], [1.5e12, "1.5T"], [null, "unknown"], [NaN, "unknown"],
+        [-1, "unknown"]];
+    for (const [n, text] of cases)
+        assert.strictEqual(short(n), text, String(n));
+    const tools = [{ name: "Bash", calls: 1234, errors: 1100, denials: 0 }];
+    const scene = one({ tools, errors: Array.from({ length: 2300 }, () => ({})) });
+    assert.strictEqual(blockOf(scene, "tools").sentence, "Bash 1.2k");
+    assert.strictEqual(blockOf(scene, "errors").sentence, "Bash 1.1k, other 1.2k");
+});
+
+test("a name of only invisible characters gives way to the type or the id", () => {
+    for (const blank of ["\u200b\u200d", "\u2800\u2800", "\u3164 \ufeff"]) {
+        assert.strictEqual(one({ description: blank }).label, "Explore");
+        assert.strictEqual(one({ description: blank, type: blank }).label, "a9999999999999999");
+    }
+});
+
+test("with more than 60 tools the failing one keeps its column", () => {
+    const tools = Array.from({ length: 80 }, (_, i) => ({ name: "t" + i, calls: 5, errors: 0, denials: 0 }));
+    tools.push({ name: "rare", calls: 1, errors: 1, denials: 0 });
+    const got = marks({ tools }, "tools");
+    assert.strictEqual(got.length, 60);
+    assert.strictEqual(got.filter((m) => m.broken).length, 1);
 });
 
 test("errors without a failed tool call are counted as other", () => {

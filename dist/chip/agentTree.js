@@ -35,8 +35,10 @@
             return out;
         }
 
+        // A closed group hides all that is under its members, so it counts their warnings too.
+        const sum = (list) => list.reduce((total, n) => total + n.warnings + (n.kind === "agent" ? sum(n.children) : 0), 0);
         const group = (label, children) => ({ kind: "group", label, count: children.length,
-            warnings: children.reduce((sum, c) => sum + c.warnings, 0), children });
+            warnings: sum(children), children });
 
         // Three or more open siblings of one type stand together, where the first of them was.
         function grouped(pairs) {

@@ -3,10 +3,12 @@
 // names, numbers and marks. Only box drawing, block elements and ASCII are used
 // as its own glyphs, so no font makes them two columns wide.
 
+const { short } = require("./scene.js");
+const { hue, turnOf } = require("./picture.js");
+
 const rgb = (r, g, b) => (r << 16) | (g << 8) | b;
 const INK = { die: 0, edge: rgb(82, 92, 112), name: rgb(158, 172, 198), white: rgb(255, 255, 255),
     line: rgb(116, 126, 150), bright: rgb(158, 172, 198), failed: rgb(255, 92, 72) };
-const STOPS = [[255, 146, 43], [51, 154, 240], [132, 94, 247], [240, 101, 149], [255, 146, 43]];
 const EDGES = { plain: "┌─┐│└┘", selected: "╔═╗║╚╝" };
 
 const MIN_CHIP = 40; // columns; below this the boxes cannot hold their names
@@ -69,13 +71,6 @@ function wrap(text, max, lines) {
 
 const percent = (v) => Math.max(0, Math.min(100, Number(v) || 0));
 
-// From ten thousand up a number is shortened: 19000 reads 19k.
-function compact(number) {
-    const unit = [[1e9, "G"], [1e6, "M"], [1e3, "k"]].find(([u]) => number >= u);
-    const of = number / unit[0];
-    return `${of < 100 ? Math.round(of * 10) / 10 : Math.round(of)}${unit[1]}`;
-}
-
 // The scene as this file relies on it, whatever came in.
 function read(scene) {
     const s = scene || {};
@@ -87,13 +82,14 @@ function read(scene) {
             id: b.id, name: clean(b.name) || "?", number, marks: note ? [] : marks,
             at: (Array.isArray(b.at) ? b.at : []).slice(0, 4).map(percent),
             // A closed agent has no numbers; anything else missing is "unknown", never 0.
-            value: note ? "" : number >= 10000 ? compact(number) : clean(b.value) || (number === null ? "unknown" : String(number)),
+            value: note ? "" : number !== null ? short(number) : clean(b.value) || "unknown",
+            closed: Boolean(note),
             sentence: clean(b.sentence),
             per: Number(b.perMark) > 1 ? Number(b.perMark) : 1,
             failed: !note && marks.some((m) => m.tone === "failed" || m.broken),
         };
     });
-    const warnings = Array.isArray(s.warnings) ? s.warnings.length : Number(s.warnings) || 0;
+    const warnings = Number(s.warnings) || 0;
     return { label: clean(s.label) || "unknown", status: clean(s.status) || "unknown", access: clean(s.access), note, warnings, blocks };
 }
 
@@ -120,17 +116,9 @@ function canvas(columns, rows) {
 
 // ---------------------------------------------------------------- the chip
 
-// The colour of the frame at this angle around the die.
-function turn(dx, dy) {
-    const at = ((Math.atan2(dy, dx) / (2 * Math.PI) + 1.375) % 1) * (STOPS.length - 1);
-    const from = STOPS[Math.floor(at)];
-    const to = STOPS[Math.floor(at) + 1];
-    return rgb(...from.map((c, k) => Math.round(c + (to[k] - c) * (at - Math.floor(at)))));
-}
-
 function frame({ grid, put }, w, h) {
     for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) grid[y][x].bg = INK.die;
-    const edge = (x, y, ch) => put(x, y, ch, turn((x + 0.5) / w - 0.5, (y + 0.5) / h - 0.5));
+    const edge = (x, y, ch) => put(x, y, ch, rgb(...hue(turnOf((x + 0.5) / w - 0.5, (y + 0.5) / h - 0.5), 1)));
     for (let x = 0; x < w; x++) {
         edge(x, 0, x === 0 ? "▗" : x === w - 1 ? "▖" : "▄");
         edge(x, h - 1, x === 0 ? "▝" : x === w - 1 ? "▘" : "▀");
@@ -195,6 +183,8 @@ function paintBlock(area, block, x0, y0, x1, y1, selected) {
     for (let y = y0 + 1; y < y1 - 1; y++) {
         area.put(x0, y, down, edge);
         area.put(x1 - 1, y, down, edge);
+        // A closed agent is shaded: not empty like 0, and without the word of unknown.
+        if (block.closed) area.put(x0 + 1, y, "░".repeat(inner), INK.edge, x1 - 1);
     }
 
     // The name sits in the top edge, with the number at its far end when there is room.
@@ -238,7 +228,10 @@ function note(area, words, rects, w, h) {
         const lines = wrap(words, wide, 9);
         if (lines.length > tall || lines.join(" ") !== words) continue;
         const top = y + Math.floor((tall - lines.length) / 2);
-        lines.forEach((line, i) => area.put(x + Math.floor((wide - width(line)) / 2), top + i, line, INK.white));
+        lines.forEach((line, i) => {
+            const left = Math.floor((wide - width(line)) / 2);
+            area.put(x, top + i, " ".repeat(left) + line + " ".repeat(wide - width(line) - left), INK.white);
+        });
         return;
     }
 }
@@ -248,22 +241,22 @@ function note(area, words, rects, w, h) {
 // The key beside or below the chip, and the whole drawing when there is no room
 // for one: [text, colour] per line. It stands on the terminal's own background,
 // which may be white, so only failures get a colour.
-function words(scene, max, selected, brief) {
+function words(scene, max, selected, keep = () => true) {
     const out = [[cut(scene.label, max), null]];
     const state = scene.access && scene.access !== "open" ? `${scene.status}, ${scene.access}` : scene.status;
     out.push([cut(state, max), null]);
     for (const line of scene.note ? wrap(scene.note, max, 3) : []) out.push([line, null]);
-    if (scene.warnings > 0) out.push([cut(`! ${scene.warnings} warning${scene.warnings === 1 ? "" : "s"}`, max), INK.failed]);
+    if (scene.warnings > 0) out.push([cut(`! ${short(scene.warnings)} warning${scene.warnings === 1 ? "" : "s"}`, max), INK.failed]);
     out.push(["", null]);
     for (const block of scene.blocks) {
         const chosen = block.id === selected;
         // ">" is the selection and "x" a failure, so neither needs colour.
         const head = `${chosen ? ">" : " "}${block.failed ? "x" : " "} ${block.name} ${block.value}`.trimEnd();
         out.push([cut(head, max), block.failed ? INK.failed : null]);
-        if (brief || scene.note) continue;
+        if (!keep(block) || scene.note) continue;
         // What a mark stands for is never cut off: it gets its own line when the sentence is long.
-        const per = block.per > 1 ? `(1 mark = ${block.per >= 10000 ? compact(block.per) : block.per})` : "";
-        let lines = wrap(`${block.sentence} ${per}`.trim(), max - 3, 2);
+        const per = block.per > 1 ? `(1 mark = ${short(block.per)})` : "";
+        let lines = wrap(`${block.sentence} ${per}`.trim(), max - 3, block.id === "result" ? 4 : 2);
         if (per && !lines.join(" ").includes(per)) lines = [...wrap(block.sentence, max - 3, 1), cut(per, max - 3)];
         for (const line of lines.filter(Boolean)) out.push([cut(`   ${line}`, max), null]);
     }
@@ -277,10 +270,12 @@ function cells(scene, { columns, rows, selected } = {}) {
     const tall = whole(rows, 500);
     const area = canvas(wide, tall);
     const data = read(scene);
-    // Where the whole key does not fit, its sentences go before its blocks do.
+    // Where the whole key does not fit, sentences go before blocks do: first all but the selected
+    // block's and RESULT's, then every one.
     const list = (x, y, max) => {
-        const full = words(data, max, selected);
-        const lines = y + full.length <= tall ? full : words(data, max, selected, true);
+        const some = (b) => b.id === selected || b.id === "result";
+        let lines = words(data, max, selected);
+        for (const keep of [some, () => false]) if (y + lines.length > tall) lines = words(data, max, selected, keep);
         lines.forEach(([text, fg], i) => area.put(x, y + i, text, fg));
     };
     if (wide < MIN_CHIP || tall < MIN_ROWS) {
