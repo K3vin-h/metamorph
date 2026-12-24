@@ -3,6 +3,8 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
 const path = require("path");
+const os = require("os");
+const { spawnSync } = require("child_process");
 const { mergeWithDefaults, loadConfig, setConfigValue, DEFAULTS } = require("../dist/config.js");
 const { mkTemp, rmTemp } = require("./_setup.js");
 
@@ -84,4 +86,73 @@ test("setConfigValue updates a valid nested key", () => {
   } finally {
     rmTemp(root);
   }
+});
+
+// Non-default lists plus a comment, so any rewrite of the file shows up byte-wise.
+const CUSTOM_LISTS = `{
+  // hand-written
+  "read": { "denyGlobs": ["private/**"] },
+  "write": { "allow": ["agents/mine.md"], "deny": ["agents/locked.md"] },
+  "trackers": ["langs"]
+}
+`;
+
+function withCustomConfig(fn) {
+  const root = mkTemp("mm-cfg-");
+  const file = path.join(root, "config.jsonc");
+  try {
+    fs.writeFileSync(file, CUSTOM_LISTS, "utf8");
+    fn(root, file);
+  } finally {
+    rmTemp(root);
+  }
+}
+
+for (const key of [
+  "read.denyGlobs",
+  "write.allow",
+  "write.deny",
+  "trackers",
+  "read",
+  "write",
+  "write.targets",
+  "style",
+  "improve",
+  "read.denyGlobs.length",
+]) {
+  test(`setConfigValue refuses the list or group ${key} and writes nothing`, () => {
+    withCustomConfig((root, file) => {
+      assert.throws(() => setConfigValue(root, key, "0"), /is a list or group.*config\.jsonc in the data folder/);
+      assert.equal(fs.readFileSync(file, "utf8"), CUSTOM_LISTS);
+    });
+  });
+}
+
+test("setConfigValue still sets scalars and unset optional roots, keeping custom lists", () => {
+  withCustomConfig((root) => {
+    const cursorRoot = path.join(os.homedir(), "mm-cursor");
+    const codexRoot = path.join(os.homedir(), "mm-codex");
+    setConfigValue(root, "write.targets.claudeMd", "true");
+    setConfigValue(root, "read.cursorRoot", cursorRoot);
+    setConfigValue(root, "read.codexRoot", codexRoot);
+    const cfg = loadConfig(root);
+    assert.equal(cfg.write.targets.claudeMd, "both");
+    assert.equal(cfg.read.cursorRoot, cursorRoot);
+    assert.equal(cfg.read.codexRoot, codexRoot);
+    assert.deepEqual(cfg.read.denyGlobs, ["private/**"]);
+    assert.deepEqual(cfg.write.deny, ["agents/locked.md"]);
+  });
+});
+
+test("config-set on a list exits non-zero, explains why, and leaves config.jsonc unchanged", () => {
+  withCustomConfig((root, file) => {
+    const r = spawnSync(process.execPath, [path.join(__dirname, "..", "dist", "index.js"), "config-set", "read.denyGlobs", "x"], {
+      env: { ...process.env, CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_DATA: root, HOME: root },
+      encoding: "utf8",
+    });
+    assert.equal(r.status, 1);
+    assert.equal(r.stdout, "");
+    assert.match(r.stderr, /read\.denyGlobs is a list or group/);
+    assert.equal(fs.readFileSync(file, "utf8"), CUSTOM_LISTS);
+  });
 });

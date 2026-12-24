@@ -16,7 +16,7 @@ Settings, data files and the commands behind the slash commands.
 ```
 
 - `write.targets.claudeMd=true` allows both global and project CLAUDE.md. For only one, write `"global"` or `"local"` in `config.jsonc`.
-- For a list (`read.denyGlobs`, `write.allow`, `write.deny`), edit `config.jsonc`. The wizard can also change `read.denyGlobs`. **Do not use the runtime command `config-set` on a list:** it reports success but resets the list to its default.
+- For a list (`read.denyGlobs`, `write.allow`, `write.deny`), edit `config.jsonc`. The wizard can also change `read.denyGlobs`. The runtime command `config-set` refuses lists and groups (such as `read` or `write.targets`) and leaves the file unchanged.
 
 The file is `config.jsonc` in the data folder. It may contain comments when you write it by hand; saving through metamorph removes them. Changes take effect on the next hook run.
 
