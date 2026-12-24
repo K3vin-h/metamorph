@@ -5,15 +5,14 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-
 const { cells, ansi } = require("../dist/chip/cells.js");
-const { main } = require("../dist/chip/draw.js");
+const { main, run: entry } = require("../dist/chip/draw.js");
 
 const { sceneOf } = require("../dist/chip/scene.js");
 const overview = require("./fixtures/overview.json");
 const { SAMPLES } = require("./_overviewSamples.js");
 
-const DRAW = path.join(__dirname, "..", "dist", "chip", "draw.js");
+const DRAW = require.resolve("../dist/chip/draw.js");
 const WIDTHS = [40, 60, 80, 120];
 const ESC = "\x1b";
 
@@ -21,7 +20,6 @@ const mark = (x, y, w, h, tone = "line", broken = false) => ({ x, y, w, h, tone,
 const block = (id, at, number, sentence, marks = [], value = String(number)) =>
     ({ id, name: id.toUpperCase(), at, number, value: number === null ? "unknown" : value, sentence, marks, perMark: 1 });
 const many = (n, make) => Array.from({ length: n }, (_, i) => make(i));
-
 // Made-up data in the shape of the plan.
 function scene(over = {}) {
     return {
@@ -43,7 +41,6 @@ const draw = (columns, extra = {}, data = scene()) => cells(data, { columns, row
 const text = (grid) => ansi(grid, { color: "none" });
 // Columns a terminal gives these test strings: the wide ones used here take two.
 const widthOf = (line) => [...line].reduce((n, ch) => n + (/[\p{Emoji_Presentation}\u3040-\u30ff\u4e00-\u9fff\uff00-\uff60]/u.test(ch) ? 2 : 1), 0);
-
 // The box of a block: found from its title, then followed to its four corners.
 function box(lines, name) {
     const rows = lines.map((l) => [...l]);
@@ -65,7 +62,6 @@ function box(lines, name) {
     }
     return assert.fail(`no box for ${name}`);
 }
-
 test("the chip has a closed box with name, number and marks for every block", () => {
     for (const columns of WIDTHS) {
         const lines = text(draw(columns)).split("\n");
@@ -87,7 +83,6 @@ test("failed marks are crosses and passing marks are not", () => {
         assert.doesNotMatch(box(lines, "RESULT").body, /x/);
     }
 });
-
 test("a block with more marks looks busier", () => {
     const busy = scene();
     busy.blocks[1].marks = many(60, (i) => mark(0, (i * 100) / 60, 100, 1));
@@ -97,7 +92,6 @@ test("a block with more marks looks busier", () => {
     assert.ok(count(busy) > 5 * count(quiet));
     assert.match(box(text(draw(40, {}, busy)).split("\n"), "CONTEXT").body, /▆/);
 });
-
 test("the selected block has a double edge, also without colour, and the key points at it", () => {
     for (const columns of WIDTHS) {
         const lines = text(draw(columns, { selected: "tools" })).split("\n");
@@ -115,7 +109,6 @@ test("the key stands beside the chip from 72 columns and below it under that", (
     assert.match(beside.join("\n"), /x ERRORS 3/);
     assert.match(beside.join("\n"), /! 3 warnings/);
 });
-
 test("every row is exactly as wide as asked, also with wide characters and emoji", () => {
     const odd = scene({ label: "調査する担当者".repeat(20), status: "🚀".repeat(90) });
     odd.blocks[0].sentence = "テスト 🚀 e\u0301 \u{1f468}\u200d\u{1f469} ".repeat(30);
@@ -139,7 +132,6 @@ test("no control, direction or escape character from the data reaches the output
         assert.match(out, /red/);
     }
 });
-
 test("broken input never throws and a missing number reads unknown", () => {
     for (const data of [null, {}, { blocks: "no" }, { blocks: [null, {}, { id: "x", at: [1], marks: [null] }] }]) {
         assert.equal(cells(data, { columns: 40, rows: 20 }).length, 20);
@@ -151,7 +143,6 @@ test("broken input never throws and a missing number reads unknown", () => {
     const lines = text(draw(40, {}, none)).split("\n");
     for (const b of none.blocks) assert.match(box(lines, b.name).all, /unknown/);
 });
-
 test("a closed agent shows its words and no number", () => {
     const closed = scene({ note: "Blocked by your permission rules", access: "denied", warnings: 0 });
     closed.blocks = closed.blocks.map((b) => ({ ...b, number: null, value: "unknown", sentence: "", marks: [] }));
@@ -160,6 +151,47 @@ test("a closed agent shows its words and no number", () => {
         assert.match(out.replace(/\s+/g, " "), /Blocked by your/);
         assert.doesNotMatch(out, /unknown/);
     }
+    // The words cross no edge: every box is still closed.
+    for (const columns of WIDTHS) {
+        const lines = text(draw(columns, {}, closed)).split("\n");
+        for (const b of closed.blocks) box(lines, b.name);
+    }
+});
+
+test("outside the die the text keeps the terminal's own colour, so a white one can show it", () => {
+    for (const [columns, rows] of [[30, 40], [60, 60], [80, 30]]) {
+        for (const cell of cells(scene(), { columns, rows, selected: "goal" }).flat()) {
+            if (cell.bg !== null || cell.fg === null || /[▗▄▖▝▀▘▐▌]/.test(cell.ch)) continue;
+            assert.equal(cell.fg, 0xff5c48, `${columns}: ${cell.ch}`);
+        }
+    }
+});
+test("wide characters of every script are counted, and flags and skin tones leave no doubt", () => {
+    for (const code of [0x1100, 0x115e, 0x18d00, 0x1aff0]) {
+        const data = scene({ label: String.fromCodePoint(code).repeat(40) });
+        const row = cells(data, { columns: 30, rows: 30 })[0];
+        assert.equal(row.filter((c) => c.ch === "").length, 14, code.toString(16));
+    }
+    const out = text(draw(30, {}, scene({ label: "a\u{1f1ec}\u{1f1e7}b\u{1f3fd}c" })));
+    assert.match(out, /^abc /);
+});
+test("a short window keeps the label, status and warnings under the chip", () => {
+    for (const [columns, rows] of [[40, 23], [60, 23]]) {
+        const out = text(draw(columns, { rows }));
+        assert.match(out, /┌ ?GOAL/);
+        assert.match(out, /main[\s\S]*running[\s\S]*! 3 warnings/);
+    }
+});
+test("what a mark stands for is never cut off", () => {
+    const data = scene();
+    data.blocks[1] = { ...data.blocks[1], perMark: 16670000, sentence: "a long sentence about tokens ".repeat(8) };
+    for (const columns of [30, 60, 80]) assert.match(text(cells(data, { columns, rows: 60 })), /\(1 mark = 16\.7M\)/);
+});
+test("an unexpected error says nothing of its own", () => {
+    let said = "";
+    const deps = { sceneOf: () => { throw new Error("SECRETWORD"); } };
+    const code = entry(["--overview", FILE], deps, { write: (s) => { said += s; } });
+    assert.deepEqual([code, said], [1, "could not draw this overview\n"]);
 });
 
 test("long numbers are shortened to fit their box, never cut", () => {
@@ -176,7 +208,6 @@ test("below 40 columns, or without the height for a chip, it is a plain list", (
         assert.match(out, /RESULT 14/);
     }
 });
-
 test("ansi: true colour, 256 colours and none", () => {
     const grid = draw(60, { selected: "goal" });
     const sgr = /\x1b\[[0-9;]*m/g;
@@ -196,7 +227,6 @@ test("ansi: true colour, 256 colours and none", () => {
     assert.match(fg("╔"), /38;5;255/);
     assert.notEqual(fg("▂"), fg("█"));
 });
-
 test("of the marks in one cell the worst shows: failed, then bright, then line", () => {
     const only = (...tones) => {
         const data = scene();
@@ -208,7 +238,6 @@ test("of the marks in one cell the worst shows: failed, then bright, then line",
     assert.match(only("line", "failed", "bright"), /x/);
     assert.doesNotMatch(only("line", "failed", "bright"), /█/);
 });
-
 test("a tool column grows with its calls", () => {
     const calls = (n) => {
         const data = scene();
@@ -220,7 +249,6 @@ test("a tool column grows with its calls", () => {
     assert.equal(calls(30).length, 4);
     assert.equal(calls(60).length, 7);
 });
-
 test("failures that share a row show one cross each, and tool columns stand apart", () => {
     const data = scene();
     data.blocks[5].marks = many(3, (i) => mark(4, i * (100 / 60), 92, 1, "failed", true));
@@ -240,10 +268,8 @@ test("real scenes of the sample overview draw at every width", () => {
             for (const b of data.blocks) assert.ok(out.includes(b.name), `${agent.id} ${b.name} at ${columns}`);
         }
     }
-    const main = sceneOf(overview, "main");
-    assert.match(box(text(draw(40, {}, main)).split("\n"), "CONTEXT").all, /18k/);
+    assert.match(box(text(draw(40, {}, sceneOf(overview, "main"))).split("\n"), "CONTEXT").all, /18k/);
 });
-
 test("every agent of every sample draws at every width, and nothing hidden gets out", () => {
     for (const { name, make } of SAMPLES) {
         const sample = make();
@@ -261,9 +287,7 @@ test("every agent of every sample draws at every width, and nothing hidden gets 
         }
     }
 });
-
 // ---------------------------------------------------------------- draw.js
-
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "chip-cells-"));
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 const FILE = path.join(dir, "overview.json");
@@ -289,7 +313,6 @@ test("draw prints the chip of the asked agent at the asked width", () => {
     for (const line of out.slice(0, -1).split("\n")) assert.equal(line.length, 60);
     assert.ok(!/\n *\n$/.test(out), "no blank rows at the end");
 });
-
 test("draw fits the window and picks the colours of the terminal", () => {
     const short = run(["--overview", FILE], { tty: true, rows: 24, columns: 80, env: { NO_COLOR: "1" } }).out;
     assert.ok(short.split("\n").length <= 24);
@@ -301,7 +324,6 @@ test("draw fits the window and picks the colours of the terminal", () => {
     assert.match(run(["--overview", FILE], { tty: true, env: { COLORTERM: "truecolor" } }).out, /\x1b\[38;2;/);
     assert.doesNotMatch(run(["--overview", FILE]).out, /\x1b/);
 });
-
 test("draw writes a new picture and never over an existing file", () => {
     const target = path.join(dir, "chip.png");
     const { asked } = run(["--overview", FILE, "--picture", target, "--select", "goal"]);
@@ -315,7 +337,6 @@ test("draw writes a new picture and never over an existing file", () => {
     assert.throws(() => run(["--overview", FILE, "--picture", link]), /already exists/);
     assert.ok(!fs.existsSync(path.join(dir, "elsewhere.png")));
 });
-
 test("draw refuses unknown agents and blocks", () => {
     assert.throws(() => run(["--overview", FILE, "--agent", "gone"]), /no such agent/);
     assert.throws(() => run(["--overview", FILE, "--select", "nope"]), /no such block/);
@@ -325,7 +346,6 @@ test("draw refuses unknown agents and blocks", () => {
     fs.writeFileSync(list, "[1]");
     assert.throws(() => run(["--overview", list]), /not an overview file/);
 });
-
 test("draw uses the real scene, and a narrow list is never cut to the window", () => {
     const real = path.join(__dirname, "fixtures", "overview.json");
     const got = spawnSync(process.execPath, [DRAW, "--overview", real, "--width", "60"], { encoding: "utf8" });
@@ -335,7 +355,6 @@ test("draw uses the real scene, and a narrow list is never cut to the window", (
     assert.match(out, /RESULT 14/);
     assert.match(out, /14 of 14 checks/);
 });
-
 test("bad input gives one line and exit code 1, without the file's content", () => {
     const broken = path.join(dir, "broken.json");
     fs.writeFileSync(broken, "SECRETWORD {");

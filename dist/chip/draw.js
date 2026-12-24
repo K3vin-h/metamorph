@@ -80,13 +80,17 @@ function main(argv, { env = process.env, stdout = process.stdout, sceneOf, png }
     }
 }
 
-if (require.main === module) {
+// One line for the person and the exit code; an unexpected error's own words may quote data.
+function run(argv, deps, stderr = process.stderr) {
     try {
-        main(process.argv.slice(2));
+        main(argv, deps);
+        return 0;
     } catch (err) {
-        process.stderr.write(`${err instanceof Refusal ? err.message : "could not draw this overview"}\n`);
-        process.exitCode = 1;
+        stderr.write(`${err instanceof Refusal ? err.message : "could not draw this overview"}\n`);
+        return 1;
     }
 }
 
-module.exports = { main };
+if (require.main === module) process.exitCode = run(process.argv.slice(2));
+
+module.exports = { main, run };

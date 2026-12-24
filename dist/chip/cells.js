@@ -4,7 +4,7 @@
 // as its own glyphs, so no font makes them two columns wide.
 
 const rgb = (r, g, b) => (r << 16) | (g << 8) | b;
-const INK = { die: 0, edge: rgb(82, 92, 112), name: rgb(158, 172, 198), text: rgb(212, 219, 232), white: rgb(255, 255, 255),
+const INK = { die: 0, edge: rgb(82, 92, 112), name: rgb(158, 172, 198), white: rgb(255, 255, 255),
     line: rgb(116, 126, 150), bright: rgb(158, 172, 198), failed: rgb(255, 92, 72) };
 const STOPS = [[255, 146, 43], [51, 154, 240], [132, 94, 247], [240, 101, 149], [255, 146, 43]];
 const EDGES = { plain: "┌─┐│└┘", selected: "╔═╗║╚╝" };
@@ -19,7 +19,7 @@ const MAX_TEXT = 2000;
 // ---------------------------------------------------------------- text
 
 // Code points a terminal draws two columns wide.
-const WIDE = /[\p{Emoji_Presentation}\u2329\u232a\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua000-\ua4cf\ua960-\ua97f\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe19\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{16fe0}-\u{18cff}\u{1b000}-\u{1b2ff}\u{1f200}-\u{1f2ff}\u{20000}-\u{3fffd}]/u;
+const WIDE = /[\p{Emoji_Presentation}\u1100-\u115f\u2329\u232a\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua000-\ua4cf\ua960-\ua97f\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe19\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{16fe0}-\u{18dff}\u{1aff0}-\u{1b2ff}\u{1f200}-\u{1f2ff}\u{20000}-\u{3fffd}]/u;
 
 // Data text made safe to print: one line, and nothing that hides, reorders or moves.
 // shortcut: combining marks are dropped, so some scripts lose vowel signs; measure them if that matters.
@@ -29,7 +29,8 @@ function clean(value) {
         .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
         .normalize("NFC")
         .replace(/[\s\p{Zl}\p{Zp}]+/gu, " ")
-        .replace(/[\p{C}\p{M}\p{Default_Ignorable_Code_Point}\u1160-\u11ff]/gu, "")
+        // Flag letters and skin tones join or not by terminal, so no count of them is right everywhere.
+        .replace(/[\p{C}\p{M}\p{Default_Ignorable_Code_Point}\p{Regional_Indicator}\p{Emoji_Modifier}\u1160-\u11ff]/gu, "")
         .trim();
 }
 
@@ -217,39 +218,54 @@ function chip(area, scene, w, h, selected) {
     const margin = w >= 52 ? 2 : 1; // the frame, and a column of air when wide
     const across = (v) => margin + Math.round((Math.min(100, v) * (w - 2 * margin)) / 100);
     const down = (v) => 1 + Math.round((Math.min(100, v) * (h - 2)) / 100);
+    const rects = new Map();
     for (const block of scene.blocks) {
         if (block.at.length < 4) continue;
         const [x, y, bw, bh] = block.at;
-        paintBlock(area, block, across(x), down(y), across(x + bw), down(y + bh), block.id === selected);
+        rects.set(block.id, [across(x), down(y), across(x + bw), down(y + bh)]);
+        paintBlock(area, block, ...rects.get(block.id), block.id === selected);
     }
-    if (scene.note) {
-        const lines = wrap(scene.note, w - 6, 3);
-        lines.forEach((line, i) => {
-            const spare = w - 4 - width(line);
-            const text = " ".repeat(Math.floor(spare / 2)) + line + " ".repeat(Math.ceil(spare / 2));
-            area.put(2, Math.floor((h - lines.length) / 2) + i, text, INK.white);
-        });
+    if (scene.note) note(area, scene.note, rects, w, h);
+}
+
+// A closed agent's words go inside a block, so they cross no edge; the middle of
+// the die takes them only when no block can.
+function note(area, words, rects, w, h) {
+    const inside = ["goal", "result"].map((id) => rects.get(id)).filter(Boolean)
+        .map(([x0, y0, x1, y1]) => [x0 + 1, y0 + 1, x1 - x0 - 2, y1 - y0 - 2]);
+    for (const [x, y, wide, tall] of [...inside, [2, 1, w - 4, h - 2]]) {
+        if (wide < 1 || tall < 1) continue;
+        const lines = wrap(words, wide, 9);
+        if (lines.length > tall || lines.join(" ") !== words) continue;
+        const top = y + Math.floor((tall - lines.length) / 2);
+        lines.forEach((line, i) => area.put(x + Math.floor((wide - width(line)) / 2), top + i, line, INK.white));
+        return;
     }
 }
 
 // ---------------------------------------------------------------- words
 
 // The key beside or below the chip, and the whole drawing when there is no room
-// for one: [text, colour] per line.
+// for one: [text, colour] per line. It stands on the terminal's own background,
+// which may be white, so only failures get a colour.
 function words(scene, max, selected, brief) {
-    const out = [[cut(scene.label, max), INK.white]];
+    const out = [[cut(scene.label, max), null]];
     const state = scene.access && scene.access !== "open" ? `${scene.status}, ${scene.access}` : scene.status;
-    out.push([cut(state, max), INK.name]);
-    for (const line of scene.note ? wrap(scene.note, max, 3) : []) out.push([line, INK.text]);
+    out.push([cut(state, max), null]);
+    for (const line of scene.note ? wrap(scene.note, max, 3) : []) out.push([line, null]);
     if (scene.warnings > 0) out.push([cut(`! ${scene.warnings} warning${scene.warnings === 1 ? "" : "s"}`, max), INK.failed]);
     out.push(["", null]);
     for (const block of scene.blocks) {
         const chosen = block.id === selected;
         // ">" is the selection and "x" a failure, so neither needs colour.
         const head = `${chosen ? ">" : " "}${block.failed ? "x" : " "} ${block.name} ${block.value}`.trimEnd();
-        out.push([cut(head, max), block.failed ? INK.failed : chosen ? INK.white : INK.name]);
-        const sentence = block.per > 1 ? `${block.sentence} (1 mark = ${block.per})` : block.sentence;
-        if (!brief && !scene.note && sentence) for (const line of wrap(sentence, max - 3, 2)) out.push([cut(`   ${line}`, max), INK.text]);
+        out.push([cut(head, max), block.failed ? INK.failed : null]);
+        if (brief || scene.note) continue;
+        // What a mark stands for is never cut off: it gets its own line when the sentence is long.
+        const per = block.per > 1 ? `(1 mark = ${block.per >= 10000 ? compact(block.per) : block.per})` : "";
+        let lines = wrap(`${block.sentence} ${per}`.trim(), max - 3, 2);
+        if (per && !lines.join(" ").includes(per)) lines = [...wrap(block.sentence, max - 3, 1), cut(per, max - 3)];
+        for (const line of lines.filter(Boolean)) out.push([cut(`   ${line}`, max), null]);
     }
     return out;
 }
@@ -273,11 +289,13 @@ function cells(scene, { columns, rows, selected } = {}) {
     }
     const beside = wide >= BESIDE;
     const room = Math.min(MAX_CHIP, beside ? wide - 30 : wide);
-    const w = Math.max(MIN_CHIP, Math.min(room, 2 * tall));
-    const h = Math.max(MIN_ROWS, Math.min(tall, Math.round(w / 2)));
+    // Below the chip, three rows stay for the label, status and warnings.
+    const free = beside ? tall : Math.max(MIN_ROWS, tall - 3);
+    const w = Math.max(MIN_CHIP, Math.min(room, 2 * free));
+    const h = Math.max(MIN_ROWS, Math.min(free, Math.round(w / 2)));
     chip(area, data, w, h, selected);
     if (beside) list(w + 2, 1, wide - w - 2);
-    else if (tall > h + 3) list(1, h + 1, wide - 1);
+    else if (tall > h) list(1, tall > h + 3 ? h + 1 : h, wide - 1);
     return area.grid;
 }
 
