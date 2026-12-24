@@ -169,7 +169,7 @@
                     (s) => warningsOf(overview, s) ? "failed" : "line", down)
                 : worst(checks || [], toneOf, down);
             return block(checks && checks.filter((c) => c.ok === true).length,
-                checks && `of ${checks.length} checks passed`, drawn);
+                checks && `of ${checks.length} check${checks.length === 1 ? "" : "s"} passed`, drawn);
         },
     };
 

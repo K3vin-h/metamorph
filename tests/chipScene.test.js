@@ -73,6 +73,7 @@ test("the sentences of the contract table", () => {
     assert.strictEqual(blockOf(limiter, "skills").sentence, "none");
     assert.strictEqual(blockOf(limiter, "result").sentence, "of 2 checks passed");
     assert.strictEqual(blockOf(sceneOf(overview, "a9999999999999999"), "errors").sentence, "none");
+    assert.strictEqual(blockOf(sceneOf(overview, "a2222222222222222"), "result").sentence, "of 1 check passed");
     assert.doesNotMatch(JSON.stringify(main), /All tests pass|docs are updated/);
 });
 
