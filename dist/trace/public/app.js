@@ -206,6 +206,7 @@
         try {
             draw(await api("trace", "/api/trace"));
             beat();
+            page.overview?.();
             setInterval(beat, PING_MS);
         }
         catch (err) {

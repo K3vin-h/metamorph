@@ -7,7 +7,11 @@ const { TraceError } = require("./findSession.js");
 
 const PUBLIC = path.join(__dirname, "public");
 const STATIC = [["/", "index.html", "text/html"], ["/style.css", "style.css", "text/css"],
-    ...["api.js", "context.js", "steps.js", "app.js"].map((name) => [`/${name}`, name, "text/javascript"])];
+    ["/overview.css", "overview.css", "text/css"],
+    // The chip code that Node shares with the page.
+    ...["scene.js", "agentTree.js"].map((name) => [`/chip/${name}`, `../../chip/${name}`, "text/javascript"]),
+    ...["api.js", "context.js", "steps.js", "tree.js", "die.js", "callout.js", "overview.js", "app.js"]
+        .map((name) => [`/${name}`, name, "text/javascript"])];
 const HOST = /^(localhost|127\.0\.0\.1)(:\d{1,5})?$/i;
 const HEADERS = {
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
