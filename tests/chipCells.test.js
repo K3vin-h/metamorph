@@ -11,6 +11,7 @@ const { main } = require("../dist/chip/draw.js");
 
 const { sceneOf } = require("../dist/chip/scene.js");
 const overview = require("./fixtures/overview.json");
+const { SAMPLES } = require("./_overviewSamples.js");
 
 const DRAW = path.join(__dirname, "..", "dist", "chip", "draw.js");
 const WIDTHS = [40, 60, 80, 120];
@@ -41,7 +42,7 @@ function scene(over = {}) {
 const draw = (columns, extra = {}, data = scene()) => cells(data, { columns, rows: 60, ...extra });
 const text = (grid) => ansi(grid, { color: "none" });
 // Columns a terminal gives these test strings: the wide ones used here take two.
-const widthOf = (line) => [...line].reduce((n, ch) => n + (/[\u4e00-\u9fff\u3040-\u30ff\u{1f300}-\u{1faff}]/u.test(ch) ? 2 : 1), 0);
+const widthOf = (line) => [...line].reduce((n, ch) => n + (/[\p{Emoji_Presentation}\u3040-\u30ff\u4e00-\u9fff\uff00-\uff60]/u.test(ch) ? 2 : 1), 0);
 
 // The box of a block: found from its title, then followed to its four corners.
 function box(lines, name) {
@@ -243,6 +244,24 @@ test("real scenes of the sample overview draw at every width", () => {
     assert.match(box(text(draw(40, {}, main)).split("\n"), "CONTEXT").all, /18k/);
 });
 
+test("every agent of every sample draws at every width, and nothing hidden gets out", () => {
+    for (const { name, make } of SAMPLES) {
+        const sample = make();
+        for (const agent of sample.agents) {
+            const data = sceneOf(sample, agent.id);
+            assert.ok(data, `${name} ${agent.id}`);
+            for (const columns of WIDTHS) {
+                const grid = cells(data, { columns, rows: 64, selected: "result" });
+                assert.equal(grid.length, 64);
+                for (const line of text(grid).split("\n")) {
+                    assert.equal(widthOf(line), columns, `${name} ${agent.id} at ${columns}: ${line}`);
+                    assert.doesNotMatch(line, /[\p{C}\p{M}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]|(?! )\s/u, name);
+                }
+            }
+        }
+    }
+});
+
 // ---------------------------------------------------------------- draw.js
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "chip-cells-"));
@@ -300,6 +319,11 @@ test("draw writes a new picture and never over an existing file", () => {
 test("draw refuses unknown agents and blocks", () => {
     assert.throws(() => run(["--overview", FILE, "--agent", "gone"]), /no such agent/);
     assert.throws(() => run(["--overview", FILE, "--select", "nope"]), /no such block/);
+    assert.throws(() => run(["--overview", FILE, "--picture", "--select"]), /usage/);
+    assert.throws(() => run(["--overview", FILE, "--width", "999"]), /--width/);
+    const list = path.join(dir, "list.json");
+    fs.writeFileSync(list, "[1]");
+    assert.throws(() => run(["--overview", list]), /not an overview file/);
 });
 
 test("draw uses the real scene, and a narrow list is never cut to the window", () => {
