@@ -45,7 +45,7 @@ Run `node "${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:-${CURSOR_PLUGIN_ROOT:-$CODEX_PLU
 2. Validate: check key is in the settable list above; validate type and range
 3. If invalid: print a clear error with the valid range/options and stop
 4. Run `node "$ROOT/dist/index.js" config-set '<key>' '<value>'`
-5. Print confirmation: `Set <key> = <value> (was: <oldValue>)`
+5. If the command fails, show its message and stop. Otherwise print confirmation: `Set <key> = <value> (was: <oldValue>)`
 
 **If no subcommand:** print the usage block above.
 

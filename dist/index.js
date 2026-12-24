@@ -208,6 +208,8 @@ async function main() {
                 await runSessionEnd();
                 break;
             case "config-set":
+                if (args[0] === undefined || args[1] === undefined)
+                    throw new Error("Usage: config-set <key> <value>");
                 await runConfigSet(args[0], args[1]);
                 break;
             case "config-write":

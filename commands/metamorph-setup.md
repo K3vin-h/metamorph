@@ -28,7 +28,7 @@ Settings are saved to $DATA/config.jsonc
 Press Enter to keep the current value [shown in brackets]
 ```
 
-Read the current config from `$DATA/config.jsonc` (fall back to defaults if missing/invalid).
+Read the current config from `$DATA/config.jsonc` (use defaults if the file is missing; if it exists but cannot be read or parsed, or is not a JSON object, say so and stop without saving). With `--reset`, do not use the current file: start from defaults, even if it is broken.
 
 Ask each question in order. For each, show the current value in brackets. Accept Enter to keep it.
 
