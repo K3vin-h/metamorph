@@ -22,8 +22,9 @@ function overviewOf(name) {
     if (sample)
         return sample.make();
     const file = name ?? fixture;
-    if (!statSync(file).isFile())
-        throw new Error("not a file");
+    // A session log is .jsonl: refused by its name, before anything is read.
+    if (name && !name.endsWith(".json") || !statSync(file).isFile())
+        throw new Error("not an overview file");
     const overview = JSON.parse(readFileSync(file, "utf8"));
     checkOverview(overview);
     return overview;

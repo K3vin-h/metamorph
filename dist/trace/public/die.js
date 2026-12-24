@@ -3,7 +3,7 @@
 (() => {
     const page = globalThis.tracePage;
     const { el, button, short } = page;
-    const SVG = "http" + "://www.w3.org/2000/svg";
+    const SVG = "http://www.w3.org/2000/svg";
 
     function svg(tag, attrs) {
         const node = document.createElementNS(SVG, tag);

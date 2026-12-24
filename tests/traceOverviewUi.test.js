@@ -5,6 +5,7 @@ const assert = require("node:assert");
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
+const { spawnSync } = require("child_process");
 const { mkTemp, rmTemp } = require("./_setup.js");
 const samples = require("./_overviewSamples.js");
 const { startServer } = require("../dist/trace/server.js");
@@ -211,6 +212,37 @@ test("every sample draws, every agent can be picked, and no control characters r
             }
         }
     }
+});
+
+test("the sample server refuses what is no made-up overview, with one line", () => {
+    const root = mkTemp("mm-ov-");
+    try {
+        const file = (name, text) => {
+            fs.writeFileSync(path.join(root, name), text);
+            return path.join(root, name);
+        };
+        const script = path.join(__dirname, "..", "scripts", "serve-sample.mjs");
+        for (const arg of ["noSuchSample", file("other.json", "{\"version\":1}"), file("log.jsonl", JSON.stringify(FIXTURE))]) {
+            // A server that started anyway would run until the time limit.
+            const run = spawnSync(process.execPath, [script, arg], { encoding: "utf8", timeout: 20000 });
+            assert.equal(run.status, 1, arg);
+            assert.equal(run.stdout, "", arg);
+            assert.match(run.stderr, /^Not a sample name or a made-up overview file\.[^\n]*\n$/, arg);
+        }
+    }
+    finally {
+        rmTemp(root);
+    }
+});
+
+test("boxes that scroll can be reached by keyboard and have a name", async () => {
+    const { root } = await view(FIXTURE);
+    for (const name of ["ov-callout", "ov-notices"]) {
+        const [box] = find(root, name);
+        assert.equal(box.attrs.tabindex, "0", name);
+        assert.ok(box.attrs["aria-label"], name);
+    }
+    assert.equal(find(find(root, "ov-timeline")[0], "ov-list")[0].attrs.tabindex, "0");
 });
 
 test("the page serves the view and the two chip files from fixed entries, under the same policy", async () => {
