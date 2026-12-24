@@ -108,12 +108,12 @@ function outline(id, size) {
 
 const inside = (box, outer) => box[0] >= outer[0] && box[1] >= outer[1] && box[2] <= outer[2] && box[3] <= outer[3];
 
-// Lit pieces along a column of pixels; a change of shade starts a new one.
-function runs(picture, x, y0, y1) {
+// Lit pieces along a line of pixels; a change of shade starts a new one.
+function runs(from, to, colourAt) {
     let count = 0;
     let last = BLACK;
-    for (let y = y0; y <= y1; y++) {
-        const now = picture.colour(x, y);
+    for (let i = from; i <= to; i++) {
+        const now = colourAt(i);
         if (now !== BLACK && now !== last) count++;
         last = now;
     }
@@ -226,8 +226,37 @@ test("the 60 lines of a full scene can be counted at 400 and 1,000 pixels", () =
             // Left of the middle gap of a broken line.
             const x = Math.round(box[0] + (box[2] - box[0]) / 4);
             const skip = size > 400 ? 9 : 5; // past the outline of the block
-            assert.equal(runs(draw(only(id, marks), size), x, box[1] + skip, box[3] - skip), marks.length, `${id} at ${size}`);
+            const picture = draw(only(id, marks), size);
+            assert.equal(runs(box[1] + skip, box[3] - skip, (y) => picture.colour(x, y)), marks.length, `${id} at ${size}`);
         }
+});
+
+test("GOAL ticks and a TOOLS column of a full scene can be counted at 400 pixels", () => {
+    const marksOf = (id) => SCENES.full.blocks.find((block) => block.id === id).marks;
+    const goal = outline("goal", 400);
+    const ticks = draw(only("goal", marksOf("goal")), 400);
+    const y = goal[3] - Math.round((goal[3] - goal[1]) * 0.3);
+    assert.equal(runs(goal[0] + 5, goal[2] - 5, (x) => ticks.colour(x, y)), marksOf("goal").length);
+    const tools = outline("tools", 400);
+    const column = draw(only("tools", marksOf("tools")), 400);
+    const x = Math.round(tools[0] + (tools[2] - tools[0]) / 9);
+    assert.equal(runs(tools[1] + 5, tools[3] - 5, (at) => column.colour(x, at)), marksOf("tools").length);
+});
+
+test("every tone, its darker shade and the block outline stay well apart", () => {
+    const seen = new Set();
+    for (const tone of ["line", "bright", "failed"]) {
+        const picture = draw(only("errors", [mark(0, 50, 100, 1, tone), mark(0, 50 + 100 / 60, 100, 1, tone)]), 400);
+        const box = outline("errors", 400);
+        for (let y = box[1] + 5; y < box[3] - 5; y++) seen.add(picture.colour(box[0] + 20, y));
+        seen.add(picture.colour(box[0] + 3, box[1] + 30));
+    }
+    seen.delete(BLACK);
+    const colours = [...seen].map((colour) => colour.split(",").map(Number));
+    assert.equal(colours.length, 7, [...seen].join(" "));
+    for (const [i, a] of colours.entries())
+        for (const b of colours.slice(i + 1))
+            assert.ok(Math.hypot(...a.map((v, k) => v - b[k])) > 40, `${a} and ${b}`);
 });
 
 test("the top of every block stays empty for its name and number", () => {
@@ -288,8 +317,22 @@ test("zero, tiny, huge and non-square sizes are clamped", () => {
     assert.notEqual(wide.colour(203, 100), "clear");
 });
 
+test("a mark stays inside the marks area, and a block without room has none", () => {
+    const empty = draw(only("files", []));
+    const extent = (m) => changed(empty, draw(only("files", [m])));
+    const [, , right, bottom] = extent(mark(0, 0, 100, 100));
+    const tall = extent(mark(50, 0, 1, 100));
+    for (const broken of [false, true]) {
+        assert.ok(extent(mark(0, 100, 100, 0, "line", broken))[3] <= tall[3], "below");
+        assert.ok(extent(mark(100, 50, 0, 0, "line", broken))[2] <= extent(mark(0, 50, 100, 1))[2], "right");
+    }
+    assert.ok(right && bottom);
+    const speck = (marks) => png({ blocks: [{ id: "files", at: [50, 50, 0.2, 0.2], number: 1, marks }] }, { width: 1000, height: 1000 });
+    assert.ok(speck([mark(0, 0, 100, 100)]).equals(speck([])), "a block of two pixels holds no mark");
+});
+
 test("a broken scene never throws, loops or draws outside its block", () => {
-    for (const scene of [null, undefined, {}, { blocks: null }, { blocks: "x" }, { blocks: [null, {}, { at: [NaN] }, { at: AT.goal, marks: "x" }, { at: AT.goal, marks: 5 }] }])
+    for (const scene of [null, undefined, {}, { blocks: null }, { blocks: "x" }, { blocks: 5 }, { blocks: [null, {}, { at: [NaN] }, { at: AT.goal, marks: "x" }, { at: AT.goal, marks: 5 }] }])
         decode(png(scene, { width: 200, height: 200, selected: "goal" }));
     const bad = [null, {}, mark(NaN, 0, 1, 1), mark(0, 0, Infinity, 1), mark("a", 0, 1, 1), mark(-1e12, -1e12, 1e12, 1e12, "nope", true)];
     const empty = draw(only("tools", []));

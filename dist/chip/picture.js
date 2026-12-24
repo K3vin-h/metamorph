@@ -21,7 +21,7 @@ function hue(turn, strength) {
 }
 const PALETTE = [
     [0, 0, 0], [0, 0, 0], [46, 53, 68], [106, 119, 145], [198, 210, 232], [255, 78, 60], [255, 255, 255],
-    [62, 70, 88], [124, 134, 156], [156, 44, 34], // DIM: line, bright, failed
+    [74, 84, 108], [154, 165, 190], [160, 45, 35], // DIM: line, bright, failed
     ...Array.from({ length: HUES }, (_, i) => hue(i / HUES, 1)),
     ...Array.from({ length: SOFT_HUES * (LEVELS - 1) }, (_, i) =>
         hue(Math.floor(i / (LEVELS - 1)) / SOFT_HUES, ((i % (LEVELS - 1)) + 1) / LEVELS)),
