@@ -25,8 +25,8 @@ body.ov-on { display: block; height: auto; }
   grid-template-columns: minmax(200px, 250px) minmax(0, 1fr) minmax(0, 620px);
   grid-template-areas: "agents callout stage"; }
 .ov-agents { grid-area: agents; max-height: 620px; overflow: auto; padding: 2px; border-bottom: 1px solid var(--line); }
-.ov-callout { grid-area: callout; max-height: 620px; overflow: auto; padding: 14px 2px 2px; border-top: 3px solid;
-  border-image: var(--frame) 1; }
+.ov-callout { grid-area: callout; max-height: 620px; overflow: auto; padding: 17px 2px 2px;
+  background: var(--frame) top / 100% 3px no-repeat; }
 .ov-stage { grid-area: stage; min-width: 0; position: relative; }
 
 .ov-tree { margin-top: 8px; }
@@ -97,7 +97,8 @@ body.ov-on { display: block; height: auto; }
   #overview { padding: 10px; }
   .ov-grid { display: block; }
   .ov-agents { max-height: 220px; }
-  .ov-callout { margin: 14px 0; max-height: none; overflow: visible; }
+  /* Capped, so a long list can't move the chip far away. */
+  .ov-callout { margin: 14px 0; max-height: 45vh; }
   .ov-stage { margin-inline: auto; }
   .ov-die { padding: 5px; border-radius: 12px; }
   .ov-face { padding: 4px; }
