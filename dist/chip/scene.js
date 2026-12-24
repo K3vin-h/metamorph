@@ -1,0 +1,199 @@
+"use strict";
+// One agent of an overview as the seven blocks of the chip. Runs in Node and as a plain browser script.
+(() => {
+    const MAX_MARKS = 60;
+    const SLOT = 100 / MAX_MARKS; // fixed, so a quiet agent looks sparse
+    const TOKENS_PER_LINE = 10000;
+    const SHORT = 80;
+    const LONG = 300;
+    const UNKNOWN = "unknown";
+    const NOTES = { excluded: "Hidden by you", denied: "Blocked by your permission rules" };
+    // The table in docs/contracts.md.
+    const BLOCKS = [
+        ["goal", "GOAL", [0, 0, 63, 16]],
+        ["context", "CONTEXT", [0, 19, 31, 46]],
+        ["skills", "SKILLS", [66, 0, 34, 30]],
+        ["tools", "TOOLS", [34, 19, 29, 46]],
+        ["files", "FILES", [66, 33, 34, 32]],
+        ["errors", "ERRORS", [0, 68, 39, 32]],
+        ["result", "RESULT", [42, 68, 58, 32]],
+    ];
+
+    // Log text is never trusted: one line, no control or direction characters, cut by code points.
+    function text(value, max = SHORT) {
+        if (typeof value !== "string")
+            return null;
+        const clean = value.slice(0, max * 4).replace(/\s+/g, " ")
+            .replace(/[\p{Cc}\p{Cs}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, "").trim();
+        const points = Array.from(clean);
+        if (points.length > max)
+            return points.slice(0, max - 1).join("") + "…";
+        return clean || null;
+    }
+
+    const count = (n) => Number.isSafeInteger(n) && n >= 0 ? n : null;
+    const list = (value) => Array.isArray(value) ? value.filter((x) => x && typeof x === "object") : null;
+    const total = (numbers) => numbers.includes(null) ? null : numbers.reduce((sum, n) => sum + n, 0);
+
+    // Anything but "open" is closed.
+    const accessOf = (a) => a.access === "open" || a.access === "excluded" ? a.access : "denied";
+
+    function agentsOf(overview) {
+        const byId = new Map();
+        for (const a of list(overview?.agents) || []) {
+            const id = text(a.id);
+            if (id !== null && !byId.has(id))
+                byId.set(id, { ...a, id, parentId: text(a.parentId) });
+        }
+        return [...byId.values()];
+    }
+
+    function labelOf(a) {
+        if (a.id === "main")
+            return "main";
+        return (accessOf(a) === "open" && (text(a.description) || text(a.type))) || a.id;
+    }
+
+    function warningsOf(overview, a) {
+        if (accessOf(a) !== "open")
+            return 0;
+        const conflicts = (list(overview.conflicts) || [])
+            .filter((c) => Array.isArray(c.agents) && c.agents.some((id) => text(id) === a.id));
+        const claims = (list(overview.claims) || [])
+            .filter((c) => c.verdict === "contradicted" && text(c.agentId) === a.id);
+        return (list(a.errors) || []).length + conflicts.length + claims.length;
+    }
+
+    const round = (n) => Math.round(n * 100) / 100;
+    const mark = (x, y, w, h, tone) => ({ x: round(x), y: round(y), w: round(w), h, tone, broken: tone === "failed" });
+    const across = (i, tone) => mark(i * SLOT, 20, 1, 60, tone);
+    const down = (i, tone) => mark(4, i * SLOT, 92, 1, tone);
+
+    // One mark for every `per` units; `tone` gets the first unit of the mark and the one after its last.
+    function run(units, place, tone = () => "line", per = Math.max(1, Math.ceil(units / MAX_MARKS))) {
+        const marks = [];
+        for (let from = 0; from < units; from += per)
+            marks.push(place(marks.length, tone(from, Math.min(units, from + per))));
+        return { marks, perMark: per };
+    }
+
+    // The worst of the items a mark stands for wins.
+    function worst(items, toneOf, place) {
+        return run(items.length, place, (from, to) => {
+            const tones = items.slice(from, to).map(toneOf);
+            return ["failed", "bright"].find((t) => tones.includes(t)) || "line";
+        });
+    }
+
+    // A column per tool, a tick per call from the bottom up, the failed and denied ones on top.
+    function columns(tools) {
+        const used = tools.filter((t) => t.calls > 0).sort((a, b) => b.calls - a.calls).slice(0, MAX_MARKS);
+        if (!used.length)
+            return { marks: [], perMark: 1 };
+        const fits = (per) => used.reduce((sum, t) => sum + Math.ceil(t.calls / per), 0) <= MAX_MARKS;
+        let low = 1;
+        let high = used[0].calls;
+        while (low < high) {
+            const middle = Math.floor((low + high) / 2);
+            if (fits(middle))
+                high = middle;
+            else
+                low = middle + 1;
+        }
+        const width = 100 / Math.max(6, used.length);
+        const marks = used.flatMap((t, i) => {
+            const ticks = Math.ceil(t.calls / low);
+            const bad = Math.ceil(Math.min(t.calls, (count(t.errors) || 0) + (count(t.denials) || 0)) / low);
+            return Array.from({ length: ticks }, (_, j) => mark((i + 0.15) * width, 100 - (j + 1) * SLOT, width * 0.7, 1,
+                j >= ticks - bad ? "failed" : "line"));
+        });
+        return { marks, perMark: low };
+    }
+
+    // "Bash 14, Agent 9"
+    const tally = (pairs) => pairs.filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1])
+        .map(([name, n]) => `${text(name) || UNKNOWN} ${n}`);
+
+    const block = (number, sentence, drawn = { marks: [], perMark: 1 }) =>
+        ({ number, sentence: text(sentence, LONG) || UNKNOWN, ...drawn });
+
+    const BUILD = {
+        goal(a) {
+            const steps = count(a.steps);
+            return block(steps, a.goal, run(steps || 0, across));
+        },
+        context(a) {
+            const tokens = count(a.context?.totalTokens);
+            const per = TOKENS_PER_LINE * Math.max(1, Math.ceil((tokens || 0) / TOKENS_PER_LINE / MAX_MARKS));
+            const drawn = run(tokens || 0, down, undefined, per);
+            return block(tokens, tokens === null ? null : "tokens in the last request", drawn);
+        },
+        skills(a) {
+            const skills = Array.isArray(a.skills) ? a.skills : null;
+            const names = skills && (skills.map((s) => text(s) || UNKNOWN).join(", ") || "none");
+            return block(skills && skills.length, names, run(skills?.length || 0, down));
+        },
+        tools(a) {
+            const tools = list(a.tools);
+            const calls = tools && total(tools.map((t) => count(t.calls)));
+            if (calls === null)
+                return block(null, null);
+            const top = tally(tools.map((t) => [t.name, t.calls])).slice(0, 3).join(", ");
+            return block(calls, top || "none", columns(tools));
+        },
+        files(a) {
+            const files = list(a.files);
+            if (!files)
+                return block(null, null);
+            const edited = (f) => f.action === "edited";
+            return block(files.length, `${files.filter(edited).length} edited; the list may be incomplete`,
+                worst(files, (f) => edited(f) ? "bright" : "line", down));
+        },
+        errors(a) {
+            const errors = list(a.errors);
+            if (!errors)
+                return block(null, null);
+            const perTool = (list(a.tools) || []).map((t) => [t.name, count(t.errors)]);
+            const rest = errors.length - perTool.reduce((sum, [, n]) => sum + n, 0);
+            const parts = tally(perTool);
+            if (rest > 0)
+                parts.push(`other ${rest}`);
+            return block(errors.length, parts.join(", ") || "none", run(errors.length, down, () => "failed"));
+        },
+        // main draws a line per subagent instead of one per check.
+        result(a, overview) {
+            const checks = list(a.checks);
+            const toneOf = (c) => c.ok === true ? "bright" : c.ok === false ? "failed" : "line";
+            const drawn = a.id === "main"
+                ? worst(agentsOf(overview).filter((s) => s.id !== "main"),
+                    (s) => warningsOf(overview, s) ? "failed" : "line", down)
+                : worst(checks || [], toneOf, down);
+            return block(checks && checks.filter((c) => c.ok === true).length,
+                checks && `of ${checks.length} checks passed`, drawn);
+        },
+    };
+
+    // null: no such agent.
+    function sceneOf(overview, agentId) {
+        const a = agentsOf(overview).find((x) => x.id === agentId);
+        if (!a)
+            return null;
+        const access = accessOf(a);
+        const note = NOTES[access] || null;
+        return {
+            id: a.id, label: labelOf(a), status: (!note && text(a.status)) || UNKNOWN, access, note,
+            warnings: warningsOf(overview, a),
+            blocks: BLOCKS.map(([id, name, at]) => {
+                const { number, sentence, marks, perMark } = note ? block(null, note) : BUILD[id](a, overview);
+                return { id, name, at: [...at], number, value: number === null ? UNKNOWN : String(number), sentence,
+                    marks, perMark };
+            }),
+        };
+    }
+
+    const api = { sceneOf, agentsOf, accessOf, labelOf, warningsOf, text };
+    if (typeof module === "object")
+        module.exports = api;
+    else
+        globalThis.metamorphChip = Object.assign(globalThis.metamorphChip || {}, api);
+})();
