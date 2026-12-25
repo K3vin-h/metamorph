@@ -73,11 +73,20 @@ function matchGlob(pattern, filePath) {
     const regex = new RegExp(globToRegex(pattern));
     return regex.test(normalized);
 }
+// The folder a command was started in may have been deleted, and cwd() then throws
+function currentDir() {
+    try {
+        return process.cwd();
+    }
+    catch {
+        return undefined;
+    }
+}
 function resolveProjectRoot() {
     const candidates = [
         process.env.CLAUDE_PROJECT_DIR,
         process.env.CLAUDE_CODE_PROJECT_DIR,
-        process.cwd(),
+        currentDir(),
     ].filter((v) => typeof v === "string" && v.trim().length > 0);
     for (const candidate of candidates) {
         const resolved = path.resolve(candidate);
@@ -221,10 +230,13 @@ const realDir = (dir) => {
         return dir;
     }
 };
+// Resolves the links above the Claude folder (a linked home), never the folder itself
+const realParent = (dir) => path.join(realDir(path.dirname(dir)), path.basename(dir));
 // restore is for undo only: it also lets through the two CLAUDE.md files that version 1 could change
 function checkWritePermission(resolvedPath, config, claudeRoot, projectRoot = resolveProjectRoot(), restore = false) {
     // resolvedPath is resolved, so the folders it is compared with must be too (a home can be a link)
-    claudeRoot = realDir(claudeRoot);
+    // A Claude folder that is itself a link takes no new write; undo still follows one that moved
+    claudeRoot = restore ? realDir(claudeRoot) : realParent(claudeRoot);
     projectRoot = projectRoot && realDir(projectRoot);
     // First, so that no setting and no location changes the answer
     if (!restore && isClaudeMd(resolvedPath, claudeRoot, projectRoot)) {
@@ -237,13 +249,18 @@ function checkWritePermission(resolvedPath, config, claudeRoot, projectRoot = re
     const oldClaudeMd = restore && [path.join(claudeRoot, "CLAUDE.md"), ...(projectRoot ? [localClaudeMdPath(projectRoot)] : [])]
         .some((p) => path.resolve(p) === path.resolve(resolvedPath));
     if (oldClaudeMd) {
-        if (!rel.startsWith("..") && config.write.deny.some((denyGlob) => matchGlob(denyGlob, rel))) {
+        // Deny rules also name the project's file by its path in the project; it is usually outside ~/.claude
+        const isLocal = projectRoot && path.resolve(resolvedPath) === path.resolve(localClaudeMdPath(projectRoot))
+            && path.resolve(resolvedPath) !== path.join(claudeRoot, "CLAUDE.md");
+        if (config.write.deny.some((denyGlob) => (!rel.startsWith("..") && matchGlob(denyGlob, rel))
+            || (isLocal && matchGlob(denyGlob, ".claude/CLAUDE.md")))) {
             return { allowed: false, reason: "deny-glob" };
         }
         return { allowed: true, reason: "ok" };
     }
     if (rel.startsWith("..")) {
-        return { allowed: false, reason: `outside-root: ${exports.LINKED_OUT}` };
+        const why = realDir(claudeRoot) === claudeRoot ? exports.LINKED_OUT : "the Claude folder is itself a link, so nothing in it can be changed";
+        return { allowed: false, reason: `outside-root: ${why}` };
     }
     const category = getCategory(resolvedPath, claudeRoot);
     if (category !== null && !config.write.targets[category]) {
@@ -292,15 +309,17 @@ function normalizeForDeny(filePath, claudeRoot, platform = process.platform) {
 }
 // The ONE deny-glob check (glob only, no claudeRoot confinement): fail closed, case-folded on darwin/win32.
 function isReadDenied(filePath, denyGlobs, claudeRoot, platform = process.platform) {
-    const candidate = normalizeForDeny(filePath, claudeRoot, platform);
-    if (candidate === null)
-        return true;
     const fold = platform === "darwin" || platform === "win32";
-    return (denyGlobs ?? []).some((glob) => matchGlob(fold ? glob.toLowerCase() : glob, candidate));
+    // The path may be given through a link or already resolved, so every form of the root is tried
+    const roots = new Set([claudeRoot, realParent(claudeRoot), realDir(claudeRoot)]);
+    return [...roots].some((root) => {
+        const candidate = normalizeForDeny(filePath, root, platform);
+        return candidate === null
+            || (denyGlobs ?? []).some((glob) => matchGlob(fold ? glob.toLowerCase() : glob, candidate));
+    });
 }
 function checkReadPermission(filePath, denyGlobs, claudeRoot, platform = process.platform) {
-    const rel = path.relative(claudeRoot, filePath);
-    if (rel.startsWith(".."))
+    if ([claudeRoot, realParent(claudeRoot)].every((root) => path.relative(root, filePath).startsWith("..")))
         return false;
     return !isReadDenied(filePath, denyGlobs, claudeRoot, platform);
 }

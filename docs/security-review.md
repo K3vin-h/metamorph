@@ -37,7 +37,7 @@ A symlink is a file that acts as a shortcut to somewhere else. Without care, a p
 
 1. **Rejects any path with a `..` segment** outright (the directory-climb trick). Only a whole segment counts, so a name like `my..notes.md` is not rejected here.
 2. **Resolves the real path** of the target, following shortcuts. If the file doesn't exist yet, it resolves the real path of the *parent folder* first and appends the filename — catching symlink escapes a naive check would miss.
-3. **Requires the real path to sit inside an allowed folder** (`~/.claude`, plus your current project folder). Anything outside is rejected.
+3. **Requires the real path to sit inside an allowed folder** (`~/.claude`, plus your current project folder). Anything outside is rejected. A home folder reached through a link works; a Claude folder that is itself a link takes no new write (undo still follows one that moved).
 
 ## Control 2 — write permissions (`checkWritePermission`)
 
@@ -56,7 +56,7 @@ Even for a path inside the allowed folders, metamorph checks whether *that speci
 
 Then the writer asks Claude Code's own rules, with the project root (or the current folder) as the session folder: a `Read` or `Edit` deny or ask rule that covers the file stops the write, and so does any settings file or rule that cannot be read for certain. A file under `~/.claude` also has that folder's rules when `CLAUDE_CONFIG_DIR` points elsewhere. The path, the protections above and these rules are checked again right before the write. Review and approve ask the same rules, so you are not offered a change that would be refused. `read.transcripts` and `read.denyGlobs` in metamorph's own settings are about reading logs and do not stop a write.
 
-**Undo does not ask your Edit rules.** `rollback-file` and `rollback-run` are your own command and put back your own earlier bytes. They still check the path, the file type, your deny globs, that the record's name, file and backup belong together, and that the file is exactly what metamorph wrote; otherwise the restore is refused and the backup kept. If only the config folder moved and left a link, the same place in it still counts. It also skips the other-name and hard-link checks, so that a write made before those checks existed can be taken back.
+**Undo does not ask your Edit rules.** `rollback-file` and `rollback-run` are your own command and put back your own earlier bytes. They still check the path, the file type, your deny globs, that the record's name, file and backup belong together, that the backup matches the checksum saved with it (older records have none), that no link has replaced the file or a folder on its path, and that the file is exactly what metamorph wrote; otherwise the restore is refused and the backup kept. If only the config folder moved and left a link, the same place in it still counts. It also skips the other-name and hard-link checks, so that a write made before those checks existed can be taken back.
 
 Rollback is the one exception: it may restore a `CLAUDE.md` that version 1 changed, from its backup, unless a deny rule covers it.
 

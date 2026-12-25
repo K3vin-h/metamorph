@@ -128,8 +128,7 @@ function isLinkLoop(target) {
 }
 // Settings that could plant a variable live in one of these, in the project folder or above the cwd.
 function isPartOfProject(dir) {
-    const home = homeDir();
-    for (let current = realLocation(dir); !(home && isSameDir(current, home)); current = path.dirname(current)) {
+    for (let current = realLocation(dir); !isSameDir(current, os.homedir()); current = path.dirname(current)) {
         if (statOrNull(path.join(current, ".claude")))
             return true;
         if (current === path.dirname(current))
@@ -139,19 +138,9 @@ function isPartOfProject(dir) {
 }
 // Claude Code's own folders for installed plugins and their data. `marketplaces` beside them holds others' repositories.
 // Compared as written: a link from a project into one of these must not count.
-// There may be no home to ask for (no HOME and no account entry); nothing is then exempt as the user's.
-function homeDir() {
-    try {
-        return os.homedir();
-    }
-    catch {
-        return null;
-    }
-}
 function isPluginStore(spelled) {
-    const home = homeDir();
-    return home !== null && ["data", "cache"].some((part) => {
-        const dir = path.join(home, ".claude", "plugins", part);
+    return ["data", "cache"].some((part) => {
+        const dir = path.join(os.homedir(), ".claude", "plugins", part);
         return [dir, realLocation(dir)].some((store) => spelled.startsWith(store + path.sep));
     });
 }
@@ -179,8 +168,7 @@ function refusal(value) {
         cwd,
     ].filter((dir) => dir && dir.trim());
     // A "project" at or above the home folder would cover the user's own folders.
-    const home = homeDir();
-    return projects.some((dir) => !(home && isInside(home, dir)) && steps.some((step) => isInside(step, dir)))
+    return projects.some((dir) => !isInside(os.homedir(), dir) && steps.some((step) => isInside(step, dir)))
         ? INSIDE_PROJECT
         : null;
 }
