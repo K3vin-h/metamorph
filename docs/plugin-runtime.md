@@ -20,7 +20,7 @@ Every plugin faces the same problem: updating to a new version replaces the prog
 
 metamorph stores your data in a separate, stable folder that updates don't touch. The logic is in `dist/runtime.js`:
 
-- **`resolveDataRoot`** decides where the data folder is. It uses `CLAUDE_PLUGIN_DATA` when set; otherwise it derives it from the install path, translating the throwaway install location `plugins/cache/{publisher}/{name}/{version}/` into the permanent home `plugins/data/{publisher}-{name}/`. Outside a `cache` layout (for example a local checkout) the plugin folder itself is the data root.
+- **`resolveDataRoot`** decides where the data folder is. It uses `CLAUDE_PLUGIN_DATA` when set, unless that is a relative path or lies inside the current project (a project's settings can set it): then it is ignored with one line on stderr, and the same holds for a `CLAUDE_PLUGIN_ROOT` there. The program's own folder and `~/.claude/plugins/` are never refused. Otherwise it derives it from the install path, translating the throwaway install location `plugins/cache/{publisher}/{name}/{version}/` into the permanent home `plugins/data/{publisher}-{name}/`. Outside a `cache` layout (for example a local checkout) the plugin folder itself is the data root.
 - **`ensurePersistentData`** runs at startup (for every command except `trace`, which writes nothing and also skips the error log). The first time, it copies settings and history from the plugin's own folder into the permanent folder — only files not already present (`copyPathIfMissing`), so it never overwrites newer data — and then writes a `.migrated` marker. With the marker present it does nothing, so a file you delete is not copied back. It never reads a neighbouring folder, so nothing is imported from another version or clone.
 
 `trace` uses the same data folder to find `config.jsonc`, and falls back to the plugin folder's copy, then to the defaults. It does not pick up settings left in an older version's folder either.
@@ -39,19 +39,41 @@ NEW=~/.claude/plugins/cache/metamorph/metamorph/<new version>
 DATA=~/.claude/plugins/data/metamorph-metamorph
 ```
 
-To restore without copying anything, point metamorph at the old folder, from your project folder:
+**Follow these steps in order, settings first.** Any metamorph command pointed at `$OLD` writes into `$OLD`: a `.migrated` marker, and the shipped default `config.jsonc` if `$OLD` has none. Copied later, that default would replace your own settings, deny rules included.
+
+**1. Bring your old settings over, before you run anything.** This copies `$OLD/config.jsonc` only if it exists and differs from the shipped default, and keeps a backup of the one in `$DATA`:
+
+```sh
+if [ -f "$OLD/config.jsonc" ] && ! cmp -s "$OLD/config.jsonc" "$NEW/config.jsonc"; then
+  mkdir -p "$DATA"
+  [ -f "$DATA/config.jsonc" ] && cp "$DATA/config.jsonc" "$DATA/config.jsonc.$(date +%Y%m%d%H%M%S).bak"
+  cp "$OLD/config.jsonc" "$DATA/config.jsonc"
+else
+  echo "No settings of your own in $OLD: $DATA is left as it is"
+fi
+```
+
+If `$DATA` already had settings of its own, compare the two files and merge by hand what you want to keep from the backup.
+
+**2. Copy the backups, history and suggestions.** Backups are listed with their full path, so the list has to be rewritten. The list in `$DATA` is replaced only when it is missing or empty; files already in `$DATA` are not overwritten:
+
+```sh
+if [ -f "$DATA/backups/manifest.json" ] && ! grep -Eq '"entries": *\{\}' "$DATA/backups/manifest.json"; then
+  echo "$DATA already lists backups: restore the old ones with the commands in step 3"
+elif [ -f "$OLD/backups/manifest.json" ]; then
+  mkdir -p "$DATA/backups"
+  cp -Rn "$OLD/backups/." "$DATA/backups/"
+  cp "$OLD/backups/manifest.json" "$DATA/backups/manifest.json"
+  sed -i.orig "s|$OLD/backups/|$DATA/backups/|g" "$DATA/backups/manifest.json"
+fi
+for name in data suggestions; do
+  if [ -d "$OLD/$name" ]; then mkdir -p "$DATA/$name" && cp -Rn "$OLD/$name/." "$DATA/$name/"; fi
+done
+```
+
+**3. Only if step 2 said `$DATA` already lists backups:** restore from the old folder without copying, from your project folder. These commands use the settings in `$OLD`, not those in `$DATA`:
 
 ```sh
 CLAUDE_PLUGIN_DATA="$OLD" node "$NEW/dist/index.js" rollback-list
 CLAUDE_PLUGIN_DATA="$OLD" node "$NEW/dist/index.js" rollback-file <path>
 ```
-
-To move the data over, copy it. Backups are listed with their full path, so the list has to be rewritten. Do this only if `$DATA/backups/manifest.json` is missing or says `"entries": {}`, because it is replaced; otherwise use the commands above.
-
-```sh
-mkdir -p "$DATA/backups"
-cp -R "$OLD/backups/." "$DATA/backups/"
-sed -i.orig "s|$OLD/backups/|$DATA/backups/|g" "$DATA/backups/manifest.json"
-```
-
-Copy `config.jsonc` (it replaces the one in `$DATA`), `data/` and `suggestions/` with `cp` the same way, if `$OLD` has them.
