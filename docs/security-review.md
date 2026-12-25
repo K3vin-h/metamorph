@@ -107,7 +107,7 @@ If you change the code, keep these true:
 - [ ] Anything that changes what an approval writes keeps the `baseHash`/`proposedHash` binding and the improver-built diff.
 - [ ] New text shown to a reviewer passes through the hidden-character escaping; new text from a model is checked for hidden characters.
 - [ ] Any new place that reads paths from a transcript applies the deny globs and fails closed when a path cannot be normalized.
-- [ ] Any file content shown to a model is cleaned in order: `scrubSecrets` → `stripDirectives` → `wrapUntrusted`.
+- [ ] Any file content shown to a model is cleaned in order: `scrubSecrets` → `stripDirectives` → `wrapUntrusted` (for a later release: no code calls the last two steps now).
 - [ ] Any new setting key is covered by the safe-name guard and clamped to a valid range.
 - [ ] Any new writer validates content and backs up before overwriting.
 - [ ] No code path can write a file without explicit user approval.
@@ -119,7 +119,7 @@ These are deliberate or accepted gaps. Do not rely on metamorph beyond them.
 - A skill or agent body can be changed, and a `!`command`` line in a skill body runs when the skill loads, within what the unchanged `allowed-tools` and your permission rules allow. Read the diff.
 - A link from a `CLAUDE.md` is noticed only when that `CLAUDE.md` is next to the target, or in `~/.claude`, the config folder, the project root or its `.claude`. One elsewhere (such as a project subfolder) that points at an agent or skill file is not seen, nor is a chain of dangling links, nor a file that `CLAUDE.md` pulls in with `@import`.
 - Protected files under another name are only looked for as listed in Control 2. Not seen: a file run by a hook that is defined elsewhere (a plugin, organization settings, agent or skill frontmatter, a parent or other folder's settings), by a status line or helper command, or through a script that another script calls; a file in a subfolder of `hooks`; a path built from other variables.
-- Secret scrubbing and directive stripping are best-effort pattern matching. A secret or hijack phrase in an unrecognized shape can pass through.
+- Secret scrubbing and directive stripping (the latter for a later release: no code calls it now) are best-effort pattern matching. A secret or hijack phrase in an unrecognized shape can pass through.
 - A millisecond race remains between the final hash check and the rename. A change made inside that window is not detected.
 - An agent or skill file that is a link out of the Claude folder, for example into a dotfiles repo, can't be changed.
 - A file run by a hook command is not recognised when the command reaches it with `cd` plus a relative path, wildcards, escapes or a changed `PATH`.

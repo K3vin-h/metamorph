@@ -4,7 +4,15 @@ All notable changes to this project are documented here, following [Keep a Chang
 
 ## [Unreleased]
 
-Version 2, in development. Today it does one thing, Session Trace, and keeps enough of version 1 to restore or finish what it left behind. There are no slash commands and no session hooks. The plugin module (`hooks/register.tsx`) is a placeholder with made-up data.
+Version 2, in development. Its one feature so far is Session Trace (switched off for now, see below), and it keeps enough of version 1 to restore or finish what it left behind. There are no session hooks. The only slash command is `/metamorph`, from the plugin module (`hooks/register.tsx`): it opens a prototype pane with made-up data.
+
+### Upgrading from 1.x
+
+Version 1 left files that version 2 does not use. Nothing is deleted automatically; you can delete them by hand:
+
+- In the data folder (`~/.claude/plugins/data/metamorph-metamorph`): `data/profile.json`, `data/style-profile.json`, `data/mistake-feedback.jsonl`, `data/feedback.log`, `data/session-counter.json`, `data/improve-context-*.json` and `report.md`.
+- `data/analysis.json` too, but only once no suggestion is pending: `improve-review` and `improve-approve` still read it.
+- If you linked Cursor or Codex: `~/.cursor/plugins/local/metamorph`, `~/.agents/plugins/metamorph` and the `metamorph` entry in `~/.agents/plugins/marketplace.json`.
 
 ### Added
 
@@ -25,7 +33,7 @@ Version 2, in development. Today it does one thing, Session Trace, and keeps eno
 
 ### Removed
 
-- All `/metamorph` slash commands, the diff agent and the SessionStart and SessionEnd hooks.
+- All version 1 `/metamorph` slash commands, the diff agent and the SessionStart and SessionEnd hooks.
 - Transcript analysis, scoring, the report, mistake tracking and feedback, and the style guide.
 - Making new suggestions (`prepare-improve` and the other `improve-*` commands except `review`, `approve`, `reject` and `list`). Pending ones can still be finished.
 - Cursor and Codex support: plugin manifests, setup, log reading and the Codex skill.

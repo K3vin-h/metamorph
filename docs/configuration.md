@@ -23,7 +23,7 @@ The file is `config.jsonc` in the data folder. It may contain comments when you 
 | `mode` | `suggest` only | Cannot auto-apply | Metamorph only suggests |
 | `read.transcripts` | `full`, `redacted`, `off` | `redacted` | Transcript privacy |
 | `read.denyGlobs` | up to 100 globs of up to 256 characters | `projects/**/secrets*`, `**/*.env*`, `**/.env`, `**/credentials*` | Files withheld by `trace` |
-| `trace.exclude.agents`, `.projects`, `.sessions` | up to 200 entries each, in the forms given above | empty | Agent types or IDs, project folders, and session IDs (8 or more characters) to hide. Saved, but the trace page does not apply them yet |
+| `trace.exclude.agents`, `.projects`, `.sessions` | up to 200 entries each, in the forms given above | empty | Agent types or IDs, project folders, and session IDs (8 or more characters) to hide. Saved, but the trace page does not apply them yet. Claude Code's `Read` rules, too, are not applied by `trace` yet |
 | `write.targets.agents` | `true`, `false` | `true` | Allow edits to agents |
 | `write.targets.skills` | `true`, `false` | `true` | Allow edits to skills |
 | `write.targets.claudeMd` | `false`, `global`, `local`, `both`, `true` | `false` | Nothing. Kept so a version 1 file still loads and saves; metamorph never edits CLAUDE.md |

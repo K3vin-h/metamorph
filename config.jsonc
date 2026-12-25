@@ -1,4 +1,6 @@
 {
+  // Version 2 does nothing with these; they still load: warmupSessions, maxSuggestionsPerRun, flagThreshold, read.scope,
+  // read.mistakeTracking, read.trackCursor, read.trackCodex, write.targets.claudeMd, style, trackers, improve
   "mode": "suggest",
   "warmupSessions": 5,
   "maxSuggestionsPerRun": 3,

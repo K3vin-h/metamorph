@@ -1,5 +1,9 @@
 # metamorph v2 contracts
 
+**Status now:** of the parts below, the limits (`dist/trace/limits.js`) and the text filter (`dist/trace/safeText.js`)
+exist; the filter has not passed its attack test. The other signatures are targets for later packages. `trace` uses
+neither the limits nor the filter yet.
+
 What every part of metamorph v2 agrees on: the rules, the shared data shapes, the two safety modules and who owns
 which file. Contracts change only through the orchestrator, who tells every affected coder.
 
