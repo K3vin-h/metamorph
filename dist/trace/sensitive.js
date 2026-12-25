@@ -219,6 +219,10 @@ const LABEL = /(?<![A-Za-z0-9])(?:[A-Za-z0-9_-]{0,60}?(?:(?:password|passwd|pass
 const ABOUT = /(?:password|passphrase|passcode)[^:\n]{0,80}:[ \t*_`]{0,8}$/i;
 const OPENED = /(?:^|["'])(?:<([A-Za-z][\w-]{0,40})(?:[ \t][^<>]{0,100})?>|\[([A-Za-z][\w-]{0,40})\])$/;
 const SENTENCE = /^(?:the|a|an|see|then|and|or|after|before|now|press|make|do|open|go|send|copy|paste|keep|use|enter|type|please|set|must|should|can|will|run|choose|click|check|leave|your|this|it|if|to|you|we|no|not|pass|return|raise|break|continue|default)(?![\w-])/i;
+// a whole call on its own line is code
+const CODE_LINE = /^[A-Za-z_$][\w$]{0,80}(?:\??\.[A-Za-z_$][\w$]{0,80}){0,20}\([^\n]{0,200}\);?$/;
+// every label ends in one of these, so most lines need no further look
+const LABEL_END = /[:>\]*_`"']/;
 const MAX_SKIP = 5;
 const MAX_BLOCK = 50;
 const MAX_WORDS = 6;
@@ -226,12 +230,14 @@ const MAX_WORDS = 6;
 // The part of the line after a label that is a value, or null when it reads as prose, YAML or code.
 function loose(content, phrase) {
     let value = content;
+    if (/^(?:"""|''')/.test(value))
+        return null;
     if (!/^["'`]/.test(value))
         value = value.replace(/(?:\\{0,7}["'}\],]){1,8}$/, "");
     const quoted = /^(["'`])(.+)\1,?$/.exec(value);
     if (quoted)
         return isHarmless(quoted[2], "", { quoted: true }) ? null : quoted[2];
-    if (!/[A-Za-z0-9]/.test(value) || PEM_HEADER.test(value) || /^(?:[<[{|]|#{1,6}[ \t])/.test(value))
+    if (!/[A-Za-z0-9]/.test(value) || PEM_HEADER.test(value) || CODE_LINE.test(value) || /^(?:[<[{|]|#{1,6}[ \t])/.test(value))
         return null;
     if (!/[ \t]/.test(value))
         return /:$/.test(value) || SENTENCE.test(value) || isHarmless(value, "", { env: true }) ? null : value;
@@ -285,6 +291,8 @@ function sweepBelow(text) {
     let out = "";
     let done = 0;
     for (let i = 0; i + 2 < pieces.length; i += 2) {
+        if (!LABEL_END.test(pieces[i].trimEnd().slice(-1)))
+            continue;
         const tail = line(i).content.slice(-160);
         const opened = OPENED.exec(tail);
         const name = opened && (opened[1] ?? opened[2]);
@@ -318,8 +326,8 @@ function sweepBelow(text) {
 // "password is X", "my wifi passphrase for the router is now X"
 const STATED = /(?<![A-Za-z0-9])(password|passwd|passphrase|passcode|api[ _-]?key|secret|token)(?![A-Za-z0-9_-])[*`"']{0,4}(?:[ \t]{1,4}(?:for|of|on|to)(?:[ \t]{1,4}(?!(?:is|was)(?![\w-]))[\w'’.-]{1,30}){1,4}?)?[ \t]{1,4}(?:is|was|will be|would be)(?![\w-])(?:[ \t]{1,4}(?:now|currently|still|just|actually|set to|changed to)(?![\w-]))?[ \t]{0,4}:?(?:[ \t]{1,4}|[ \t]{0,4}\r?\n[ \t]{0,8})/gi;
 // "use X as the password"
-const USE_AS = /(?<![\w-])(?:use|using|enter|type)[ \t]{1,4}(?:(["'`])([^"'`\n]{3,60})\1|([^\s"'`]{3,60}))[ \t]{1,4}as[ \t]{1,4}(?:the|your|my|a|an|our)[ \t]{1,4}(?:[\w-]{1,20}[ \t]{1,4}){0,2}?(?:password|passphrase|passcode|secret|token)(?![\w-])/dgi;
-const WORD = /[*`]{0,3}([^\s"'`,;()<>|\\*]{1,2000})/dy;
+const USE_AS = /(?<![\w-])(?:use|using|enter|type)[ \t]{1,4}(?:(["'`])([^"'`\n]{3,200})\1|([^\s"'`]{3,2000}))[ \t]{1,4}as[ \t]{1,4}(?:the|your|my|a|an|our)[ \t]{1,4}(?:[\w-]{1,20}[ \t]{1,4}){0,2}?(?:password|passphrase|passcode|secret|token)(?![\w-])/dgi;
+const WORD = /[*`]{0,3}([^\s"'`,;()<>|\\*]+)/dy;
 // what a sentence says about a password, as opposed to the password itself
 const TALK = /^(?:the|a|an|not|no|never|always|also|still|only|just|now|in|on|at|of|for|from|by|to|too|so|very|then|with|without|under|inside|wrong|right|correct|incorrect|valid|invalid|safe|secure|insecure|weak|strong|long|short|new|old|same|different|empty|blank|null|none|optional|missing|unknown|ready|fine|ok|okay|done|set|unset|sent|kept|held|there|here|what|which|where|how|why|when|whatever|this|that|these|those|it|its|them|your|my|our|their|his|her|one|case-sensitive|read-only|one-time|gone|lost|mandatory|sensitive|important|public|private|unique|random|visible|hidden|up|out|off|more|less|than|as|if|and|or|but|see|depends|varies|matters|belongs|expires|lives|goes|works|needs|must|can|should|may|might|will|whether|unclear|yours|mine|theirs)$/i;
 const INFLECTED = /^[a-z]{2,20}(?:-[a-z]{2,20}){0,3}(?:ed|ing|ly|able|ible|ive)$/;
@@ -335,7 +343,8 @@ function findStated(m, text) {
         const from = start + quoted[1].length;
         return isHarmless(quoted[2], "", { quoted: true }) ? null : [from, from + quoted[2].length];
     }
-    const found = at(WORD, text, start);
+    const open = at(UNCLOSED, text, start);
+    const found = at(WORD, text, open ? start + 1 : start);
     if (!found)
         return null;
     const value = found[1].replace(/[.!?:\]}]{1,8}$/, "");

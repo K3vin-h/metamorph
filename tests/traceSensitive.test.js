@@ -596,3 +596,17 @@ test("labels, blank lines and unclosed tags stay linear", () => {
         }
     }
 });
+
+test("code below a line that ends in a secret word stays readable", () => {
+    for (const text of ["if password:\n    user.set_password(password)", "if token:\n    refresh()",
+        "except InvalidToken:\n    logout()", "case \"password\":\n    handlePassword();",
+        "12→if password:\n13→    user.set_password(password)", "while not token:\n    time.sleep(1)",
+        "def set_password(self, pw):\n    \"\"\"Set it.\"\"\""])
+        assert.equal(S.scrubStrict(text), text);
+});
+
+test("a long or unclosed value in a sentence keeps no tail", () => {
+    hidden(`the password is "${V}`, V);
+    hidden("the password is " + "q".repeat(5000) + M, M);
+    hidden("use " + "q".repeat(100) + M + " as the token", M);
+});
