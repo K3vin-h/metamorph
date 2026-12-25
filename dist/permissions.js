@@ -73,12 +73,21 @@ function matchGlob(pattern, filePath) {
     const regex = new RegExp(globToRegex(pattern));
     return regex.test(normalized);
 }
+// The folder a command was started in may have been deleted, and cwd() then throws
+function currentDir() {
+    try {
+        return process.cwd();
+    }
+    catch {
+        return undefined;
+    }
+}
 function resolveProjectRoot() {
     const candidates = [
         process.env.CLAUDE_PROJECT_DIR,
         process.env.CURSOR_PROJECT_DIR,
         process.env.CLAUDE_CODE_PROJECT_DIR,
-        process.cwd(),
+        currentDir(),
     ].filter((v) => typeof v === "string" && v.trim().length > 0);
     for (const candidate of candidates) {
         const resolved = path.resolve(candidate);
@@ -301,15 +310,17 @@ function normalizeForDeny(filePath, claudeRoot, platform = process.platform) {
 }
 // The ONE deny-glob check (glob only, no claudeRoot confinement): fail closed, case-folded on darwin/win32.
 function isReadDenied(filePath, denyGlobs, claudeRoot, platform = process.platform) {
-    const candidate = normalizeForDeny(filePath, claudeRoot, platform);
-    if (candidate === null)
-        return true;
     const fold = platform === "darwin" || platform === "win32";
-    return (denyGlobs ?? []).some((glob) => matchGlob(fold ? glob.toLowerCase() : glob, candidate));
+    // The path may be given through a link or already resolved, so every form of the root is tried
+    const roots = new Set([claudeRoot, realParent(claudeRoot), realDir(claudeRoot)]);
+    return [...roots].some((root) => {
+        const candidate = normalizeForDeny(filePath, root, platform);
+        return candidate === null
+            || (denyGlobs ?? []).some((glob) => matchGlob(fold ? glob.toLowerCase() : glob, candidate));
+    });
 }
 function checkReadPermission(filePath, denyGlobs, claudeRoot, platform = process.platform) {
-    const rel = path.relative(claudeRoot, filePath);
-    if (rel.startsWith(".."))
+    if ([claudeRoot, realParent(claudeRoot)].every((root) => path.relative(root, filePath).startsWith("..")))
         return false;
     return !isReadDenied(filePath, denyGlobs, claudeRoot, platform);
 }

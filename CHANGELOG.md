@@ -47,6 +47,7 @@ Going back to version 1 after deleting these files loses its history.
 - `rollback-file` accepts only an exact record key or path, and a record whose key, file and backup disagree is refused.
 - A backup still restores after the Claude folder moved and left a link.
 - Undo refuses a backup that no longer matches its saved checksum, and says precisely why something cannot be restored or listed (never had a backup, missing, unreadable, outside this project and the Claude folder).
+- `rollback-list` also works when started from a folder that was deleted.
 - `rollback-list` marks a file that a link replaced, and `write.deny` rules such as `**/CLAUDE.md` now also stop a restore of the project's `.claude/CLAUDE.md`.
 - A link saved over a file while it is being written is kept, and no recovery message advises deleting or restoring over a later edit.
 - The review diff shows the short name of a file when the home folder is reached through a link.

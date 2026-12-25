@@ -9,7 +9,7 @@ const path = require("path");
 const improver = require("../dist/improve/improver.js");
 const { writeWithBackup } = require("../dist/rollback/writer.js");
 const { rollbackFile, rollbackList, rollbackRun } = require("../dist/rollback/rollback.js");
-const { resolveProjectRoot } = require("../dist/permissions.js");
+const { resolveProjectRoot, isReadDenied, checkReadPermission } = require("../dist/permissions.js");
 const crypto = require("crypto");
 const { mkTemp, rmTemp, mkPluginRoot, CLAUDEMD_CFG } = require("./_setup.js");
 
@@ -334,4 +334,31 @@ test("an agent file linked to another agent file stays editable", () => sandbox(
   fs.symlinkSync(dest, link);
   assert.equal((await write(fx, link)).ok, true);
   assert.equal(read(dest), AFTER);
+}));
+
+// ---- read deny rules still match behind a link ----
+
+const DENY = ["skills/private/**"];
+const SECRET = path.join("skills", "private", "SKILL.md");
+const OPEN = path.join("skills", "open", "SKILL.md");
+
+for (const [name, layout] of LAYOUTS) {
+  test(`${name}: read deny rules match the real and the given path`, () => sandbox(layout, async (fx) => {
+    for (const rel of [SECRET, OPEN]) put(path.join(fx.claudeRoot, rel), BEFORE);
+    for (const root of [fx.claudeRoot, path.join(fx.real.home, ".claude")]) {
+      assert.equal(isReadDenied(path.join(root, SECRET), DENY, fx.claudeRoot), true, root);
+      assert.equal(checkReadPermission(path.join(root, SECRET), DENY, fx.claudeRoot), false, root);
+      assert.equal(isReadDenied(path.join(root, OPEN), DENY, fx.claudeRoot), false, root);
+      assert.equal(checkReadPermission(path.join(root, OPEN), DENY, fx.claudeRoot), true, root);
+    }
+    assert.equal(checkReadPermission(path.join(fx.real.outside, OPEN), DENY, fx.claudeRoot), false);
+  }));
+}
+
+test("a linked .claude folder: read deny rules match its real path", () => sandbox({}, async (fx) => {
+  const dotfiles = path.join(fx.real.outside, "claude");
+  put(path.join(dotfiles, SECRET), BEFORE);
+  fs.symlinkSync(dotfiles, fx.claudeRoot);
+  assert.equal(isReadDenied(path.join(dotfiles, SECRET), DENY, fx.claudeRoot), true);
+  assert.equal(checkReadPermission(path.join(dotfiles, SECRET), DENY, fx.claudeRoot), false);
 }));

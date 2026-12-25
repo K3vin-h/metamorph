@@ -412,7 +412,7 @@ for (const command of Object.keys(COMMANDS)) {
     });
   }
 
-  // The restore itself needs permissions.js to accept a linked home (SHI-11); here: no false refusal
+  // A home reached through a link is not a new link: it restores
   test(`${command}: a home reached through a link is not taken for a new link`, (t) => {
     const home = setup(t);
     const link = path.join(home.home, "linked-home");
@@ -421,8 +421,8 @@ for (const command of Object.keys(COMMANDS)) {
       cwd: path.join(home.home, "proj"), encoding: "utf8", timeout: 20000,
       env: { PATH: process.env.PATH, HOME: link, METAMORPH_DATA: home.data, CLAUDE_PLUGIN_DATA: home.data },
     });
-    assert.doesNotMatch(r.stdout + r.stderr, /now a link/);
-    assert.match(r.stdout + r.stderr, /Restored|OK  |permission denied/);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(fs.readFileSync(home.file, "utf8"), OLD);
   });
 }
 
@@ -775,4 +775,15 @@ test("rollback-list: a Claude folder that moved and left a link is not a replace
   fs.renameSync(path.join(home.home, ".claude"), moved);
   fs.symlinkSync(moved, path.join(home.home, ".claude"));
   assert.match(home.run("rollback-list").stdout, /clean/);
+});
+
+test("rollback-list: works from a folder that was deleted", { skip: process.platform === "win32" }, (t) => {
+  const home = setup(t);
+  const gone = path.join(home.home, "gone");
+  fs.mkdirSync(gone);
+  const env = { PATH: process.env.PATH, HOME: home.home, METAMORPH_DATA: home.data, CLAUDE_PLUGIN_DATA: home.data };
+  const r = spawnSync("/bin/sh", ["-c", 'rmdir "$0" && exec "$@"', gone, process.execPath, path.join(DIST, "index.js"), "rollback-list"],
+    { cwd: gone, env, encoding: "utf8", timeout: 20000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /agents\/a\.md/);
 });
