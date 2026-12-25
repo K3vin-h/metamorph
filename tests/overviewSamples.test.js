@@ -81,6 +81,12 @@ const BROKEN = [
         (o) => { o.agents.find((a) => a.id === "Z-lost").linkLabel = "logged"; }, /Z-lost/],
     ["a space in an ID", "threeLevels", (o) => { o.agents.find((a) => a.id === "d1shut").id = "d1 shut"; }, /agent ID/],
     ["a type on main", "onlyMain", (o) => { o.agents[0].type = "Explore"; }, /main has no meta/],
+    ["more calls than steps", "onlyMain", (o) => { o.agents[0].tools[0].calls = 11; }, /13 calls in 12 steps/],
+    ["a parent without an Agent call", "threeLevels",
+        (o) => { const a = o.agents.find((x) => x.id === "a1"); a.tools = a.tools.filter((t) => t.name !== "Agent"); },
+        /a1: a parent without/],
+    ["an edit without a tool that edits", "onlyMain",
+        (o) => { o.agents[0].tools = [{ name: "Read", calls: 1, errors: 0, denials: 0 }]; }, /edited without/],
     ["a skill listed twice", "onlyMain", (o) => { o.agents[0].skills = ["a", "a"]; }, /a skill twice/],
 ];
 

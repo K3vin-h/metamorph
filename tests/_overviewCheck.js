@@ -11,6 +11,7 @@ const or = (shape) => ({ nullable: shape });
 const one = (...values) => new Set(values);
 const LABEL = one("logged", "inferred");
 const KIND = one("test", "build", "lint");
+const EDITORS = one("Edit", "Write", "MultiEdit", "NotebookEdit", "Bash", "PowerShell");
 
 function check(value, shape, at) {
     if (typeof shape === "function")
@@ -146,6 +147,19 @@ const RULES = {
     errorCount({ agents }) {
         for (const a of agents)
             assert.ok(a.errors.length >= a.tools.reduce((sum, t) => sum + t.errors, 0), `${a.id}: too few errors`);
+    },
+
+    // Cross-field: each call is a step, a subagent is started by an Agent call, and an edit needs a tool that edits.
+    calls({ agents }) {
+        for (const a of agents.filter((x) => x.access === "open")) {
+            const calls = a.tools.reduce((sum, t) => sum + t.calls, 0);
+            assert.ok(a.steps === null || calls <= a.steps, `${a.id}: ${calls} calls in ${a.steps} steps`);
+            // The call that started a closed agent is hidden, so it is not counted.
+            if (agents.some((c) => c.parentId === a.id && c.access === "open"))
+                assert.ok(a.tools.some((t) => t.name === "Agent" && t.calls), `${a.id}: a parent without an Agent call`);
+            if (a.files.some((f) => f.action === "edited"))
+                assert.ok(a.tools.some((t) => EDITORS.has(t.name) && t.calls), `${a.id}: edited without a tool that edits`);
+        }
     },
 
     references({ agents, conflicts, claims, timeline }) {

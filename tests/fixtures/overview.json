@@ -22,7 +22,7 @@
       "report": "The limiter is in place and the docs are updated.",
       "startedAt": "2026-01-05T09:00:00.000Z",
       "endedAt": null,
-      "steps": 12,
+      "steps": 40,
       "requests": 6,
       "durationMs": null,
       "tokens": {
@@ -135,6 +135,12 @@
           "calls": 4,
           "errors": 0,
           "denials": 0
+        },
+        {
+          "name": "Edit",
+          "calls": 1,
+          "errors": 0,
+          "denials": 0
         }
       ],
       "skills": [],
@@ -186,6 +192,12 @@
         {
           "name": "Edit",
           "calls": 3,
+          "errors": 0,
+          "denials": 0
+        },
+        {
+          "name": "Agent",
+          "calls": 1,
           "errors": 0,
           "denials": 0
         }
@@ -462,6 +474,12 @@
         {
           "name": "Read",
           "calls": 4,
+          "errors": 0,
+          "denials": 0
+        },
+        {
+          "name": "Edit",
+          "calls": 1,
           "errors": 0,
           "denials": 0
         }

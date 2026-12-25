@@ -235,7 +235,7 @@ test("goal bar, agents, chip and callout are drawn from the fixture, main and GO
     // The name a screen reader or voice control hears starts with the words on the button.
     assert.match(cell("tools").attrs["aria-label"], /^TOOLS 23\. /);
     assert.match(cell("context").attrs["aria-label"], /^CONTEXT 18k \(18,000\)\. /);
-    assert.match(callout().textContent, /GOAL[^]*12\s+steps[^]*Add rate limiting/);
+    assert.match(callout().textContent, /GOAL[^]*40\s+steps[^]*Add rate limiting/);
     cell("skills").click();
     assert.match(callout().textContent, /1\s+skill\s+planner/);
 });
@@ -252,7 +252,7 @@ test("a failed mark is broken in two, others are one piece, in words too", async
     const rects = cell("errors").all().filter((n) => n.tag === "rect");
     assert.equal(rects.length, 2);
     assert.ok(rects.every((r) => has(r, "ov-tone-failed")));
-    assert.equal(cell("goal").all().filter((n) => n.tag === "rect").length, 12);
+    assert.equal(cell("goal").all().filter((n) => n.tag === "rect").length, 40);
     assert.equal(cell("errors").attrs["aria-pressed"], "true");
     assert.equal(cell("goal").attrs["aria-pressed"], "false");
     assert.match(callout().textContent, /ERRORS[^]*1[^]*Bash 1/);
