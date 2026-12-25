@@ -228,7 +228,8 @@ test("paths subcommand prints the resolved roots as JSON", () => {
   try {
     const env = { ...process.env, HOME: home, CLAUDE_PLUGIN_ROOT: plugin };
     delete env.CLAUDE_PLUGIN_DATA; delete env.PLUGIN_DATA; delete env.CURSOR_PLUGIN_DATA; delete env.CODEX_PLUGIN_DATA;
-    const r = spawnSync(process.execPath, [path.join(REPO, "dist", "index.js"), "paths"], { env, encoding: "utf8" });
+    fs.cpSync(path.join(REPO, "dist"), path.join(plugin, "dist"), { recursive: true });
+    const r = spawnSync(process.execPath, [path.join(plugin, "dist", "index.js"), "paths"], { env, encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
     const out = JSON.parse(r.stdout);
     assert.equal(out.pluginRoot, plugin);
@@ -554,12 +555,15 @@ test("assertSafeId rejects non-strings and improve-review without an id fails", 
 test("paths root: CLAUDE_PLUGIN_ROOT, else the folder of the program; other tools' names are not read", () => {
   const home = mkTemp("mm-u6-pr-home-");
   const dirs = {};
-  for (const k of ["claude", "other"]) dirs[k] = mkTemp(`mm-u6-pr-${k}-`);
+  dirs.other = mkTemp("mm-u6-pr-other-");
+  // Only the program's own folder is accepted, so the accepted value is a link to it.
+  dirs.claude = path.join(home, "claude");
+  fs.symlinkSync(REPO, dirs.claude);
   try {
     const run = (extra) => {
       const env = { ...process.env, HOME: home, CLAUDE_PLUGIN_DATA: home, ...extra };
       for (const k of ["CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT", "CURSOR_PLUGIN_ROOT", "CODEX_PLUGIN_ROOT"]) if (!(k in extra)) delete env[k];
-      const r = spawnSync(process.execPath, [path.join(REPO, "dist", "index.js"), "paths"], { env, encoding: "utf8" });
+      const r = spawnSync(process.execPath, [path.join(REPO, "dist", "index.js"), "paths"], { cwd: home, env, encoding: "utf8" });
       assert.equal(r.status, 0, r.stderr);
       return JSON.parse(r.stdout).pluginRoot;
     };
@@ -584,7 +588,8 @@ for (const name of ["PLUGIN_DATA", "CURSOR_PLUGIN_DATA", "CODEX_PLUGIN_DATA"]) {
       fs.writeFileSync(path.join(planted, "config.jsonc"), "{}");
       const env = { ...process.env, HOME: home, CLAUDE_PLUGIN_ROOT: plugin, [name]: planted };
       delete env.CLAUDE_PLUGIN_DATA;
-      const r = spawnSync(process.execPath, [path.join(REPO, "dist", "index.js"), "paths"], { env, encoding: "utf8" });
+      fs.cpSync(path.join(REPO, "dist"), path.join(plugin, "dist"), { recursive: true });
+      const r = spawnSync(process.execPath, [path.join(plugin, "dist", "index.js"), "paths"], { env, encoding: "utf8" });
       assert.equal(r.status, 0, r.stderr);
       const code = 'const d = require("./dist/runtime.js").resolveDataRoot(process.env.CLAUDE_PLUGIN_ROOT);'
         + 'console.log(require("./dist/config.js").loadConfig(d).read.transcripts)';

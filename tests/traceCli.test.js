@@ -18,7 +18,9 @@ function sandbox() {
     const file = f.writeSession(path.join(home, ".claude", "projects"), f.skillSession());
     const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, CLAUDE_PLUGIN_ROOT: plugin,
         CLAUDE_PLUGIN_DATA: data, METAMORPH_UNFINISHED_TRACE: "1" };
-    return { root, data, file, env };
+    // The program runs from the plugin folder, as installed: any other folder named there is ignored.
+    fs.cpSync(path.join(__dirname, "..", "dist"), path.join(plugin, "dist"), { recursive: true });
+    return { root, data, file, env, entry: path.join(plugin, "dist", "index.js") };
 }
 const listing = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const full = path.join(dir, entry.name);
@@ -33,10 +35,10 @@ test("trace is switched off until the text filter passes: exit 1, one line, noth
             const env = { ...box.env, METAMORPH_UNFINISHED_TRACE: value };
             if (value === undefined) delete env.METAMORPH_UNFINISHED_TRACE;
             for (const args of [[box.file], ["ffffffff"], []]) {
-                const res = spawnSync(process.execPath, [ENTRY, "trace", ...args], { env, encoding: "utf8", timeout: 10000 });
+                const res = spawnSync(process.execPath, [box.entry, "trace", ...args], { env, encoding: "utf8", timeout: 10000 });
                 assert.equal(res.status, 1, res.stdout + res.stderr);
                 assert.equal(res.stdout, "");
-                assert.match(res.stderr, /^Session trace is switched off in this development version until the text filter has passed its tests\. The `main` branch still has it\.\n$/);
+                assert.match(withoutNote(res.stderr), /^Session trace is switched off in this development version until the text filter has passed its tests\. The `main` branch still has it\.\n$/);
             }
         }
         assert.deepEqual(listing(box.root), before);
@@ -49,7 +51,7 @@ test("errors go to stderr with exit 1 and write nothing", () => {
     const box = sandbox();
     try {
         const before = listing(box.root);
-        const run = (...args) => spawnSync(process.execPath, [ENTRY, "trace", ...args], { env: box.env, encoding: "utf8" });
+        const run = (...args) => spawnSync(process.execPath, [box.entry, "trace", ...args], { env: box.env, encoding: "utf8" });
         const cases = [[[], /Usage/], [["ffffffff"], /No session starts with/], [[box.file, "--port", "0"], /--port/],
             [[box.file, "--port", "x"], /--port/], [[box.file, "--port"], /--port/], [[box.file, "--nope"], /Unexpected/],
             [[box.file, "extra"], /Unexpected/], [[__filename], /must be a \.jsonl file inside/],
@@ -87,7 +89,7 @@ test("TraceError messages print in full, without control characters", () => {
         fs.mkdirSync(dir);
         const files = ["1111", "2222"].map((end) => path.join(dir, `abcdef01-${end}.jsonl`));
         files.forEach((file) => fs.writeFileSync(file, ""));
-        const run = (...args) => spawnSync(process.execPath, [ENTRY, "trace", ...args], { env: box.env, encoding: "utf8" });
+        const run = (...args) => spawnSync(process.execPath, [box.entry, "trace", ...args], { env: box.env, encoding: "utf8" });
         const many = run("abcdef01").stderr;
         for (const file of files)
             assert.ok(many.includes(`\n${file}`), many);
@@ -122,7 +124,7 @@ for (const signal of ["SIGTERM", "SIGINT"]) {
         try {
             const before = listing(box.root);
             const port = await freePort();
-            child = spawn(process.execPath, [ENTRY, "trace", f.SESSION_ID.slice(0, 8), "--port", String(port)],
+            child = spawn(process.execPath, [box.entry, "trace", f.SESSION_ID.slice(0, 8), "--port", String(port)],
                 { env: box.env });
             const exited = exitOf(child);
             let printed = "";
@@ -160,7 +162,7 @@ test("findings ignore a v1 saved history and leave it as it was", { timeout: 200
         fs.writeFileSync(profile, saved);
         const before = listing(box.root);
         const port = await freePort();
-        child = spawn(process.execPath, [ENTRY, "trace", box.file, "--port", String(port)], { env: box.env });
+        child = spawn(process.execPath, [box.entry, "trace", box.file, "--port", String(port)], { env: box.env });
         const token = (await started(child)).match(/#token=([0-9a-f]+)/)[1];
         const res = await fetch(`http://127.0.0.1:${port}/api/findings`, { headers: { Authorization: `Bearer ${token}` } });
         const { data } = await res.json();
@@ -181,7 +183,7 @@ test("the default port is 4870", { timeout: 20000 }, async () => {
     const box = sandbox();
     let child;
     try {
-        child = spawn(process.execPath, [ENTRY, "trace", box.file], { env: box.env });
+        child = spawn(process.execPath, [box.entry, "trace", box.file], { env: box.env });
         // A busy 4870 on this machine is reported by number, which proves the default just as well.
         const output = await started(child).catch((err) => err.message);
         assert.match(output, /127\.0\.0\.1:4870\/#token=|Port 4870 is in use/);
@@ -192,13 +194,16 @@ test("the default port is 4870", { timeout: 20000 }, async () => {
     }
 });
 
+// A named data folder that holds no config.jsonc adds this line; these tests are about what else is said.
+const withoutNote = (text) => text.replace(/^metamorph: no config\.jsonc in .*\n/gm, "");
+
 // The real command over HTTP. until(): pings until the state matches, within the pause between rebuilds.
 async function followed(run) {
     const box = sandbox();
     let child;
     try {
         const port = await freePort();
-        child = spawn(process.execPath, [ENTRY, "trace", box.file, "--port", String(port)], { env: box.env });
+        child = spawn(process.execPath, [box.entry, "trace", box.file, "--port", String(port)], { env: box.env });
         let errors = "";
         child.stderr.on("data", (chunk) => { errors += chunk; });
         const token = (await started(child)).match(/#token=([0-9a-f]+)/)[1];
@@ -216,7 +221,7 @@ async function followed(run) {
         };
         const append = (row) => fs.appendFileSync(box.file, `${JSON.stringify(row)}\n`);
         const config = path.join(box.data, "config.jsonc");
-        await run({ box, get, until, append, config, errors: () => errors });
+        await run({ box, get, until, append, config, errors: () => withoutNote(errors) });
     }
     finally {
         child?.kill("SIGKILL");
@@ -354,7 +359,7 @@ test("settings: a broken link or a link loop stops startup with the usual messag
         try {
             const config = path.join(box.data, "config.jsonc");
             fs.symlinkSync(path.join(box.data, target), config);
-            const res = spawnSync(process.execPath, [ENTRY, "trace", box.file], { env: box.env, encoding: "utf8" });
+            const res = spawnSync(process.execPath, [box.entry, "trace", box.file], { env: box.env, encoding: "utf8" });
             assert.equal(res.status, 1);
             assert.ok(res.stderr.includes(`Can't read privacy config ${config} (${code})`), res.stderr);
         }
@@ -367,10 +372,10 @@ test("settings: a broken link or a link loop stops startup with the usual messag
 test("usage names the script by its full path", () => {
     const box = sandbox();
     try {
-        const usage = `Usage: node "${ENTRY}" trace <session-id | path> [--port N]`;
+        const usage = `Usage: node "${box.entry}" trace <session-id | path> [--port N]`;
         for (const args of [[], ["--nope"]])
-            assert.ok(spawnSync(process.execPath, [ENTRY, "trace", ...args], { env: box.env, encoding: "utf8" }).stderr.includes(usage));
-        assert.throws(() => require("../dist/trace/findSession.js").findSession(undefined, box.root), { message: usage });
+            assert.ok(spawnSync(process.execPath, [box.entry, "trace", ...args], { env: box.env, encoding: "utf8" }).stderr.includes(usage));
+        assert.throws(() => require("../dist/trace/findSession.js").findSession(undefined, box.root), { message: usage.replace(box.entry, ENTRY) });
     }
     finally {
         rmTemp(box.root);
