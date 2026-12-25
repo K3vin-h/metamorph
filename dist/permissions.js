@@ -85,7 +85,8 @@ function resolveProjectRoot() {
         const resolved = path.resolve(candidate);
         try {
             if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
-                return resolved;
+                // Real path: it is compared with confinePath() results, which have links resolved
+                return fs.realpathSync(resolved);
             }
         }
         catch {
@@ -97,8 +98,18 @@ function resolveProjectRoot() {
 function localClaudeMdPath(projectRoot) {
     return path.join(projectRoot, ".claude", "CLAUDE.md");
 }
+// Resolves links above .claude (a linked home), never .claude itself: one linked from a dotfiles
+// repository stays uneditable.
+function realClaudeRoot(claudeRoot) {
+    try {
+        return path.join(fs.realpathSync(path.dirname(claudeRoot)), path.basename(claudeRoot));
+    }
+    catch {
+        return claudeRoot;
+    }
+}
 function getCategory(resolvedPath, claudeRoot) {
-    const rel = path.relative(claudeRoot, resolvedPath);
+    const rel = path.relative(realClaudeRoot(claudeRoot), resolvedPath);
     if (rel.startsWith("agents" + path.sep) || rel === "agents")
         return "agents";
     if (rel.startsWith("skills" + path.sep))
@@ -131,6 +142,7 @@ function checkWritePermission(resolvedPath, config, claudeRoot, projectRoot = re
     if (resolvedPath.includes("..")) {
         return { allowed: false, reason: "path-traversal" };
     }
+    claudeRoot = realClaudeRoot(claudeRoot);
     const claudeMdResult = claudeMdScopeAllowed(resolvedPath, config, claudeRoot, projectRoot);
     if (claudeMdResult) {
         for (const denyGlob of config.write.deny) {
