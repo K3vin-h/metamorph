@@ -198,7 +198,7 @@ if (require.main === module) {
         // shortcut: nothing in version 2 reads real logs until the text filter passes; goes away when limits and
         // filter are connected (package 2E). The variable is for tests with made-up homes only.
         if (process.env.METAMORPH_UNFINISHED_TRACE !== "1") {
-            console.error("Session trace is switched off in this development version until the text filter has passed its tests. The released version still has it.");
+            console.error("Session trace is switched off in this development version until the text filter has passed its tests. The `main` branch still has it.");
             process.exitCode = 1;
             return;
         }

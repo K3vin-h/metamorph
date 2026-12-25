@@ -8,7 +8,7 @@ You need Node.js 18 or newer. There are no dependencies to install and nothing t
 
 ## See what happened in a session
 
-**Session trace is switched off in this development version until the text filter has passed its tests; the released version (`main`) still has it.** The rest of this section describes it for when it is on again.
+**Session trace is switched off in this development version until the text filter has passed its tests; the `main` branch still has it.** The rest of this section describes it for when it is on again.
 
 Clone this branch and run it from that folder:
 

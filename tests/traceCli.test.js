@@ -36,7 +36,7 @@ test("trace is switched off until the text filter passes: exit 1, one line, noth
                 const res = spawnSync(process.execPath, [ENTRY, "trace", ...args], { env, encoding: "utf8", timeout: 10000 });
                 assert.equal(res.status, 1, res.stdout + res.stderr);
                 assert.equal(res.stdout, "");
-                assert.match(res.stderr, /^Session trace is switched off in this development version until the text filter has passed its tests\. The released version still has it\.\n$/);
+                assert.match(res.stderr, /^Session trace is switched off in this development version until the text filter has passed its tests\. The `main` branch still has it\.\n$/);
             }
         }
         assert.deepEqual(listing(box.root), before);

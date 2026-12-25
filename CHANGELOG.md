@@ -10,13 +10,15 @@ Version 2, in development. Its one feature so far is Session Trace (switched off
 
 Version 1 left files that version 2 does not use. Nothing is deleted automatically; you can delete them by hand:
 
-- In the data folder (`~/.claude/plugins/data/metamorph-metamorph`): `data/profile.json`, `data/style-profile.json`, `data/mistake-feedback.jsonl`, `data/feedback.log`, `data/session-counter.json`, `data/improve-context-*.json` and `report.md`.
+- In the data folder (`~/.claude/plugins/data/metamorph-metamorph`): `data/profile.json`, `data/style-profile.json`, `data/mistake-feedback.jsonl`, `data/feedback.log`, `data/session-counter.json`, `data/improve-context-*.json`, `data/improve-context-*.txt`, `data/proposed-*.md`, `data/profile.json.corrupt`, `data/.profile.json.*.tmp` and `report.md`.
 - `data/analysis.json` too, but only once no suggestion is pending: `improve-review` and `improve-approve` still read it.
-- If you linked Cursor or Codex: `~/.cursor/plugins/local/metamorph`, `~/.agents/plugins/metamorph` and the `metamorph` entry in `~/.agents/plugins/marketplace.json`.
+- If `/metamorph-setup` set up Cursor or Codex: `~/.cursor/plugins/local/metamorph` and `~/.agents/plugins/metamorph` are links to the plugin folder. Remove the link itself with `unlink ~/.cursor/plugins/local/metamorph` and `unlink ~/.agents/plugins/metamorph`; never delete them recursively, which can empty the plugin folder. (A clone you made there yourself is a real folder, not a link.) Then remove the `metamorph` entry from `~/.agents/plugins/marketplace.json`.
+
+Going back to version 1 after deleting these files loses its history.
 
 ### Added
 
-- Session Trace (switched off in this development version until the text filter has passed its tests; the released version still has it): `node dist/index.js trace <session-id | path> [--port N]` opens one Claude Code session in a local web page, with the trace, step details, the context the agent could see at each step, and skill marks (available, loaded, used). It follows a running session. It refuses under `read.transcripts: "off"`, shows full content under `redacted` and `full`, stores nothing, and withholds content tied to credential files or `read.denyGlobs` matches. See [docs/privacy-model.md](docs/privacy-model.md#session-trace).
+- Session Trace (switched off in this development version until the text filter has passed its tests; the `main` branch still has it): `node dist/index.js trace <session-id | path> [--port N]` opens one Claude Code session in a local web page, with the trace, step details, the context the agent could see at each step, and skill marks (available, loaded, used). It follows a running session. It refuses under `read.transcripts: "off"`, shows full content under `redacted` and `full`, stores nothing, and withholds content tied to credential files or `read.denyGlobs` matches. See [docs/privacy-model.md](docs/privacy-model.md#session-trace).
 - Session Trace "What to improve": what is always loaded, and suggestions with the steps behind them. It only suggests.
 - A filter for log text (`dist/trace/safeText.js`), for the coming screens. It has not passed its attack test, so it is not connected to real logs yet. See [docs/contracts.md](docs/contracts.md#known-limits-of-the-filter).
 
