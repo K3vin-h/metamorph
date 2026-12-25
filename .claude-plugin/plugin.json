@@ -2,5 +2,6 @@
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "metamorph",
   "version": "1.2.8",
-  "description": "See what your Claude Code agents did, understand it, then improve them"
+  "description": "See what your Claude Code agents did, understand it, then improve them",
+  "types": "./types/index.d.ts"
 }
