@@ -9,7 +9,6 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 const crypto = require("crypto");
 const improver = require("../dist/improve/improver.js");
-const { loadConfig } = require("../dist/config.js");
 const { mkTemp, rmTemp, mkPluginRoot } = require("./_setup.js");
 
 const REPO = path.resolve(__dirname, "..");
@@ -587,9 +586,11 @@ for (const name of ["PLUGIN_DATA", "CURSOR_PLUGIN_DATA", "CODEX_PLUGIN_DATA"]) {
       delete env.CLAUDE_PLUGIN_DATA;
       const r = spawnSync(process.execPath, [path.join(REPO, "dist", "index.js"), "paths"], { env, encoding: "utf8" });
       assert.equal(r.status, 0, r.stderr);
-      const { dataRoot } = JSON.parse(r.stdout);
-      assert.equal(dataRoot, data);
-      assert.equal(loadConfig(dataRoot).read.transcripts, "off");
+      const code = 'const d = require("./dist/runtime.js").resolveDataRoot(process.env.CLAUDE_PLUGIN_ROOT);'
+        + 'console.log(require("./dist/config.js").loadConfig(d).read.transcripts)';
+      const read = spawnSync(process.execPath, ["-e", code], { cwd: REPO, env, encoding: "utf8" });
+      assert.equal(read.stdout.trim(), "off", read.stderr);
+      assert.equal(JSON.parse(r.stdout).dataRoot, data);
     } finally { rmTemp(home); rmTemp(planted); }
   });
 }

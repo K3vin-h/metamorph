@@ -57,7 +57,7 @@ function build(rows, { title = "Sample session", goal = rows[0].goal, conflicts 
     rest.filter((a) => a.parentId === null).sort((x, y) => x.id < y.id ? -1 : 1).forEach((a) => walk(a, null));
 
     // A subagent took an Agent call, an edit took an editing tool, and every call is a step.
-    for (const a of agents.filter((x) => x.access === "open")) {
+    for (const a of agents.filter((x) => x.access === "open" && x.steps !== null)) {
         const has = (name) => a.tools.some((x) => x.name === name);
         const children = agents.filter((c) => c.parentId === a.id && c.access === "open").length;
         const missing = [];
@@ -66,8 +66,7 @@ function build(rows, { title = "Sample session", goal = rows[0].goal, conflicts 
         if (a.files.some((f) => f.action === "edited") && !has("Edit"))
             missing[1] = tool("Edit", 1);
         a.tools = a.tools.concat(missing.filter(Boolean));
-        if (a.steps !== null)
-            a.steps = Math.max(a.steps, a.tools.reduce((sum, x) => sum + x.calls, 0));
+        a.steps = Math.max(a.steps, a.tools.reduce((sum, x) => sum + x.calls, 0));
     }
 
     const timed = agents.filter((a) => a.startedAt !== null);

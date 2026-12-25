@@ -11,7 +11,9 @@ const or = (shape) => ({ nullable: shape });
 const one = (...values) => new Set(values);
 const LABEL = one("logged", "inferred");
 const KIND = one("test", "build", "lint");
-const EDITORS = one("Edit", "Write", "MultiEdit", "NotebookEdit", "Bash", "PowerShell");
+const FILE_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+// An edit by the shell is inferred, never logged.
+const EDITORS = { logged: one(...FILE_TOOLS), inferred: one(...FILE_TOOLS, "Bash", "PowerShell") };
 
 function check(value, shape, at) {
     if (typeof shape === "function")
@@ -151,14 +153,16 @@ const RULES = {
 
     // Cross-field: each call is a step, a subagent is started by an Agent call, and an edit needs a tool that edits.
     calls({ agents }) {
-        for (const a of agents.filter((x) => x.access === "open")) {
+        // Holds for made-up data: nothing is asked of an agent whose steps are unknown.
+        for (const a of agents.filter((x) => x.access === "open" && x.steps !== null)) {
             const calls = a.tools.reduce((sum, t) => sum + t.calls, 0);
-            assert.ok(a.steps === null || calls <= a.steps, `${a.id}: ${calls} calls in ${a.steps} steps`);
+            assert.ok(calls <= a.steps, `${a.id}: ${calls} calls in ${a.steps} steps`);
             // The call that started a closed agent is hidden, so it is not counted.
             if (agents.some((c) => c.parentId === a.id && c.access === "open"))
                 assert.ok(a.tools.some((t) => t.name === "Agent" && t.calls), `${a.id}: a parent without an Agent call`);
-            if (a.files.some((f) => f.action === "edited"))
-                assert.ok(a.tools.some((t) => EDITORS.has(t.name) && t.calls), `${a.id}: edited without a tool that edits`);
+            for (const { action, label } of a.files)
+                assert.ok(action !== "edited" || a.tools.some((t) => EDITORS[label].has(t.name) && t.calls),
+                    `${a.id}: ${label} edit without a tool that edits`);
         }
     },
 

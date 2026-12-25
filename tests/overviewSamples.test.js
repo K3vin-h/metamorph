@@ -86,7 +86,9 @@ const BROKEN = [
         (o) => { const a = o.agents.find((x) => x.id === "a1"); a.tools = a.tools.filter((t) => t.name !== "Agent"); },
         /a1: a parent without/],
     ["an edit without a tool that edits", "onlyMain",
-        (o) => { o.agents[0].tools = [{ name: "Read", calls: 1, errors: 0, denials: 0 }]; }, /edited without/],
+        (o) => { o.agents[0].tools = [{ name: "Read", calls: 1, errors: 0, denials: 0 }]; }, /edit without a tool/],
+    ["a logged edit by the shell alone", "onlyMain",
+        (o) => { o.agents[0].tools = [{ name: "Bash", calls: 1, errors: 0, denials: 0 }]; }, /logged edit/],
     ["a skill listed twice", "onlyMain", (o) => { o.agents[0].skills = ["a", "a"]; }, /a skill twice/],
 ];
 

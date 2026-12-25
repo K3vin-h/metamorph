@@ -312,9 +312,15 @@
       "tools": [
         {
           "name": "Bash",
-          "calls": 6,
+          "calls": 5,
           "errors": 2,
           "denials": 1
+        },
+        {
+          "name": "Edit",
+          "calls": 1,
+          "errors": 0,
+          "denials": 0
         }
       ],
       "skills": [],
