@@ -132,7 +132,8 @@ const sameFile = (a, b) => {
 };
 /** Path shown to the user: derived from the confined path, never from stored text. */
 function shownPath(confined, claudeRoot) {
-    const rel = path.relative(claudeRoot, confined);
+    // confined is a real path, so the folder must be too (a home can be a link)
+    const rel = path.relative(fs.realpathSync(claudeRoot), confined);
     if (rel && !rel.startsWith("..") && !path.isAbsolute(rel))
         return visible(rel);
     const projectRoot = (0, permissions_js_1.resolveProjectRoot)();

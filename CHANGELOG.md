@@ -29,6 +29,7 @@ Going back to version 1 after deleting these files loses its history.
 - `improve-review` and `improve-approve` refuse a `config.jsonc` they cannot read for certain, instead of falling back to the defaults.
 - **Rollback no longer overwrites a file that changed since metamorph wrote it.** It refuses, keeps the backup and prints where it is.
 - A failed `rollback-file` or `rollback-run`, or a command without its argument, exits 1 and says why.
+- `improve-approve` refuses a Claude folder that is itself a link, as 1.x did; a home folder reached through a link works.
 - `improve-list` prints commands with the full path, to run from your project folder.
 - `paths` prints the plugin, data and Claude roots and the suggestions folder. It no longer prints Cursor, Codex or report paths.
 - `write.targets.claudeMd` still loads and saves, and does nothing.
@@ -45,6 +46,9 @@ Going back to version 1 after deleting these files loses its history.
 - Rollback restores a byte-exact backup even when it has an odd number of code fences.
 - `rollback-file` accepts only an exact record key or path, and a record whose key, file and backup disagree is refused.
 - A backup still restores after the Claude folder moved and left a link.
+- Undo refuses a backup that no longer matches its saved checksum, and says precisely why something cannot be restored or listed (never had a backup, missing, unreadable, outside this project and the Claude folder).
+- A link saved over a file while it is being written is kept, and no recovery message advises deleting or restoring over a later edit.
+- The review diff shows the short name of a file when the home folder is reached through a link.
 - Backups are byte-exact and unique per write, and the backup manifest is locked, validated and set aside when corrupt.
 
 ### Known follow-ups

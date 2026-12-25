@@ -222,10 +222,13 @@ const realDir = (dir) => {
         return dir;
     }
 };
+// Resolves the links above the Claude folder (a linked home), never the folder itself
+const realParent = (dir) => path.join(realDir(path.dirname(dir)), path.basename(dir));
 // restore is for undo only: it also lets through the two CLAUDE.md files that version 1 could change
 function checkWritePermission(resolvedPath, config, claudeRoot, projectRoot = resolveProjectRoot(), restore = false) {
     // resolvedPath is resolved, so the folders it is compared with must be too (a home can be a link)
-    claudeRoot = realDir(claudeRoot);
+    // A Claude folder that is itself a link takes no new write; undo still follows one that moved
+    claudeRoot = restore ? realDir(claudeRoot) : realParent(claudeRoot);
     projectRoot = projectRoot && realDir(projectRoot);
     // First, so that no setting and no location changes the answer
     if (!restore && isClaudeMd(resolvedPath, claudeRoot, projectRoot)) {
@@ -244,7 +247,8 @@ function checkWritePermission(resolvedPath, config, claudeRoot, projectRoot = re
         return { allowed: true, reason: "ok" };
     }
     if (rel.startsWith("..")) {
-        return { allowed: false, reason: `outside-root: ${exports.LINKED_OUT}` };
+        const why = realDir(claudeRoot) === claudeRoot ? exports.LINKED_OUT : "the Claude folder is itself a link, so nothing in it can be changed";
+        return { allowed: false, reason: `outside-root: ${why}` };
     }
     const category = getCategory(resolvedPath, claudeRoot);
     if (category !== null && !config.write.targets[category]) {
