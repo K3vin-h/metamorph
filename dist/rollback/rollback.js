@@ -50,7 +50,28 @@ function validateBackupContent(content) {
     return fenceMatches.length % 2 === 0;
 }
 const confineBackup = writer_js_1.confineBackup;
+// Only "there is nothing at this path": an unreadable file is not a missing one
+function isGone(p) {
+    try {
+        fs.lstatSync(p);
+        return false;
+    }
+    catch (err) {
+        return (0, hookErrors_js_1.isNodeError)(err, "ENOENT") || (0, hookErrors_js_1.isNodeError)(err, "ENOTDIR");
+    }
+}
 const CORRUPT_MSG = "Backup manifest is corrupt or unreadable; see the hook error log. A preserved copy may exist as manifest.json.corrupt-*.";
+// confinePath also gives null when a folder on the way is gone or closed: then the nearest one
+// that is there decides, so such a file is not called "outside the roots"
+function confineRecorded(p, roots) {
+    const direct = (0, security_js_1.confinePath)(p, roots);
+    if (direct)
+        return direct;
+    let existing = p;
+    while (!fs.existsSync(existing) && existing !== path.dirname(existing))
+        existing = path.dirname(existing);
+    return !p.split(/[\\/]/).includes("..") && (0, security_js_1.confinePath)(existing, roots) ? p : null;
+}
 function rollbackList(pluginRoot) {
     const loaded = (0, writer_js_1.loadManifest)(pluginRoot);
     if (loaded.corrupt)
@@ -69,16 +90,19 @@ function rollbackList(pluginRoot) {
             lines.push(`  ${relPath} [NEW FILE — no prior version to restore] · Run: ${entry.runId}`);
             continue;
         }
-        const confinedOriginal = (0, security_js_1.confinePath)(entry.originalPath, listRoots);
+        const confined = confineRecorded(entry.originalPath, listRoots);
         let currentChecksum = "";
-        try {
-            if (!confinedOriginal)
-                throw new Error("outside roots");
-            const currentContent = fs.readFileSync(confinedOriginal, "utf8");
-            currentChecksum = (0, security_js_1.sha256)(currentContent);
+        let problem = !confined ? "OUTSIDE CURRENT ROOTS" : confined !== entry.originalPath ? "REPLACED BY A LINK" : null;
+        if (!problem) {
+            try {
+                currentChecksum = (0, security_js_1.sha256)(fs.readFileSync(entry.originalPath));
+            }
+            catch {
+                problem = isGone(entry.originalPath) ? "ORIGINAL MISSING" : "ORIGINAL UNREADABLE";
+            }
         }
-        catch {
-            lines.push(`  ${relPath} [ORIGINAL NOT FOUND] — Run ID: ${entry.runId} @ ${entry.timestamp}`);
+        if (problem) {
+            lines.push(`  ${relPath} [${problem}] — Run ID: ${entry.runId} @ ${entry.timestamp}`);
             continue;
         }
         const status = currentChecksum === entry.writtenChecksum
@@ -138,20 +162,24 @@ function rollbackFileLocked(pluginRoot, filePath, expect) {
     const allowedRoots = [claudeRoot];
     if (projectRoot)
         allowedRoots.push(projectRoot);
-    const confinedTarget = (0, security_js_1.confinePath)(entry.originalPath, allowedRoots);
+    const confinedTarget = confineRecorded(entry.originalPath, allowedRoots);
     if (!confinedTarget) {
         return { ok: false, error: `Restore rejected: target path is outside allowed roots: ${entry.originalPath}` };
+    }
+    // originalPath was recorded resolved: if it now resolves elsewhere, a link was put in the way
+    if (confinedTarget !== entry.originalPath) {
+        return { ok: false, error: `Not restored: ${relPath}. ${entry.originalPath} is now a link to ${confinedTarget}, not the place metamorph wrote. Nothing was changed. Copy what you want by hand: ${entry.backupPath}` };
     }
     const perm = (0, permissions_js_1.checkWritePermission)(confinedTarget, config, claudeRoot, projectRoot);
     if (!perm.allowed) {
         return { ok: false, error: `Restore rejected: write permission denied (${perm.reason}) for ${relPath}` };
     }
+    if (isGone(entry.backupPath)) {
+        return { ok: false, error: `Backup file not found: ${entry.backupPath}. It may have been deleted externally.` };
+    }
     const confinedBackup = confineBackup(pluginRoot, entry.backupPath);
     if (!confinedBackup) {
         return { ok: false, error: `Restore rejected: backup path is not a .metamorph-bak file inside the backups directory: ${entry.backupPath}` };
-    }
-    if (!fs.existsSync(confinedBackup)) {
-        return { ok: false, error: `Backup file not found: ${entry.backupPath}. It may have been deleted externally.` };
     }
     let backupBytes;
     try {
@@ -160,9 +188,18 @@ function rollbackFileLocked(pluginRoot, filePath, expect) {
     catch (err) {
         return { ok: false, error: `Cannot read the backup ${confinedBackup}: ${err instanceof Error ? err.message : err}` };
     }
-    const backupContent = backupBytes.toString("utf8");
-    if (!validateBackupContent(backupContent)) {
-        return { ok: false, error: `Backup file appears corrupted. Cannot restore safely.` };
+    // The saved checksum settles whether the backup is intact; older records only have the fence count
+    const checksum = entry.backupChecksum ?? null;
+    if (checksum !== null) {
+        if (!/^[0-9a-f]{64}$/.test(typeof checksum === "string" ? checksum : "")) {
+            return { ok: false, error: `Not restored: ${relPath}. The backup cannot be verified: its saved checksum is unreadable. Nothing was changed. If it is what you want, copy it by hand: ${confinedBackup}` };
+        }
+        if ((0, security_js_1.sha256)(backupBytes) !== checksum) {
+            return { ok: false, error: `Not restored: ${relPath}. The backup file appears corrupted: it does not match the checksum saved with it. Nothing was changed: ${confinedBackup}` };
+        }
+    }
+    else if (!validateBackupContent(backupBytes.toString("utf8"))) {
+        return { ok: false, error: `Not restored: ${relPath}. The backup cannot be verified (an odd number of code fence lines, and this older record has no checksum). Nothing was changed. If it is what you want, copy it by hand: ${confinedBackup}` };
     }
     // Undo never overwrites anything but the exact bytes metamorph wrote: the rest is the user's
     let currentBytes = null;
@@ -170,7 +207,7 @@ function rollbackFileLocked(pluginRoot, filePath, expect) {
         currentBytes = fs.readFileSync(confinedTarget);
     }
     catch (err) {
-        if (!(0, hookErrors_js_1.isNodeError)(err, "ENOENT")) {
+        if (!(0, hookErrors_js_1.isNodeError)(err, "ENOENT") && !(0, hookErrors_js_1.isNodeError)(err, "ENOTDIR")) {
             return { ok: false, error: `Cannot read current file before restore: ${err instanceof Error ? err.message : err}` };
         }
     }
@@ -182,7 +219,7 @@ function rollbackFileLocked(pluginRoot, filePath, expect) {
         try {
             // shortcut: a save between this re-read and the rename is still lost; closing that needs a lock editors honor
             (0, atomicWrite_js_1.atomicWrite)(confinedTarget, backupBytes, { beforeRename: () => {
-                    if (!fs.existsSync(confinedTarget) || (0, security_js_1.sha256)(fs.readFileSync(confinedTarget)) !== entry.writtenChecksum)
+                    if (!fs.lstatSync(confinedTarget, { throwIfNoEntry: false })?.isFile() || (0, security_js_1.sha256)(fs.readFileSync(confinedTarget)) !== entry.writtenChecksum)
                         throw new Error(kept);
                 } });
         }
@@ -223,13 +260,12 @@ async function rollbackRun(pluginRoot, runId, status = {}) {
     }
     for (const [relPath, entry] of runEntries) {
         if (!entry.backupPath) {
-            lines.push(`  SKIP ${relPath} — new file, nothing to restore`);
+            lines.push(`  SKIP ${relPath} — new file, nothing to restore (metamorph created this file, so it never had a backup)`);
             continue;
         }
-        const confinedBackup = confineBackup(pluginRoot, entry.backupPath);
-        if (!confinedBackup || !fs.existsSync(confinedBackup)) {
+        if (isGone(entry.backupPath)) {
             status.failed = true;
-            lines.push(`  SKIP ${relPath} — backup not found (may have been superseded)`);
+            lines.push(`  SKIP ${relPath} — backup not found: ${entry.backupPath}`);
             continue;
         }
         // one file's failure must not hide the results of the others

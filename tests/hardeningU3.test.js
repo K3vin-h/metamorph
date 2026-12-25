@@ -97,7 +97,7 @@ test("rollback refuses a tampered manifest whose backupPath points outside backu
     const res = await rollbackFile(pluginRoot, "k");
     assert.equal(res.ok, false);
     assert.equal(fs.readFileSync(project.target, "utf8"), before);
-    assert.match(await rollbackRun(pluginRoot, "r"), /SKIP/);
+    assert.match(await rollbackRun(pluginRoot, "r"), /FAIL k .*backup path is not/);
     // inside backups/ but wrong suffix is refused too
     const wrong = path.join(dir, "x.txt");
     fs.writeFileSync(wrong, "evil\n");
