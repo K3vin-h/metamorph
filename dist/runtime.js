@@ -132,17 +132,18 @@ function resolveDataRoot(pluginRoot) {
     const normal = dataRootFor(pluginRoot);
     // Claude Code's name only: a project's settings can set env, and another name would replace the user's settings.
     const explicit = process.env.CLAUDE_PLUGIN_DATA;
-    if (!explicit)
-        return normal;
-    const shown = explicit.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "?");
+    const chosen = explicit || normal;
+    const shown = chosen.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "?");
     try {
-        fs.statSync(explicit);
+        fs.statSync(chosen);
     }
     catch (err) {
         // A folder that is not there yet is fine; a loop of links can never be made.
         if (err.code === "ELOOP")
-            throw new Error(`CLAUDE_PLUGIN_DATA is "${shown}", which is a loop of links: name a real folder`);
+            throw new Error(`${explicit ? "CLAUDE_PLUGIN_DATA" : "the data folder"} is "${shown}", which is a loop of links: name a real folder`);
     }
+    if (!explicit)
+        return normal;
     if (!fromProject(explicit) || (path.isAbsolute(explicit) && real(explicit) === real(normal)))
         return explicit;
     // Going on with another folder would leave out the user's own deny rules without a word.

@@ -290,6 +290,10 @@ test("a data folder behind a loop of links is refused in one line", () => {
       assert.equal(got.status, 1, got.stderr);
       assert.match(got.stderr, /^metamorph: CLAUDE_PLUGIN_DATA is "[^\n]*", which is a loop of links[^\n]*\n$/, value);
     }
+    // A plugin folder that is a loop would name the data folder.
+    const root = paths(own, base + "/program", { HOME: path.join(base, "home"), CLAUDE_PLUGIN_ROOT: loop });
+    assert.equal(root.status, 1, root.stderr);
+    assert.match(root.stderr, /^metamorph: the data folder is "[^\n]*", which is a loop of links[^\n]*\n$/);
   } finally {
     rmTemp(base);
   }
