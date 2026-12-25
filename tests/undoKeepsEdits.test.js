@@ -12,6 +12,11 @@ const DIST = path.join(__dirname, "..", "dist");
 const OLD = "---\nname: a\ndescription: d\n---\nold text\n";
 const NEW = OLD.replace("old text", "new text");
 
+function walk(dir) {
+  return fs.readdirSync(dir, { withFileTypes: true })
+    .flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
+}
+
 // One home with agents/a.md, written by metamorph in run r1. `before` is null when metamorph creates it.
 function setup(t, before = OLD, written = NEW) {
   const home = mkTemp("mm-undo-");
@@ -28,16 +33,22 @@ function setup(t, before = OLD, written = NEW) {
     const { writeWithBackup } = require(dist + "/rollback/writer.js");
     const { loadConfig } = require(dist + "/config.js");
     writeWithBackup(file, content, "r1", loadConfig(data), data).then((r) => { if (!r.ok) throw new Error(r.error); });`;
-  const wrote = node(["-e", script, DIST, file, written, data]);
-  assert.equal(wrote.status, 0, wrote.stderr);
+  const write = (target, content) => {
+    const wrote = node(["-e", script, DIST, target, content, data]);
+    assert.equal(wrote.status, 0, wrote.stderr);
+  };
+  write(file, written);
   const manifestPath = path.join(data, "backups", "manifest.json");
   return {
+    home,
+    data,
     file,
     manifestPath,
+    node,
+    write,
     run: (...args) => node([path.join(DIST, "index.js"), ...args]),
     entries: () => JSON.parse(fs.readFileSync(manifestPath, "utf8")).entries,
-    backups: () => fs.readdirSync(path.join(data, "backups"), { recursive: true })
-      .map(String).filter((f) => f.endsWith(".metamorph-bak")).map((f) => path.join(data, "backups", f)),
+    backups: () => walk(path.join(data, "backups")).filter((f) => f.endsWith(".metamorph-bak")),
   };
 }
 
@@ -144,4 +155,111 @@ test("rollback-run: a file metamorph created is skipped without failing", (t) =>
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /SKIP .*new file, nothing to restore/);
   assert.equal(fs.readFileSync(home.file, "utf8"), NEW);
+});
+
+// Runs the CLI with `code` loaded first, to break or race the file system at a chosen moment.
+function runWith(home, code, ...args) {
+  const preload = path.join(home.home, "preload.js");
+  fs.writeFileSync(preload, `const fs = require("fs");\nconst FILE = ${JSON.stringify(home.file)};\n${code}`);
+  return home.node(["-r", preload, path.join(DIST, "index.js"), ...args]);
+}
+
+// fsync of the temp file is the last step before the rename over the target
+const atReplace = (change) => `
+  const fsync = fs.fsyncSync;
+  let done = false;
+  fs.fsyncSync = (fd) => {
+    fsync(fd);
+    if (!done && fs.readdirSync(require("path").dirname(FILE)).some((f) => f.endsWith(".tmp"))) {
+      done = true;
+      ${change};
+    }
+  };`;
+
+const lateChanges = {
+  "an edit": ['fs.writeFileSync(FILE, "late edit\\n")', Buffer.from("late edit\n")],
+  "a deletion": ["fs.unlinkSync(FILE)", null],
+};
+
+for (const command of Object.keys(COMMANDS)) {
+  for (const [name, [change, expected]] of Object.entries(lateChanges)) {
+    test(`${command}: ${name} just before the file is replaced is kept`, (t) => {
+      const home = setup(t);
+      const entries = home.entries();
+      const backups = home.backups();
+      const r = runWith(home, atReplace(change), command, COMMANDS[command]);
+      assert.equal(r.status, 1, r.stdout + r.stderr);
+      if (expected === null) assert.equal(fs.existsSync(home.file), false);
+      else assert.deepEqual(fs.readFileSync(home.file), expected);
+      assert.deepEqual(home.entries(), entries);
+      assert.deepEqual(home.backups(), backups);
+      assert.deepEqual(fs.readdirSync(path.dirname(home.file)).filter((f) => f.endsWith(".tmp")), []);
+      const said = command === "rollback-file" ? r.stderr : r.stdout;
+      assert.match(said, /Not restored/);
+      assert.ok(said.includes(backups[0]), said);
+    });
+  }
+}
+
+test("a restore whose record could not be removed can be retried", (t) => {
+  const home = setup(t);
+  const failManifest = `
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      if (String(to).endsWith("manifest.json") && fs.readFileSync(FILE, "utf8").includes("old text")) throw new Error("disk full");
+      rename(from, to);
+    };`;
+  const first = runWith(home, failManifest, "rollback-file", "agents/a.md");
+  assert.equal(first.status, 1, first.stdout + first.stderr);
+  assert.match(first.stderr, /manifest update failed/);
+  assert.equal(fs.readFileSync(home.file, "utf8"), OLD);
+  const retry = home.run("rollback-file", "agents/a.md");
+  assert.equal(retry.status, 0, retry.stdout + retry.stderr);
+  assert.equal(fs.readFileSync(home.file, "utf8"), OLD);
+  assert.deepEqual(home.entries(), {});
+  assert.deepEqual(home.backups(), []);
+});
+
+// Three files in one run, with `code` breaking the middle one: all three must be reported.
+function runThree(t, code) {
+  const home = setup(t);
+  const [b, c] = ["b.md", "c.md"].map((name) => path.join(path.dirname(home.file), name));
+  for (const file of [b, c]) {
+    fs.writeFileSync(file, OLD);
+    home.write(file, NEW);
+  }
+  const middle = Object.values(home.entries()).find((e) => e.originalPath === b);
+  const script = `
+    const fs = require("fs");
+    const [dist, data, target, backup] = process.argv.slice(1);
+    ${code};
+    const status = {};
+    require(dist + "/rollback/rollback.js").rollbackRun(data, "r1", status)
+      .then((text) => console.log(JSON.stringify({ text, status })));`;
+  const r = home.node(["-e", script, DIST, home.data, b, middle.backupPath]);
+  assert.equal(r.status, 0, r.stderr);
+  const { text, status } = JSON.parse(r.stdout);
+  assert.equal(status.failed, true);
+  assert.match(text, /OK +agents\/a\.md/);
+  assert.match(text, /FAIL agents\/b\.md/);
+  assert.match(text, /OK +agents\/c\.md/);
+  assert.deepEqual([home.file, b, c].map((f) => fs.readFileSync(f, "utf8")), [OLD, NEW, OLD]);
+  return { text, backup: middle.backupPath };
+}
+
+test("rollback-run: an unreadable backup is named and the other files are still restored", (t) => {
+  // a folder in the backup's place cannot be read, even by root
+  const { text, backup } = runThree(t, "fs.unlinkSync(backup); fs.mkdirSync(backup)");
+  assert.ok(text.includes(backup), text);
+});
+
+test("rollback-run: an unexpected error on one file does not stop the others", (t) => {
+  const { text } = runThree(t, `
+    const security = require(dist + "/security.js");
+    const confine = security.confinePath;
+    security.confinePath = (p, roots) => {
+      if (p === target) throw new Error("boom");
+      return confine(p, roots);
+    }`);
+  assert.match(text, /boom/);
 });

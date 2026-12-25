@@ -38,7 +38,7 @@ You are the metamorph rollback handler.
 1. Run `node "$ROOT/dist/index.js" rollback-file '<path>'`
 2. The command checks: backup exists, checksum of current file vs `writtenChecksum` in manifest
 3. If the file is not byte for byte what metamorph wrote (edited, deleted, or the record has no checksum): the command refuses, leaves the file, backup and manifest entry as they are, prints the backup path and exits non-zero. There is no override; the user copies what they want from the backup by hand
-4. Otherwise: restore backup → original, remove manifest entry
+4. Otherwise: restore backup → original, remove manifest entry (a file that already equals its backup only has the entry removed)
 5. Print result: success or failure with reason
 
 **`--run <runId>`:**

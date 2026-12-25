@@ -91,7 +91,7 @@ test("rollback refuses a tampered manifest whose backupPath points outside backu
     const cfg = path.join(pluginRoot, "config.jsonc");
     const dir = path.join(pluginRoot, "backups");
     fs.mkdirSync(dir, { recursive: true });
-    const entry = { originalPath: project.target, backupPath: cfg, runId: "r", timestamp: "2020-01-01T00:00:00Z", writtenChecksum: "x" };
+    const entry = { originalPath: project.target, backupPath: cfg, runId: "r", timestamp: "2020-01-01T00:00:00Z", writtenChecksum: sha256(fs.readFileSync(project.target)) };
     fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({ entries: { k: entry } }));
     const before = fs.readFileSync(project.target, "utf8");
     const res = await rollbackFile(pluginRoot, "k");

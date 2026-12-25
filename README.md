@@ -62,7 +62,7 @@ More on the page, its labels and its limits: [docs/session-trace.md](docs/sessio
 3. **Read the report.** `/metamorph-report` shows a score from 0 to 100 and a flag for each agent and skill. See [docs/scoring-model.md](docs/scoring-model.md).
 4. **Improve.** `/metamorph` asks which targets to work on, has the model draft a patch for each, and shows you the diffs. This is the step where the model reads your files.
 5. **Approve or reject** each diff. Approval is refused if the file or the patch changed since you reviewed it. The original is backed up first.
-6. **Roll back** with `/metamorph-rollback --list` and `--file <path>`. Only the version from just before metamorph's last edit is kept. **Rollback never overwrites edits you made since**: it refuses, keeps the file and the backup, and prints the backup path so you can copy what you want by hand. `--list` marks such files `DIVERGED`.
+6. **Roll back** with `/metamorph-rollback --list` and `--file <path>`. Only the version from just before metamorph's last edit is kept. **Rollback does not overwrite edits you made since**: it refuses, keeps the file and the backup, and prints the backup path so you can copy what you want by hand. `--list` marks such files `DIVERGED`.
 
 ## Commands
 
