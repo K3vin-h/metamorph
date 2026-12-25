@@ -555,8 +555,8 @@ test("a password stated in a sentence is hidden", () => {
 });
 
 test("talk about passwords stays readable", () => {
-    for (const text of ["the password is required", "the password is stored in 1Password", "password: see below",
-        "Password: see above.", "the password is not set", "The password is case-sensitive.",
+    for (const text of ["the password is required", "the password is stored in 1Password",
+        "the password is not set", "The password is case-sensitive.",
         "the password is too short", "the password was changed yesterday", "the password is at least 8 characters",
         "the password is 8 characters long", "if password is None:", "if (token is undefined)", "the token is expired",
         "the secret is safe", "use it as the password", "## Password\nChoose a long one.", "password: string",
@@ -609,4 +609,65 @@ test("a long or unclosed value in a sentence keeps no tail", () => {
     hidden(`the password is "${V}`, V);
     hidden("the password is " + "q".repeat(5000) + M, M);
     hidden("use " + "q".repeat(100) + M + " as the token", M);
+});
+
+// main's rules run first: a new rule must never eat the label an older one needs
+test("a sentence or label before a secret does not stop the older rules", () => {
+    const [a, b] = ["Zq7Hunter9", "Vk3Walrus8"];
+    for (const [input, ...secrets] of [
+        [`The password is:\nPassword: ${a}`, a],
+        [`the password is --password ${a}`, a],
+        [`my private key password is\n${DASH}BEGIN PRIVATE KEY${DASH}\n${a}\n${b}\n${DASH}END PRIVATE KEY${DASH}`, a, b],
+        [`the api key is API_KEY="${a} ${b}"`, a, b],
+        [`the password is DB_PASSWORD=${a},${b}`, a, b],
+        [`the token is https://bob:${a},${b}@example.com`, a, b],
+        [`the password is\nmysql -p${a} db`, a],
+        [`the password is Authorization: Basic ${a}`, a],
+        [`password:\nCookie: s=${a}; t=${b}`, a, b],
+        [`password:\nghp_${"A".repeat(36)}/${a}`, a],
+        [`password: see below`, "below"],
+        [`password: see above\\${a}`, a],
+    ])
+        hidden(input, ...secrets);
+});
+
+test("a stated value is hidden whole", () => {
+    for (const [input, ...secrets] of [["password is Zq7;Hunter9", "Zq7", "Hunter9"],
+        ["The password is Gazelle,1963", "Gazelle", "1963"], ["the password is Gazelle(1963)", "Gazelle", "1963"],
+        ["the password is Zq7|Hunter9.", "Zq7", "Hunter9"], ["the password is Zq7*Hunter9", "Hunter9"],
+        ["the password is Zq7'Hunter9", "Hunter9"], ["use Gazelle(1963) as the password", "Gazelle", "1963"],
+        ["the password would be Gazelle-1963", V], ["password is\\nZq7Hunter", "Zq7Hunter"], ["pwd is Zq7Hunter", "Zq7Hunter"],
+        ["the private key is Zq7Hunter", "Zq7Hunter"], ["the access key is Zq7Hunter", "Zq7Hunter"],
+        ['use "config.password" as the password', "config.password"]])
+        hidden(input, ...secrets);
+});
+
+test("under an explicit label, unsure is hidden", () => {
+    for (const value of ["731", "No.1-Dad", "This!sfine", "(hunter22)", "Gazelle-1963 amber!",
+        "one two three four five six"])
+        hidden(`password:\n${value}`, ...value.split(" "));
+    hidden(`password:${"\n".repeat(5)}${V}`, V);
+});
+
+test("tags with the value on the opener's line or after other text", () => {
+    for (const input of ["<password>Zq7Hunter\n</password>", "text <password>\nZq7Hunter\n</password>",
+        "<config><password>\n  Zq7Hunter\n</password></config>", "a <password>\\nZq7Hunter\\n</password>"])
+        hidden(input, "Zq7Hunter");
+});
+
+test("boundaries of what stays readable", () => {
+    for (const text of ["if password is valid_password:\n    login()", "if token is expected:\n    pass",
+        "the password is getPassword()", "use config.password as the password", "the private key is PEM encoded",
+        "the secret is sunshine", "password:\none two three four five six seven", "password:\n\n\n\n\n\n\nGazelle",
+        "Password for the router:\nunder the desk", "the password is required, then saved.", "password:\nbreak;"])
+        assert.equal(S.scrubStrict(text), text);
+    assert.ok(S.scrubStrict("<password>\nsunshine\nmore </p> here").endsWith("more </p> here"));
+});
+
+test("unclosed quotes after a label stay linear", () => {
+    const text = ('password is "' + " ".repeat(4100)).repeat(1280);
+    const start = process.cpuUsage();
+    S.scrubStrict(text);
+    const { user, system } = process.cpuUsage(start);
+    assert.ok((user + system) / 1000 < 1500);
 });

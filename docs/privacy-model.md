@@ -94,8 +94,9 @@ Secrets are scrubbed with `scrubSecrets` plus stricter rules for `trace`. Scrubb
 
 **What can get through:**
 
-- a password written in a sentence in another form or language than "the password is X" and "use X as the password", or a plain word after "the secret is" or "the token is"
-- a value below a label that ends in no colon or tag, or one that stands more than a few lines down, or in a separate string from its label
+- a password written in a sentence in another form or language than "the password is X" and "use X as the password", such as "X is the password"
+- after "password is", a password that reads as an ordinary word, such as `friendly`; after "secret is", "token is", "private key is" or "access key is", any plain word
+- a value below a label that ends in no colon or tag, on the line after `password =`, behind a comment line, more than a few lines down, or in a separate string from its label
 - several plain words on the line below a longer phrase such as "Password for the router:", or more than six of them below "password:"
 - an unquoted value that looks like code (`password = abc.def`, `token: newToken`)
 - some tool-specific options, such as `redis-cli -a` or `zip -P`
