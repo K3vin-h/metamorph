@@ -120,8 +120,8 @@ If you change the code, keep these true:
 These are deliberate or accepted gaps. Do not rely on metamorph beyond them.
 
 - The folder check does not cover the command lines that start metamorph: a project that sets the plugin root variable can have its own program run.
-- An absolute data folder outside the project, also one that does not exist yet, is accepted: your settings and deny list are then replaced by the defaults, or by whatever is in that folder. Read-only commands say so when it has no `config.jsonc`.
-- Without a project variable the check knows only the working directory, which is the normal case for slash commands: run from a subfolder, or after leaving the project, it does not see the project (metamorph does not look upward for it).
+- An absolute data folder outside the project, also one that does not exist yet, is accepted: your settings and deny list are then replaced by the defaults, or by whatever is in that folder. The first `paths`, `rollback-list` or `improve-list` on such a folder warns, then puts the shipped settings in it; later runs say nothing. `trace` writes nothing.
+- Without a project variable the check knows only the working directory: run from a subfolder, or after leaving the project, it does not see the project (metamorph does not look upward for it).
 - A shell standing in the data folder is accepted when nothing marks it as a project.
 - A skill or agent body can be changed, and a `!`command`` line in a skill body runs when the skill loads, within what the unchanged `allowed-tools` and your permission rules allow. Read the diff.
 - A link from a `CLAUDE.md` is noticed only when that `CLAUDE.md` is next to the target, or in `~/.claude`, the config folder, the project root or its `.claude`. One elsewhere (such as a project subfolder) that points at an agent or skill file is not seen, nor is a chain of dangling links, nor a file that `CLAUDE.md` pulls in with `@import`.

@@ -82,7 +82,7 @@ The first two messages come from `trace`, which is switched off in this version.
 |---------|------------|
 | `Port 4870 is in use` | Add `--port 4871` |
 | `Transcript reading is off` | Set `read.transcripts` to `redacted` in the file named in the message |
-| A command fails and you need more than its message | Commands other than `trace` write `data/hook-errors.log`. Read it in the [data folder](docs/configuration.md#data-files) |
+| A command failed and you closed the terminal | Some errors are also in `data/hook-errors.log` in the [data folder](docs/configuration.md#data-files). `trace` writes none |
 
 ## Development
 

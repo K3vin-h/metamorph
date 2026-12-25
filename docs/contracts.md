@@ -1,7 +1,7 @@
 # metamorph v2 contracts
 
 **Much of this is not built yet.** For example, `dist/trace/agents.js`, `digest.js`, `overview.js` and `/api/overview` do
-not exist. `trace` does not follow Claude Code's permission rules or `trace.exclude` yet.
+not exist. `trace` does not follow Claude Code's permission rules or `trace.exclude`, or use the text filter, yet.
 
 **Status now:** of the parts below, the limits (`dist/trace/limits.js`) and the text filter (`dist/trace/safeText.js`)
 exist; the filter has not passed its attack test. The other signatures are targets for later packages. `trace` uses
@@ -65,7 +65,7 @@ Timeline = { start, end, spans: [{ agentId, start, end }], longestPath: [id] }
 
 All of these functions return plain values, not promises.
 
-1. `sessionFolders(mainFile)` in `findSession.js` returns the `cwd` values of the main log, first one first. It is the
+1. `sessionFolders(mainFile)` in `findSession.js` (not written yet) returns the `cwd` values of the main log, first one first. It is the
    only code that may read a log before the limits are known, because the folders decide which rules apply. It keeps
    nothing else. The caller passes the folders to `loadLimits`, then asks `excludesSession({ id, folder: folders[0] })`.
    When that is `true`, `buildOverview` throws and nothing more is opened.
@@ -132,7 +132,7 @@ How the values are found:
   `RUNNING_MS` is `"running"`, any other `"unknown"`. A resumed agent follows the same rule.
 - **`session`:** `id` is the main log's file name; `title` is main's `Log.title`; `running` is main's `status` `"running"`.
 - **`status` of main**, which has no meta file: `"running"` or `"unknown"` by the same time rule. `now` is for tests, and
-  1A exports `RUNNING_MS` from `findSession.js`.
+  1A exports `RUNNING_MS` from `findSession.js` (not written yet).
 - **Order of agents:** main, then depth first, siblings in the order of the calls that started them; agents without a
   known parent last, by ID. Only `findAgents` can see that order; everything after it keeps it.
 - **Agent files:** a link, anything but a regular file, or a name that is not `agent-<letters, digits, _ or ->.jsonl` is
