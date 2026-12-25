@@ -158,18 +158,18 @@ function rollbackFileLocked(pluginRoot, filePath, expect) {
     if (!validateBackupContent(backupContent)) {
         return { ok: false, error: `Backup file appears corrupted. Cannot restore safely.` };
     }
+    // Undo never overwrites anything but the exact bytes metamorph wrote: the rest is the user's
+    let currentBytes = null;
     try {
-        const currentContent = fs.readFileSync(confinedTarget, "utf8");
-        const currentChecksum = (0, security_js_1.sha256)(currentContent);
-        if (currentChecksum !== entry.writtenChecksum) {
-            console.warn(`[metamorph] Warning: ${relPath} has manual edits since metamorph's last write. ` +
-                `Restoring backup will overwrite your manual changes.`);
-        }
+        currentBytes = fs.readFileSync(confinedTarget);
     }
     catch (err) {
         if (!(0, hookErrors_js_1.isNodeError)(err, "ENOENT")) {
             return { ok: false, error: `Cannot read current file before restore: ${err instanceof Error ? err.message : err}` };
         }
+    }
+    if (currentBytes === null || (0, security_js_1.sha256)(currentBytes) !== entry.writtenChecksum) {
+        return { ok: false, error: `Not restored: ${relPath} changed since metamorph wrote it, or its record can't tell. The backup is kept, so you can copy what you want from it by hand: ${confinedBackup}` };
     }
     try {
         (0, atomicWrite_js_1.atomicWrite)(confinedTarget, backupBytes);
@@ -194,19 +194,28 @@ function rollbackFileLocked(pluginRoot, filePath, expect) {
     }
     return { ok: true, message: `Restored: ${relPath} from backup (run ${entry.runId})` };
 }
-async function rollbackRun(pluginRoot, runId) {
+// status.failed is set when something that should have been restored was not
+async function rollbackRun(pluginRoot, runId, status = {}) {
     const loaded = (0, writer_js_1.loadManifest)(pluginRoot);
-    if (loaded.corrupt)
+    if (loaded.corrupt) {
+        status.failed = true;
         return CORRUPT_MSG;
+    }
     const manifest = loaded.manifest;
     const lines = [`Rollback for run: ${runId}`, ""];
     const runEntries = Object.entries(manifest.entries).filter(([, e]) => e.runId === runId);
     if (runEntries.length === 0) {
+        status.failed = true;
         return `No backups found for run: ${runId}`;
     }
     for (const [relPath, entry] of runEntries) {
-        const confinedBackup = entry.backupPath ? confineBackup(pluginRoot, entry.backupPath) : null;
+        if (!entry.backupPath) {
+            lines.push(`  SKIP ${relPath} — new file, nothing to restore`);
+            continue;
+        }
+        const confinedBackup = confineBackup(pluginRoot, entry.backupPath);
         if (!confinedBackup || !fs.existsSync(confinedBackup)) {
+            status.failed = true;
             lines.push(`  SKIP ${relPath} — backup not found (may have been superseded)`);
             continue;
         }
@@ -215,6 +224,7 @@ async function rollbackRun(pluginRoot, runId) {
             lines.push(`  OK   ${relPath} — restored`);
         }
         else {
+            status.failed = true;
             lines.push(`  FAIL ${relPath} — ${result.error}`);
         }
     }

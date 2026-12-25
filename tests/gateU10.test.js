@@ -12,6 +12,7 @@ const { isReadDenied, checkReadPermission } = require("../dist/permissions.js");
 const { updateCache, readProfileCache } = require("../dist/capture/incrementalCache.js");
 const { runAnalysis } = require("../dist/analyze/analyzer.js");
 const { withLock } = require("../dist/fileLock.js");
+const { sha256 } = require("../dist/security.js");
 const { mkTemp, rmTemp, setupProjectClaudeMd, CLAUDEMD_CFG, mkPluginRoot } = require("./_setup.js");
 
 function withHome(fn) {
@@ -47,7 +48,11 @@ test("rollback of a skill with no backup never restores another skill with the s
     assert.equal(h.ok, false);
     assert.match(h.error, /skills[\\/]a[\\/]SKILL\.md/);
     assert.equal(fs.readFileSync(a, "utf8"), "my manual edit\n");
-    // the exact key still restores
+    // the exact key never overwrites the manual edit
+    assert.equal((await rollbackFile(pluginRoot, "skills/a/SKILL.md")).ok, false);
+    assert.equal(fs.readFileSync(a, "utf8"), "my manual edit\n");
+    // and restores once the file is what metamorph wrote
+    fs.writeFileSync(a, "written\n");
     assert.ok((await rollbackFile(pluginRoot, "skills/a/SKILL.md")).ok);
     assert.equal(fs.readFileSync(a, "utf8"), "orig\n");
   } finally {
@@ -303,7 +308,7 @@ test("migration keeps each entry's own bytes when two version dirs share an old-
       fs.mkdirSync(path.dirname(bak), { recursive: true });
       fs.writeFileSync(bak, bytes);
       fs.writeFileSync(path.join(dir, "backups", "manifest.json"), JSON.stringify({ entries: {
-        "CLAUDE.md": { originalPath: target, backupPath: bak, runId: run, timestamp: ts, writtenChecksum: "x", existed: true },
+        "CLAUDE.md": { originalPath: target, backupPath: bak, runId: run, timestamp: ts, writtenChecksum: sha256("CURRENT\n"), existed: true },
       } }));
     };
     mk(oldDir, "NEWER-BYTES\n", "2026-02-01T00:00:00Z", "run-new");
