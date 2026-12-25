@@ -263,3 +263,28 @@ test("rollback-run: an unexpected error on one file does not stop the others", (
     }`);
   assert.match(text, /boom/);
 });
+
+const sha = (bytes) => require("crypto").createHash("sha256").update(bytes).digest("hex");
+
+test("write: the record holds the checksum of the backup's bytes", (t) => {
+  // 0xff is not valid UTF-8: hashing the decoded text would give another checksum
+  const before = Buffer.concat([Buffer.from(OLD), Buffer.from([0xff, 0x0a])]);
+  const home = setup(t, before);
+  const [entry] = Object.values(home.entries());
+  assert.equal(entry.backupChecksum, sha(before));
+  assert.equal(entry.backupChecksum, sha(fs.readFileSync(entry.backupPath)));
+});
+
+test("write: a new file has no backup checksum", (t) => {
+  const home = setup(t, null);
+  assert.equal("backupChecksum" in Object.values(home.entries())[0], false);
+});
+
+test("write: a record without a backup checksum stays valid", (t) => {
+  const home = setup(t);
+  const manifest = JSON.parse(fs.readFileSync(home.manifestPath, "utf8"));
+  for (const entry of Object.values(manifest.entries)) delete entry.backupChecksum;
+  fs.writeFileSync(home.manifestPath, JSON.stringify(manifest));
+  home.write(home.file, OLD.replace("old text", "third text"));
+  assert.equal(Object.values(home.entries())[0].backupChecksum, sha(Buffer.from(NEW)));
+});

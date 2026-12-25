@@ -266,6 +266,7 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
         runId,
         timestamp: new Date().toISOString(),
         writtenChecksum: (0, security_js_1.sha256)(proposedContent),
+        ...(existed && { backupChecksum: (0, security_js_1.sha256)(currentBytes) }),
     };
     try {
         (0, atomicWrite_js_1.atomicWrite)(confined, proposedContent);
