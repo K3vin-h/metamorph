@@ -358,20 +358,34 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
         writtenChecksum: (0, security_js_1.sha256)(proposedContent),
     };
     // Again, right before the write: waiting for the lock and writing the backup took time
+    const changed = "The file changed while metamorph was waiting, so nothing was written";
     const late = (0, security_js_1.confinePath)(targetPath, allowedRoots) !== confined
         || !(0, permissions_js_1.checkWritePermission)(confined, config, claudeRoot, projectRoot).allowed
-        ? "The file changed while metamorph was waiting, so nothing was written"
+        ? changed
         : editRefusal(pluginRoot, [targetPath, confined]);
     if (late) {
         removeBackup(backupPath);
         return { ok: false, error: `${late}: ${confined}` };
     }
+    // shortcut: a save between this re-read and the rename is still lost; closing that needs a lock editors honor
+    const beforeRename = () => {
+        let now = null;
+        try {
+            now = fs.readFileSync(confined);
+        }
+        catch (err) {
+            if (!(0, hookErrors_js_1.isNodeError)(err, "ENOENT"))
+                throw err;
+        }
+        if (existed ? !now?.equals(currentBytes) : now !== null)
+            throw new Error(changed);
+    };
     try {
-        (0, atomicWrite_js_1.atomicWrite)(confined, proposedContent);
+        (0, atomicWrite_js_1.atomicWrite)(confined, proposedContent, { beforeRename });
     }
     catch (err) {
         removeBackup(backupPath);
-        return { ok: false, error: `Failed to write file: ${err}` };
+        return { ok: false, error: err.message === changed ? `${changed}: ${confined}` : `Failed to write file: ${err}` };
     }
     manifest.entries[relPath] = entry;
     if (legacyKey)

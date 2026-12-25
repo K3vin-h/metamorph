@@ -25,6 +25,7 @@ function atomicWrite(targetPath, content, opts = {}) {
         fs.fsyncSync(fd);
         fs.closeSync(fd);
         fd = undefined;
+        opts.beforeRename?.(); // may throw to leave the target as it is
         fs.renameSync(tmp, targetPath);
     }
     catch (err) {

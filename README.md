@@ -62,7 +62,7 @@ node <metamorph folder>/dist/index.js improve-list
 
 Run them from your project folder: that is how metamorph knows which project you mean. Give the full path to `dist/index.js` in the plugin folder; `improve-list` prints its own commands that way.
 
-From a clone, set `CLAUDE_PLUGIN_DATA` as above. **Rollback never overwrites a file that changed since metamorph wrote it**: it refuses and names the backup, so you can copy what you want by hand. `rollback-list` marks such files `DIVERGED`. All commands: [docs/configuration.md](docs/configuration.md#commands).
+From a clone, set `CLAUDE_PLUGIN_DATA` as above. **Rollback does not overwrite a file that changed since metamorph wrote it**: it refuses and names the backup, so you can copy what you want by hand (a save made in the very instant of replacing the file can still be lost). `rollback-list` marks such files `DIVERGED`. All commands: [docs/configuration.md](docs/configuration.md#commands).
 
 ## Privacy and safety
 

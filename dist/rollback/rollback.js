@@ -169,7 +169,13 @@ function rollbackFileLocked(pluginRoot, filePath, expect) {
     if (!(0, writer_js_1.belongs)(pluginRoot, relPath, entry)) {
         return { ok: false, error: `Restore rejected: the name, file and backup of this record do not belong together. The backup is kept: ${entry.backupPath}` };
     }
-    const backupBytes = fs.readFileSync(confinedBackup);
+    let backupBytes;
+    try {
+        backupBytes = fs.readFileSync(confinedBackup);
+    }
+    catch (err) {
+        return { ok: false, error: `Cannot read the backup ${confinedBackup}: ${err instanceof Error ? err.message : err}` };
+    }
     // Undo never overwrites anything but the exact bytes metamorph wrote: the rest is the user's
     let currentBytes = null;
     try {
@@ -180,14 +186,21 @@ function rollbackFileLocked(pluginRoot, filePath, expect) {
             return { ok: false, error: `Cannot read current file before restore: ${err instanceof Error ? err.message : err}` };
         }
     }
-    if (currentBytes === null || (0, security_js_1.sha256)(currentBytes) !== entry.writtenChecksum) {
-        return { ok: false, error: `Not restored: ${relPath} changed since metamorph wrote it, or its record can't tell. The backup is kept, so you can copy what you want from it by hand: ${confinedBackup}` };
-    }
-    try {
-        (0, atomicWrite_js_1.atomicWrite)(confinedTarget, backupBytes);
-    }
-    catch (err) {
-        return { ok: false, error: `Failed to restore: ${err}` };
+    const kept = `Not restored: ${relPath} changed since metamorph wrote it, or its record can't tell. The backup is kept, so you can copy what you want from it by hand: ${confinedBackup}`;
+    // Already equal to the backup (an earlier restore could not drop the record): nothing to write
+    if (!currentBytes?.equals(backupBytes)) {
+        if (currentBytes === null || (0, security_js_1.sha256)(currentBytes) !== entry.writtenChecksum)
+            return { ok: false, error: kept };
+        try {
+            // shortcut: a save between this re-read and the rename is still lost; closing that needs a lock editors honor
+            (0, atomicWrite_js_1.atomicWrite)(confinedTarget, backupBytes, { beforeRename: () => {
+                    if (!fs.existsSync(confinedTarget) || (0, security_js_1.sha256)(fs.readFileSync(confinedTarget)) !== entry.writtenChecksum)
+                        throw new Error(kept);
+                } });
+        }
+        catch (err) {
+            return { ok: false, error: err.message === kept ? kept : `Failed to restore: ${err}` };
+        }
     }
     delete manifest.entries[relPath];
     try {
@@ -231,7 +244,9 @@ async function rollbackRun(pluginRoot, runId, status = {}) {
             lines.push(`  SKIP ${relPath} — backup not found (may have been superseded)`);
             continue;
         }
-        const result = await rollbackFile(pluginRoot, relPath, { runId: entry.runId, backupPath: entry.backupPath });
+        // one file's failure must not hide the results of the others
+        const result = await rollbackFile(pluginRoot, relPath, { runId: entry.runId, backupPath: entry.backupPath })
+            .catch((err) => ({ ok: false, error: err instanceof Error ? err.message : String(err) }));
         if (result.ok) {
             lines.push(`  OK   ${relPath} — restored`);
         }
