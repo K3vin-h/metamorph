@@ -10,7 +10,7 @@ metamorph is a Claude Code plugin. `.claude-plugin/plugin.json` (with `marketpla
 
 ### Plugin root and data root
 
-Inside `dist/index.js` the plugin root is `CLAUDE_PLUGIN_ROOT`, or the parent of `dist/` when it is unset or empty. The `paths` subcommand prints the resolved roots as JSON.
+Inside `dist/index.js` the plugin root is decided once, by `resolvePluginRoot` in `dist/runtime.js`: `CLAUDE_PLUGIN_ROOT`, or the parent of `dist/` when it is unset, empty or refused (below). The `paths` subcommand prints the resolved roots as JSON.
 
 The data root is resolved by `resolveDataRoot` (below).
 
@@ -20,7 +20,8 @@ Every plugin faces the same problem: updating to a new version replaces the prog
 
 metamorph stores your data in a separate, stable folder that updates don't touch. The logic is in `dist/runtime.js`:
 
-- **`resolveDataRoot`** decides where the data folder is. It uses `CLAUDE_PLUGIN_DATA` when set, unless that is a relative path or lies inside the current project (a project's settings can set it): then it is ignored with one line on stderr, and the same holds for a `CLAUDE_PLUGIN_ROOT` there. The program's own folder and `~/.claude/plugins/` are never refused. Otherwise it derives it from the install path, translating the throwaway install location `plugins/cache/{publisher}/{name}/{version}/` into the permanent home `plugins/data/{publisher}-{name}/`. Outside a `cache` layout (for example a local checkout) the plugin folder itself is the data root.
+- **`resolveDataRoot`** decides where the data folder is. It uses `CLAUDE_PLUGIN_DATA` when set. Otherwise it derives it from the install path, translating the throwaway install location `plugins/cache/{publisher}/{name}/{version}/` into the permanent home `plugins/data/{publisher}-{name}/`. Outside a `cache` layout (for example a local checkout) the plugin folder itself is the data root.
+- **Folders named by the environment.** A project's settings can set environment variables, so `CLAUDE_PLUGIN_ROOT` and `CLAUDE_PLUGIN_DATA` are refused when they are relative or lie inside the current project (compared without regard to case, with links resolved). The program's own folder and `~/.claude/plugins/` are never refused. A project that is your home folder or lies above it does not count, so only relative values are refused there. "Home" is the account's home folder as the system reports it, not `HOME`: with a changed `HOME`, starting from that folder does not lift the rule. A refused `CLAUDE_PLUGIN_ROOT` is ignored with one line on stderr. A refused `CLAUDE_PLUGIN_DATA` stops the command with exit code 1, unless it names the folder that would be used anyway: going on with another folder would leave your settings and deny rules out.
 - **`ensurePersistentData`** runs at startup (for every command except `trace`, which writes nothing and also skips the error log). The first time, it copies settings and history from the plugin's own folder into the permanent folder — only files not already present (`copyPathIfMissing`), so it never overwrites newer data — and then writes a `.migrated` marker. With the marker present it does nothing, so a file you delete is not copied back. It never reads a neighbouring folder, so nothing is imported from another version or clone.
 
 `trace` uses the same data folder to find `config.jsonc`, and falls back to the plugin folder's copy, then to the defaults. It does not pick up settings left in an older version's folder either.
@@ -41,25 +42,27 @@ DATA=~/.claude/plugins/data/metamorph-metamorph
 
 **Follow these steps in order, settings first.** Any metamorph command pointed at `$OLD` writes into `$OLD`: a `.migrated` marker, and the shipped default `config.jsonc` if `$OLD` has none. Copied later, that default would replace your own settings, deny rules included.
 
-**1. Bring your old settings over, before you run anything.** This copies `$OLD/config.jsonc` only if it exists and differs from the shipped default, and keeps a backup of the one in `$DATA`:
+**1. Bring your old settings over, before you run anything.** This copies `$OLD/config.jsonc` only when `$DATA` has no settings of its own: no `config.jsonc`, or one identical to the new shipped default. Otherwise it changes nothing:
 
 ```sh
-if [ -f "$OLD/config.jsonc" ] && ! cmp -s "$OLD/config.jsonc" "$NEW/config.jsonc"; then
+if [ ! -f "$OLD/config.jsonc" ] || cmp -s "$OLD/config.jsonc" "$NEW/config.jsonc" || cmp -s "$OLD/config.jsonc" "$DATA/config.jsonc"; then
+  echo "No settings to copy from $OLD: $DATA is left as it is"
+elif [ ! -f "$DATA/config.jsonc" ] || cmp -s "$DATA/config.jsonc" "$NEW/config.jsonc"; then
   mkdir -p "$DATA"
-  [ -f "$DATA/config.jsonc" ] && cp "$DATA/config.jsonc" "$DATA/config.jsonc.$(date +%Y%m%d%H%M%S).bak"
   cp "$OLD/config.jsonc" "$DATA/config.jsonc"
 else
-  echo "No settings of your own in $OLD: $DATA is left as it is"
+  echo "Merge by hand what you want to keep from $OLD/config.jsonc into $DATA/config.jsonc"
 fi
 ```
 
-If `$DATA` already had settings of its own, compare the two files and merge by hand what you want to keep from the backup.
+The shipped default changed between versions, so an old default you never edited also differs from the new one. Do not merge it over newer settings.
 
-**2. Copy the backups, history and suggestions.** Backups are listed with their full path, so the list has to be rewritten. The list in `$DATA` is replaced only when it is missing or empty; files already in `$DATA` are not overwritten:
+**2. Copy the backups, history and suggestions.** Backups are listed with their full path, so the list has to be rewritten. The backups are copied only when `$DATA` has none: no list or an empty one, and no `.metamorph-bak` file. Files already in `$DATA` are not overwritten: where both folders have a suggestion or history file of the same name, the one in `$DATA` wins and the old one stays in `$OLD`.
 
 ```sh
-if [ -f "$DATA/backups/manifest.json" ] && ! grep -Eq '"entries": *\{\}' "$DATA/backups/manifest.json"; then
-  echo "$DATA already lists backups: restore the old ones with the commands in step 3"
+if { [ -f "$DATA/backups/manifest.json" ] && ! grep -Eq '"entries": *\{\}' "$DATA/backups/manifest.json"; } ||
+   [ -n "$(find "$DATA/backups" -name '*.metamorph-bak' 2>/dev/null)" ]; then
+  echo "$DATA already holds backups: restore the old ones with the commands in step 3"
 elif [ -f "$OLD/backups/manifest.json" ]; then
   mkdir -p "$DATA/backups"
   cp -Rn "$OLD/backups/." "$DATA/backups/"
@@ -71,7 +74,7 @@ for name in data suggestions; do
 done
 ```
 
-**3. Only if step 2 said `$DATA` already lists backups:** restore from the old folder without copying, from your project folder. These commands use the settings in `$OLD`, not those in `$DATA`:
+**3. Only if step 2 said `$DATA` already holds backups:** restore from the old folder without copying, from your project folder. These commands use the settings in `$OLD`, not those in `$DATA`:
 
 ```sh
 CLAUDE_PLUGIN_DATA="$OLD" node "$NEW/dist/index.js" rollback-list
