@@ -8,7 +8,7 @@ const path = require("path");
 const improver = require("../dist/improve/improver.js");
 const { writeWithBackup } = require("../dist/rollback/writer.js");
 const { rollbackFile, rollbackList, rollbackRun } = require("../dist/rollback/rollback.js");
-const { resolveProjectRoot } = require("../dist/permissions.js");
+const { resolveProjectRoot, isReadDenied, checkReadPermission } = require("../dist/permissions.js");
 const { mkTemp, rmTemp, mkPluginRoot, CLAUDEMD_CFG } = require("./_setup.js");
 
 const BEFORE = "# Notes\n\nbody\n";
@@ -259,3 +259,120 @@ for (const swapped of ["file", "folder"]) {
       assert.equal(read(victim), AFTER);
     }));
 }
+
+// ---- write.deny covers the project's CLAUDE.md ----
+
+const config = (over) => ({ ...CLAUDEMD_CFG, write: { ...CLAUDEMD_CFG.write, ...over } });
+const saveConfig = (fx, cfg) => fs.writeFileSync(path.join(fx.pluginRoot, "config.jsonc"), JSON.stringify(cfg));
+const targets = (claudeMd) => ({ ...CLAUDEMD_CFG.write.targets, claudeMd });
+
+for (const [name, layout] of [["ordinary", {}], ["linked project", { linkProject: true }]]) {
+  for (const glob of ["**/CLAUDE.md", ".claude/CLAUDE.md", ".claude/**"]) {
+    test(`${name}: deny ${glob} refuses improve, write and restore of the project file`, () =>
+      sandbox(layout, async (fx) => {
+        put(fx.local, BEFORE);
+        assert.equal((await write(fx, fx.local)).ok, true); // backup made before the rule was added
+        const cfg = config({ deny: [glob] });
+        saveConfig(fx, cfg);
+        const restore = await rollbackFile(fx.pluginRoot, fx.local);
+        assert.equal(restore.ok, false);
+        assert.match(restore.error, /deny-glob/);
+        const res = await writeWithBackup(fx.local, BEFORE, "run-2-b", cfg, fx.pluginRoot);
+        assert.match(res.error ?? "", /deny-glob/);
+        const prep = await improver.prepareImprove(fx.pluginRoot, fx.claudeRoot, "local");
+        assert.equal(prep.prepared.length, 0);
+        assert.equal(read(fx.local), AFTER);
+      }));
+  }
+}
+
+test("a bare CLAUDE.md deny rule still means the global file only", () => sandbox({}, async (fx) => {
+  put(fx.local, BEFORE);
+  put(fx.global, BEFORE);
+  const cfg = config({ deny: ["CLAUDE.md"] });
+  assert.equal((await writeWithBackup(fx.local, AFTER, "run-1-a", cfg, fx.pluginRoot)).ok, true);
+  assert.match((await writeWithBackup(fx.global, AFTER, "run-1-a", cfg, fx.pluginRoot)).error, /deny-glob/);
+}));
+
+// ---- a global file that is a link to the project's file stays uneditable ----
+
+for (const linked of ["folder", "file"]) {
+  for (const scope of ["local", "both"]) {
+    test(`scope ${scope}: global CLAUDE.md linked (${linked}) to the project's file is refused`, () =>
+      sandbox({}, async (fx) => {
+        put(fx.local, BEFORE);
+        if (linked === "folder") fs.symlinkSync(path.dirname(fx.local), fx.claudeRoot);
+        else {
+          fs.mkdirSync(fx.claudeRoot);
+          fs.symlinkSync(fx.local, fx.global);
+        }
+        const cfg = config({ targets: targets(scope) });
+        saveConfig(fx, cfg);
+        for (const target of [fx.local, fx.global]) {
+          assert.equal((await writeWithBackup(target, AFTER, "run-1-a", cfg, fx.pluginRoot)).ok, false, target);
+        }
+        const prep = await improver.prepareImprove(fx.pluginRoot, fx.claudeRoot, "local");
+        assert.equal(prep.prepared.length, 0);
+        assert.equal(read(fx.local), BEFORE);
+      }));
+  }
+}
+
+test("ordinary project that is the home folder keeps editing the global file", () => sandbox({}, async (fx) => {
+  process.env.CLAUDE_PROJECT_DIR = fx.home;
+  put(fx.global, BEFORE);
+  assert.equal((await write(fx, fx.global)).ok, true);
+}));
+
+// ---- improve refuses a CLAUDE.md that is a link to another file ----
+
+for (const [targetId, to] of [["local", "agent"], ["local", "global"], ["global", "agent"]]) {
+  test(`improve ${targetId}: CLAUDE.md linked to the ${to} file is refused`, () => sandbox({}, async (fx) => {
+    const dest = to === "agent" ? path.join(fx.claudeRoot, "agents", "demo.md") : fx.global;
+    put(dest, BEFORE);
+    put(fx[targetId], BEFORE);
+    const id = await prepareAndReview(fx, targetId);
+    fs.unlinkSync(fx[targetId]);
+    fs.symlinkSync(dest, fx[targetId]);
+    await assert.rejects(() => improver.approveImprovement(fx.pluginRoot, fx.claudeRoot, id));
+    const prep = await improver.prepareImprove(fx.pluginRoot, fx.claudeRoot, targetId);
+    assert.equal(prep.prepared.length, 0, JSON.stringify(prep.prepared));
+    assert.equal(read(dest), BEFORE);
+  }));
+}
+
+test("an agent file linked to another agent file stays editable", () => sandbox({ linkHome: true }, async (fx) => {
+  const dest = path.join(fx.claudeRoot, "agents", "demo.md");
+  put(dest, BEFORE);
+  const link = path.join(fx.claudeRoot, "agents", "alias.md");
+  fs.symlinkSync(dest, link);
+  assert.equal((await write(fx, link)).ok, true);
+  assert.equal(read(dest), AFTER);
+}));
+
+// ---- read deny rules still match behind a link ----
+
+const DENY = ["skills/private/**"];
+const SECRET = path.join("skills", "private", "SKILL.md");
+const OPEN = path.join("skills", "open", "SKILL.md");
+
+for (const [name, layout] of LAYOUTS) {
+  test(`${name}: read deny rules match the real and the given path`, () => sandbox(layout, async (fx) => {
+    for (const rel of [SECRET, OPEN]) put(path.join(fx.claudeRoot, rel), BEFORE);
+    for (const root of [fx.claudeRoot, path.join(fx.real.home, ".claude")]) {
+      assert.equal(isReadDenied(path.join(root, SECRET), DENY, fx.claudeRoot), true, root);
+      assert.equal(checkReadPermission(path.join(root, SECRET), DENY, fx.claudeRoot), false, root);
+      assert.equal(isReadDenied(path.join(root, OPEN), DENY, fx.claudeRoot), false, root);
+      assert.equal(checkReadPermission(path.join(root, OPEN), DENY, fx.claudeRoot), true, root);
+    }
+    assert.equal(checkReadPermission(path.join(fx.real.outside, OPEN), DENY, fx.claudeRoot), false);
+  }));
+}
+
+test("a linked .claude folder: read deny rules match its real path", () => sandbox({}, async (fx) => {
+  const dotfiles = path.join(fx.real.outside, "claude");
+  put(path.join(dotfiles, SECRET), BEFORE);
+  fs.symlinkSync(dotfiles, fx.claudeRoot);
+  assert.equal(isReadDenied(path.join(dotfiles, SECRET), DENY, fx.claudeRoot), true);
+  assert.equal(checkReadPermission(path.join(dotfiles, SECRET), DENY, fx.claudeRoot), false);
+}));

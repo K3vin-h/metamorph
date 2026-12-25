@@ -46,6 +46,7 @@ Even for a path inside the allowed folders, metamorph checks whether *that speci
 
 - `path-traversal` — the path still contains a `..` trick.
 - `outside-root` — the file isn't under `~/.claude` (and isn't an approved project-local `CLAUDE.md`).
+- `linked-file` — the global `CLAUDE.md` is a link to the project's file; neither is edited through it.
 - `category-disabled` — edits are turned off for that category (`agents`, `skills`, or `claudeMd`) in your settings.
 - `deny-glob` — the file matches a "never write" pattern.
 - `allow-glob-missing` — an "only write these" list is defined and this file isn't on it.

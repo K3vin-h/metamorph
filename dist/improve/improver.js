@@ -91,7 +91,7 @@ function resolveClaudeMdPath(id, claudeRoot) {
     const normalized = id === "claudemd" ? "global" : id;
     if (normalized === "global") {
         const displayPath = "CLAUDE.md";
-        const absolutePath = path.join(claudeRoot, displayPath);
+        const absolutePath = path.join((0, permissions_js_1.realClaudeRoot)(claudeRoot), displayPath);
         return {
             id: "global",
             displayPath,
@@ -118,6 +118,8 @@ function resolveClaudeMdPath(id, claudeRoot) {
     }
     return { error: `Unknown CLAUDE.md target: ${id}` };
 }
+// Only the two CLAUDE.md targets have no profile; their absolutePath is the literal file under a real root
+const isLinkedClaudeMd = (resolved, confined) => resolved.profile === null && confined !== resolved.absolutePath;
 function resolveTarget(targetId, analysis, claudeRoot) {
     if (CLAUDE_MD_IDS.has(targetId)) {
         return resolveClaudeMdPath(targetId, claudeRoot);
@@ -217,6 +219,9 @@ function validateTargetFile(resolved, config, claudeRoot) {
             id: resolved.id,
             reason: `Target path is outside allowed directories (${resolved.host} host): ${resolved.displayPath}`,
         };
+    }
+    if (isLinkedClaudeMd(resolved, confined)) {
+        return { id: resolved.id, reason: `${resolved.displayPath} is a link to another file` };
     }
     if (!isEditableCategory(confined, claudeRoot)) {
         return {
@@ -629,6 +634,9 @@ function loadApplied(pluginRoot, claudeRoot, id) {
     }
     if (confinedTarget !== rec.targetPath) {
         throw new Error("Suggestion record does not match its target; re-run prepare.");
+    }
+    if (isLinkedClaudeMd(resolved, confinedTarget)) {
+        throw new Error(`${visible(resolved.displayPath)} is a link to another file`);
     }
     if (!isEditableCategory(confinedTarget, claudeRoot)) {
         throw new Error(`Target is not an agent, skill or CLAUDE.md file: ${visible(confinedTarget)}`);

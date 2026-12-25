@@ -109,6 +109,14 @@ function realClaudeRoot(claudeRoot) {
         return claudeRoot;
     }
 }
+function realOr(p) {
+    try {
+        return fs.realpathSync(p);
+    }
+    catch {
+        return p;
+    }
+}
 function getCategory(resolvedPath, claudeRoot) {
     const rel = path.relative(realClaudeRoot(claudeRoot), resolvedPath);
     if (rel.startsWith("agents" + path.sep) || rel === "agents")
@@ -132,9 +140,15 @@ function claudeMdScopeAllowed(resolvedPath, config, claudeRoot, projectRoot) {
     if (projectRoot) {
         const localPath = localClaudeMdPath(projectRoot);
         if (path.resolve(resolvedPath) === path.resolve(localPath)) {
-            if (scope === "local" || scope === "both")
-                return { allowed: true, reason: "ok" };
-            return { allowed: false, reason: "category-disabled" };
+            if (scope !== "local" && scope !== "both")
+                return { allowed: false, reason: "category-disabled" };
+            // This is not the global path, so a match here means the global file is a link to this one
+            if (realOr(globalPath) === path.resolve(resolvedPath))
+                return { allowed: false, reason: "linked-file" };
+            // Deny rules name this file by its path in the project; it is usually outside ~/.claude
+            if (config.write.deny.some((glob) => matchGlob(glob, ".claude/CLAUDE.md")))
+                return { allowed: false, reason: "deny-glob" };
+            return { allowed: true, reason: "ok" };
         }
     }
     return null;
@@ -197,15 +211,17 @@ function normalizeForDeny(filePath, claudeRoot, platform = process.platform) {
 }
 // The ONE deny-glob check (glob only, no claudeRoot confinement): fail closed, case-folded on darwin/win32.
 function isReadDenied(filePath, denyGlobs, claudeRoot, platform = process.platform) {
-    const candidate = normalizeForDeny(filePath, claudeRoot, platform);
-    if (candidate === null)
-        return true;
     const fold = platform === "darwin" || platform === "win32";
-    return (denyGlobs ?? []).some((glob) => matchGlob(fold ? glob.toLowerCase() : glob, candidate));
+    // The path may be given through a link or already resolved, so every form of the root is tried
+    const roots = new Set([claudeRoot, realClaudeRoot(claudeRoot), realOr(claudeRoot)]);
+    return [...roots].some((root) => {
+        const candidate = normalizeForDeny(filePath, root, platform);
+        return candidate === null
+            || (denyGlobs ?? []).some((glob) => matchGlob(fold ? glob.toLowerCase() : glob, candidate));
+    });
 }
 function checkReadPermission(filePath, denyGlobs, claudeRoot, platform = process.platform) {
-    const rel = path.relative(claudeRoot, filePath);
-    if (rel.startsWith(".."))
+    if ([claudeRoot, realClaudeRoot(claudeRoot)].every((root) => path.relative(root, filePath).startsWith("..")))
         return false;
     return !isReadDenied(filePath, denyGlobs, claudeRoot, platform);
 }
