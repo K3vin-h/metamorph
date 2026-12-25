@@ -475,7 +475,7 @@ test("unknown warnings and agents left out are said", async () => {
     assert.match(agent("List the routes").textContent, /warnings unknown/);
     cell("result").click();
     assert.match(callout().textContent, /List the routes[^]*warnings unknown/);
-    assert.match(root().textContent, /1 agent left out: its ID reads the same as another agent's\./);
+    assert.match(root().textContent, /1 agent left out: its ID reads the same as another agent's or can't be read\./);
 });
 
 test("the agent list and the timeline scroll by keyboard and show that they scroll", async () => {

@@ -73,7 +73,7 @@
         return [...byId.values()];
     }
 
-    // Agents whose ID reads the same as another's; agentsOf keeps one of them.
+    // Agents whose ID can't be read, or reads the same as another's (agentsOf keeps one of those).
     const leftOut = (overview) => (Array.isArray(overview?.agents) ? overview.agents.length : 0)
         - agentsOf(overview).length;
 

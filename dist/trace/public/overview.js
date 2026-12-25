@@ -159,7 +159,7 @@
         const given = Array.isArray(data.notices) ? data.notices : [];
         const left = chip.leftOut(data);
         const notices = (left ? [`${plural(left, "agent")} left out: ${left === 1 ? "its ID reads" : "their IDs read"} ` +
-            "the same as another agent's."] : []).concat(given).map((n) => chip.text(n, 300)).filter(Boolean);
+            "the same as another agent's or can't be read."] : []).concat(given).map((n) => chip.text(n, 300)).filter(Boolean);
         const noticeBox = notices.length > 0 && scrolls(el("div", "ov-notices muted",
             el("ul", "ov-list", ...notices.slice(0, MAX_NOTICES).map((n) => el("li", "ov-notice", n))),
             notices.length > MAX_NOTICES && note(`${count(notices.length - MAX_NOTICES)} more not listed.`)), "Notices");
