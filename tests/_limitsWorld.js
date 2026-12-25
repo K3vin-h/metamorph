@@ -22,7 +22,8 @@ function world(run) {
             fs.writeFileSync(at(file), typeof value === "string" ? value : JSON.stringify(value));
         },
         load: (more = {}) => loadLimits({ dataRoot: at("data"), pluginRoot: at("plugin"), folders: [at("repo")],
-            sessionId: ID, root: at("home/.claude"), home: at("home"), managedDir: at("managed"), profileDirs: [], ...more }),
+            sessionId: ID, root: at("home/.claude"), home: at("home"), managedDir: at("managed"), profileDirs: [],
+            windowsDir: at("windows"), ...more }),
     };
     const done = () => rmTemp(top);
     let result;

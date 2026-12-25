@@ -106,12 +106,14 @@ function nameToken(source) {
     if (parts.every((p) => p.char !== undefined))
         return parts.map((p) => p.char).join("");
     return parts.map(({ star, any, set, not, char }) => star ? STAR : any ? () => true
-        : set ? (x) => not !== inSet(set, x) : (x) => x === char);
+        : set ? (x, budget) => (spend(budget, set.length), not !== inSet(set, x)) : (x) => x === char); // a set is read through
 }
-const sameChar = (token, c) => token(c);
+const sameChar = (token, c, budget) => token(c, budget);
 const sameName = (token, name, budget) => typeof token === "string" ? token === name.text
     : matchRun(token, name.chars, sameChar, budget);
-const toTokens = (names) => names.map((n) => n === "**" ? STAR : nameToken(n));
+// git reads "***/" as "**/", so a run of stars is any number of folders: that hides more
+const MANY_STARS = /^\*{3,}$/;
+const toTokens = (names) => names.map((n) => n === "**" || MANY_STARS.test(n) ? STAR : nameToken(n));
 const ANY_NAME = nameToken("*");
 
 // ---------------------------------------------------------------- the forms of a name
@@ -129,7 +131,7 @@ const namesOf = (file) => file.split("/").filter(Boolean);
 function readPath(file, budget = newBudget()) {
     const names = namesOf(file);
     let cased;
-    return { names, budget, size: names.length, folded: formsOf(file, fold).map(asNames),
+    return { budget, size: names.length, folded: formsOf(file, fold).map(asNames),
         exact: () => cased ??= formsOf(file, exact).map(asNames) };
 }
 
@@ -153,11 +155,16 @@ function targetOf(place) {
 
 // Follows a path one name at a time, as the system does: ".." after a link starts from where the link leads, and a
 // link still counts when its target is gone. Each reader remembers what it saw. Throws when it can't look.
-function linkReader() {
+// budget: of characters, for all paths together. Past it every path throws, and budget.left stays below zero.
+function linkReader(budget) {
     const seen = new Map();
-    return (file) => {
-        if (file.length > MAX_PATH)
+    const read = (file) => {
+        if (file.length > MAX_PATH) {
+            // Under a budget this spends it all: a crafted rule costs time here before any walking.
+            if (budget)
+                budget.left = -1;
             throw new Error("the path is too long");
+        }
         const left = file.split("/").reverse();
         let at = "/";
         let isGone = false; // then so is everything in it
@@ -166,6 +173,8 @@ function linkReader() {
             if (name === "" || name === ".")
                 continue;
             const next = name === ".." ? path.dirname(at) : `${at === "/" ? "" : at}/${name}`;
+            if (budget)
+                spend(budget, next.length); // each step reads the whole path so far
             // Looking at a network folder can mount it.
             const isKnown = name === ".." || isGone || at === "/net" || at.startsWith("/net/");
             if (!isKnown && !seen.has(next))
@@ -184,6 +193,8 @@ function linkReader() {
         }
         return at;
     };
+    read.isSpent = () => budget !== undefined && budget.left < 0;
+    return read;
 }
 
 const hasDots = (file) => /(?:^|\/)\.\.(?:\/|$)/.test(file);
@@ -193,9 +204,12 @@ const hasDots = (file) => /(?:^|\/)\.\.(?:\/|$)/.test(file);
 const placesOf = (file, realOf = linkReader()) =>
     [...new Set([path.resolve(file), realOf(file), ...(hasDots(file) ? [realOf(path.resolve(file))] : [])])];
 
-// The same for a list. A path that can't be followed stands for itself.
+// The same for a list. A path that can't be followed stands for itself. Once the reader is spent the list is empty:
+// whoever gave it a budget must then hide everything.
 function withReal(files, realOf = linkReader()) {
     return [...new Set(files.flatMap((f) => {
+        if (realOf.isSpent())
+            return [];
         try {
             return placesOf(f, realOf);
         }
@@ -210,24 +224,27 @@ function withReal(files, realOf = linkReader()) {
 // shortcut: a wildcard misses a link deeper down or after the first 1,000 entries of all folders, walk them if that matters
 function linksIn(folders, patterns, realOf) {
     const found = new Map();
-    const add = (link) => {
+    const add = (folder, name) => {
+        if (realOf.isSpent())
+            return; // even joining the names costs time
+        const link = path.join(folder, name);
         const [real] = withReal([link], realOf).slice(-1);
-        if (real !== link)
+        if (real !== undefined && real !== link)
             found.set(link, foldedNames(real));
     };
-    const starts = patterns.filter((p) => !/^[!/~]/.test(p)).map((p) => literalStart(p).join("/")).filter(Boolean);
+    const starts = [...new Set(patterns.filter((p) => !/^[!/~]/.test(p)).map((p) => literalStart(p).join("/")).filter(Boolean))];
     const real = folders.map((f) => withReal([f], realOf)).flatMap((places) => places.length > 1 ? places.slice(1) : places);
     let left = MAX_ENTRIES;
     for (const folder of new Set(real)) {
-        starts.forEach((start) => add(path.join(folder, start)));
-        if (left === 0 || folder === "/net" || folder.startsWith("/net/"))
+        starts.forEach((start) => add(folder, start));
+        if (left === 0 || realOf.isSpent() || folder === "/net" || folder.startsWith("/net/"))
             continue;
         let dir;
         try {
             dir = fs.opendirSync(folder);
             for (let entry; left > 0 && (entry = dir.readSync()) !== null; left--) {
                 if (entry.isSymbolicLink())
-                    add(path.join(folder, entry.name));
+                    add(folder, entry.name);
             }
         }
         catch {
@@ -247,7 +264,7 @@ function linksIn(folders, patterns, realOf) {
 function isUsableException(pattern) {
     const rest = pattern.slice(1).replace(/^\.\//, "");
     return !/^(?:\/\/|~)/.test(rest)
-        && rest.replace(/^\//, "").split("/").every((n) => n !== "" && n !== "." && n !== ".." && !isOdd(n));
+        && rest.replace(/^\//, "").split("/").every((n) => n !== "" && n !== "." && n !== ".." && !MANY_STARS.test(n) && !isOdd(n));
 }
 
 const isEverything = (pattern) => /^\*{0,2}$/.test(pattern);
@@ -294,8 +311,8 @@ const fits = (forms, file, start, end = file.size) => file.folded.some(fit(forms
 const fitsExactly = (forms, file, start, end) => file.exact().every(fit(forms, file.budget, start, end));
 
 // One deny or ask list of one settings source. slash: the folders "/x" starts from, null when they are not known.
-// anyCase: the session's folders are compared without case, as on a Mac disk.
-function compileList(rules, { slash, folders, home, realOf = linkReader(), anyCase = process.platform === "darwin" }) {
+// The session's folders are compared without case: a Mac disk and a Windows disk under WSL ignore it.
+function compileList(rules, { slash, folders, home, realOf = linkReader() }) {
     if (rules.length > MAX_RULES)
         return { unclear: true, matches: () => true };
     const fixed = [];
@@ -332,7 +349,7 @@ function compileList(rules, { slash, folders, home, realOf = linkReader(), anyCa
                 listing: isInner ? forms.map((t) => t.slice(0, -1)) : null });
         }
     }
-    const bases = relative.length > 0 ? withReal(folders, realOf).map(anyCase ? foldedNames : namesOf) : [];
+    const bases = relative.length > 0 ? withReal(folders, realOf).map(foldedNames) : [];
     const hasException = relative.some((r) => r.isException);
     // As in gitignore, the last rule that matches decides, and nothing in a blocked folder can be reopened.
     const isBlocked = (file, skip) => {
@@ -352,15 +369,16 @@ function compileList(rules, { slash, folders, home, realOf = linkReader(), anyCa
         return false;
     };
     const all = rules.some((r) => r.pattern === null);
+    const compared = fixed.reduce((sum, { base }) => sum + 3 + base.length, 0);
     const matches = (given) => {
         if (all)
             return true;
         const file = typeof given === "string" ? readPath(given) : given;
         const folded = file.folded[0].map((n) => n.text);
-        spend(file.budget, 4 * fixed.length); // each compares several names
+        spend(file.budget, compared); // each rule compares its base name by name
         return fixed.some(({ base, forms }) => startsWith(folded, base)
             && fits(forms, file, base.length))
-            || bases.some((base) => startsWith(anyCase ? folded : file.names, base) && isBlocked(file, base.length));
+            || bases.some((base) => startsWith(folded, base) && isBlocked(file, base.length));
     };
     return { unclear: rules.some((r) => r.unclear), matches };
 }

@@ -283,13 +283,18 @@ Limits = {
   checkout or the live rules are missing, logs stay open and `contents` is false: file contents and tool results are
   withheld, and a notice says why. `evidence` is false when a settings file can't be used.
   Settings behind a link that leads nowhere count as unusable, not as absent. More than 500 folders, 500 rule sources or
-  10,000 folder and rule pairs also close every log.
+  10,000 folder and rule pairs also close every log, as do rules of more than 200,000 characters together and folders
+  and rules that take too long to follow. A path that takes too many comparisons counts as covered.
+- **WSL:** `wslInheritsWindowsSettings` lets Claude Code take the Windows host's policy. metamorph does not read it: when
+  `/mnt/c/Program Files/ClaudeCode` holds managed settings and no live rules are known, everything is closed. A policy
+  only in the Windows registry, or a Windows drive mounted elsewhere than `/mnt/c`, is not seen.
 - **Paths:** `withholds`, `mayOpenLog` and `mayEdit` take a path as the log has it. They expand `~/`, try a relative path
   in every folder of the session, and follow links, also for files that are gone. `link/../x` counts both as the system
   reads it and as a tool that tidies it first: pass paths as the log has them, do not resolve them.
 - **Rules:** one with a parameter, such as `Read(file_path:…)`, is unclear and closes everything. A search tool denied
   without a path (`Grep`) hides nothing. A rule about a link in a session folder also covers where the link leads. For a
-  wildcard, only links among the first 1,000 direct entries of all folders together are found.
+  wildcard, only links among the first 1,000 direct entries of all folders together are found. Session folders are
+  compared without case. Three or more stars in a row stand for any number of folders.
 - `saveLiveRules` stores only deny and ask rules about files.
 - **Not read:** the `sandbox.filesystem` settings. They limit what sandboxed commands may read, not what logs may show.
 - `trace.exclude.projects` holds full folder paths (`/…` or `~/…`, no `*`) and includes their worktrees. While any
@@ -298,7 +303,7 @@ Limits = {
 - A `Limits` object answers from one moment: it remembers rules, links and answers. Make a new one on every refresh and
   right before opening a log, and open the log straight after `mayOpenLog` says yes.
 - `loadLimits` also accepts `root` (another config folder to take the user rules from; a write uses it), and `env`, `home`,
-  `managedDir` and `profileDirs` for tests.
+  `managedDir`, `profileDirs` and `windowsDir` for tests.
 - `editsOnly: true` is for a write, which reads no transcript: metamorph's own settings (`read.transcripts`,
   `read.denyGlobs`, `trace.exclude`) are not read, so there is no `excludesAgent` or `excludesSession`. Claude Code's
   rules count as usual, and `mayEdit` does not apply metamorph's built-in secret-file names.

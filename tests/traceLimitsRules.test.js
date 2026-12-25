@@ -159,11 +159,10 @@ test("L2: a sigma or an accent next to a wildcard still matches", () => {
     assert.equal(reads(["*.txt", "!cafe*"], "/work/app/caf\u00e9.txt"), true, "one that fits a single form does not reopen");
 });
 
-test("L3: on a Mac disk the case of the session's folder does not matter", () => {
-    const list = (anyCase) => compileList([parseRule("Read(notes/**)")], { slash: [], folders: ["/work/App"], home: "/home/k", anyCase });
-    assert.equal(list(true).matches("/work/APP/notes/a"), true);
-    assert.equal(list(true).matches("/work/other/notes/a"), false);
-    assert.equal(list(false).matches("/work/APP/notes/a"), false);
+test("L3: the case of the session's folder does not matter, as on a Mac disk or a Windows disk under WSL", () => {
+    const list = compileList([parseRule("Read(notes/**)")], { slash: [], folders: ["/work/App"], home: "/home/k" });
+    assert.equal(list.matches("/work/APP/notes/a"), true);
+    assert.equal(list.matches("/work/other/notes/a"), false);
 });
 
 // Processor time, so that a busy machine does not matter. Without the guards these take many seconds or never end.

@@ -14,6 +14,12 @@ const MANAGED_DIR = process.platform === "darwin" ? "/Library/Application Suppor
 const PROFILE = "com.anthropic.claudecode.plist";
 const MAX_FOLDERS = 500; // that rules can start from, and sources they can come from
 const MAX_PAIRS = 10000; // of such a folder and a rule about files
+const MAX_RULE_TEXT = 200000; // characters, in all rules about files together
+const MAX_WALK = 1e8; // characters read while following the folders and rules, under a second
+// A WSL session can inherit the policy of the Windows host (wslInheritsWindowsSettings).
+// shortcut: a policy only in the Windows registry, or a drive not mounted at /mnt/c, is not seen
+const WINDOWS_DIR = "/mnt/c/Program Files/ClaudeCode";
+const WINDOWS_FILES = ["managed-settings.json", "managed-settings.d"];
 
 // These close the logs too: a rule that can't be read may be about them.
 const CLOSES_LOGS = ["user", "project", "local", "rule", "many", "managed", "profile", "config"];
@@ -181,7 +187,7 @@ const checker = (lists, readPlaces) => remember((file) => {
 // Throws when transcript reading is off or metamorph's own config is broken: then nothing is opened at all.
 // editsOnly is for a write: it reads no transcript, so only Claude Code's rules count, not metamorph's own settings.
 function loadLimits({ dataRoot, pluginRoot, folders, sessionId, live, isCurrent = false, env = process.env,
-    home = os.homedir(), root, managedDir = MANAGED_DIR, profileDirs, editsOnly = false }) {
+    home = os.homedir(), root, managedDir = MANAGED_DIR, profileDirs, windowsDir = WINDOWS_DIR, editsOnly = false }) {
     const why = new Set();
     if (root === undefined && env.CLAUDE_CONFIG_DIR && !path.isAbsolute(env.CLAUDE_CONFIG_DIR))
         why.add("config");
@@ -250,7 +256,8 @@ function loadLimits({ dataRoot, pluginRoot, folders, sessionId, live, isCurrent 
     }
     const profiles = profileDirs ?? (process.platform === "darwin"
         ? ["/Library/Managed Preferences", path.join("/Library/Managed Preferences", os.userInfo().username)] : []);
-    if (known.length === 0 && profiles.some((dir) => !isAbsent(path.join(dir, PROFILE))))
+    const unread = [...profiles.map((dir) => path.join(dir, PROFILE)), ...WINDOWS_FILES.map((name) => path.join(windowsDir, name))];
+    if (known.length === 0 && unread.some((file) => !isAbsent(file)))
         why.add("profile");
 
     // A relative extra folder starts at the session's folder.
@@ -258,12 +265,14 @@ function loadLimits({ dataRoot, pluginRoot, folders, sessionId, live, isCurrent 
         ...added.map(expand).flatMap((d) => path.isAbsolute(d) ? [d] : places.map((p) => `${p}/${d}`))])];
     // Every rule is followed from every folder, so thousands of both would take minutes.
     const allRules = sources.flatMap((s) => s.rules);
-    if (inside.length > MAX_FOLDERS || sources.length > MAX_FOLDERS || inside.length * allRules.length > MAX_PAIRS) {
+    if (inside.length > MAX_FOLDERS || sources.length > MAX_FOLDERS || inside.length * allRules.length > MAX_PAIRS
+        || allRules.reduce((sum, r) => sum + r.given.rule.length, 0) > MAX_RULE_TEXT) {
         why.add("many");
         inside.length = 0;
         sources.length = 0;
     }
-    const realOf = linkReader();
+    const walking = { left: MAX_WALK };
+    const realOf = linkReader(walking);
     // An exception only reaches the rules of its own source and list.
     const compile = (behaviors, isWanted) => sources.flatMap(({ rules, slash }) => behaviors.flatMap((behavior) => {
         const list = rules.filter((r) => r.given.behavior === behavior && isWanted(r));
@@ -274,10 +283,15 @@ function loadLimits({ dataRoot, pluginRoot, folders, sessionId, live, isCurrent 
         why.add("rule");
     // A rule that is unclear closes everything, so links no longer matter.
     const links = why.has("rule") ? [] : linksIn(inside, allRules.map((r) => r.pattern).filter(Boolean), realOf);
-    const readPlaces = pathReader({ inside, links, expand, realOf });
+    const editLists = compile(["deny", "ask"], (r) => r.edits);
+    // A rule or folder that was not followed to the end may be about anything.
+    if (walking.left < 0)
+        why.add("many");
+    // No budget from here: one path at a time, each at most MAX_PATH long.
+    const readPlaces = pathReader({ inside, links, expand, realOf: linkReader() });
     const isReadCovered = checker(read, readPlaces);
     // An edit Claude Code would ask about is not one metamorph may make by itself.
-    const isEditCovered = checker(compile(["deny", "ask"], (r) => r.edits), readPlaces);
+    const isEditCovered = checker(editLists, readPlaces);
 
     const contents = why.size === 0;
     const isClosed = CLOSES_LOGS.some((key) => why.has(key));
