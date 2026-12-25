@@ -146,7 +146,7 @@ function isSameDir(a, b) {
     if (x && y)
         return x.dev === y.dev && x.ino === y.ino;
     try {
-        return path.resolve(a) === path.resolve(b);
+        return realLocation(path.resolve(a)) === realLocation(path.resolve(b));
     }
     catch {
         return false; // a relative name and the working directory is gone
@@ -188,12 +188,27 @@ function isPartOfProject(dir) {
     }
     return false;
 }
+// The hosts' own folders for installed plugins and their data. `marketplaces` beside them holds others' repositories.
+// Compared as written: a link from a project into one of these must not count.
+function isPluginStore(spelled) {
+    return [".claude", ".cursor", ".codex"].some((host) => ["data", "cache"].some((part) => {
+        const dir = path.join(os.homedir(), host, "plugins", part);
+        return [dir, realLocation(dir)].some((store) => spelled.startsWith(store + path.sep));
+    }));
+}
 // Why a folder taken from the environment must not be used, or null.
 function refusal(value) {
     if (!path.isAbsolute(value))
         return "it is a relative path";
     if (isLinkLoop(value))
         return "it is a loop of links";
+    const spelled = path.resolve(value);
+    if (isPluginStore(spelled))
+        return null;
+    // Every step of the path as written counts: a link in the project can point elsewhere.
+    const steps = [spelled];
+    while (path.dirname(steps[0]) !== steps[0])
+        steps.unshift(path.dirname(steps[0]));
     // All are checked: a project's settings can set these variables too (names as in resolveProjectRoot).
     let cwd = workingDirectory();
     // A shell standing in the data folder itself is not a project.
@@ -206,7 +221,7 @@ function refusal(value) {
         cwd,
     ].filter((dir) => dir && dir.trim());
     // A "project" at or above the home folder would cover the user's own folders.
-    return projects.some((dir) => !isInside(os.homedir(), dir) && isInside(value, dir))
+    return projects.some((dir) => !isInside(os.homedir(), dir) && steps.some((step) => isInside(step, dir)))
         ? INSIDE_PROJECT
         : null;
 }
@@ -226,7 +241,7 @@ function resolvePluginRoot() {
     // Keep the value's spelling (linked and cache installs), unless it would derive a data folder in the project.
     const spelled = path.resolve(path.isAbsolute(value) ? value : OWN_ROOT);
     const data = defaultDataRoot(spelled);
-    return isSameDir(spelled, OWN_ROOT) && (data === spelled || !refusal(data)) ? spelled : OWN_ROOT;
+    return isSameDir(spelled, OWN_ROOT) && !refusal(spelled) && !refusal(data) ? spelled : OWN_ROOT;
 }
 function defaultDataRoot(pluginRoot) {
     // Auto-discover: plugins/cache/{publisher}/{name}/{version}/ → plugins/data/{publisher}-{name}/
@@ -250,11 +265,11 @@ function resolveDataRoot(pluginRoot) {
     if (isSameDir(explicit, fallback))
         return path.resolve(fallback);
     const reason = refusal(explicit);
-    const allowed = !reason || (reason === INSIDE_PROJECT &&
-        isInside(explicit, path.join(os.homedir(), ".claude", "plugins")));
     // Never fall back silently: that would run with other settings than the ones asked for.
-    if (!allowed)
-        throw new Error(`metamorph: refusing data folder ${JSON.stringify(explicit)} from ${name} because ${reason}`);
+    if (reason) {
+        const advice = reason === INSIDE_PROJECT ? "; start from another folder, or move the data folder" : "";
+        throw new Error(`metamorph: refusing data folder ${JSON.stringify(explicit)} from ${name} because ${reason}${advice}`);
+    }
     return path.resolve(explicit);
 }
 const isValidEntry = (e) => e && typeof e === "object" && typeof e.originalPath === "string" && typeof e.runId === "string" &&

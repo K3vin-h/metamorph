@@ -39,7 +39,7 @@ All notable changes to this project are documented here, following [Keep a Chang
 
 ### Fixed
 
-- Folders from environment variables, which a project's settings can set, are checked: only the program's own plugin folder is used, a relative data folder or one inside the current project is refused with an error, and a clone no longer imports settings or backups from the folders beside it.
+- Folders from environment variables, which a project's settings can set, are checked: metamorph reads only its own plugin folder, a relative data folder or one reached through the current project is refused with an error, and a clone no longer imports settings or backups from the folders beside it.
 - Session Trace withholds a token split by `__` or `:` in hook names, `<command-name>` tags, types, denial kinds and API error values, and more split forms in tool and skill names (a stray `_` beside the separator, a token holding `__`).
 - Session Trace hides a skill list that quotes a denied file however its content is nested, and lists no shell-command paths for a withheld step.
 - Session Trace no longer scrubs a call's title again for every error, denial or context part of that call, and bounds the name checks per session, so a crafted log cannot stall it that way.

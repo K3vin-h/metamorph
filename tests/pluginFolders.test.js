@@ -156,7 +156,7 @@ test("ordinary absolute folders outside the project are kept", (t) => {
   assert.equal(result.stderr, "");
 });
 
-test("below ~/.claude/plugins and the default folder are allowed inside the project", (t) => {
+test("plugin data below ~/.claude/plugins and the default folder are allowed inside the project", (t) => {
   const box = sandbox(t);
   const cwd = path.join(box.home, ".claude");
   const other = path.join(cwd, "plugins", "data", "other");
@@ -293,7 +293,8 @@ test("the program's own folder keeps the spelling of a link to it", (t) => {
   fs.symlinkSync(clone, link);
   for (const cwd of [box.project, path.join(box.home, ".cursor")]) {
     const result = run(box, { CURSOR_PLUGIN_ROOT: link }, { cwd, program: clone });
-    assert.equal(paths(result).pluginRoot, link);
+    // from ~/.cursor the link is part of the "project", so the real name of the same folder is used
+    assert.equal(paths(result).pluginRoot, cwd === box.project ? link : clone);
     assert.equal(result.stderr, "");
   }
 });
@@ -367,4 +368,76 @@ test("a shell standing in the data folder or in ~/.claude keeps working", (t) =>
   for (const value of [box.project, box.planted]) {
     assertRefused(box, run(box, { PLUGIN_DATA: value }, { cwd: value }), value, /inside the current project/);
   }
+});
+
+test("a link in the project to the program's own folder cannot choose the data folder", (t) => {
+  const box = sandbox(t);
+  fs.symlinkSync(box.plugin, path.join(box.project, "lnk"));
+  const values = [path.join(box.project, "lnk"), ...(process.platform === "linux" ? ["/proc/self/cwd/lnk"] : [])];
+  for (const value of values) {
+    const out = paths(run(box, { CLAUDE_PLUGIN_ROOT: value }));
+    assert.equal(out.pluginRoot, box.plugin);
+    assert.equal(out.dataRoot, box.data);
+  }
+});
+
+test("a data folder given as a link in the project is refused, wherever it points today", (t) => {
+  const box = sandbox(t);
+  const outside = path.join(box.top, "outside");
+  fs.mkdirSync(outside);
+  const link = path.join(box.project, "lnk");
+  fs.symlinkSync(outside, link);
+  for (const value of [link, path.join(link, "sub")]) {
+    assertRefused(box, run(box, { PLUGIN_DATA: value }), value, /inside the current project/);
+  }
+});
+
+test("a version folder that is a link to a clone keeps the user's settings from ~/.claude", (t) => {
+  const box = sandbox(t);
+  const clone = copyPlugin(path.join(box.home, "code", "metamorph"));
+  fs.rmSync(box.plugin, { recursive: true });
+  fs.symlinkSync(clone, box.plugin);
+  const cwd = path.join(box.home, ".claude");
+  const env = { CLAUDE_PLUGIN_ROOT: box.plugin, CLAUDE_PROJECT_DIR: cwd };
+  assert.equal(paths(run(box, env, { cwd, program: clone })).dataRoot, box.data);
+});
+
+test("home behind a link works before ~/.claude/plugins exists", (t) => {
+  const box = sandbox(t);
+  const home = path.join(box.top, "homelink");
+  fs.symlinkSync(box.home, home);
+  const clone = copyPlugin(path.join(box.top, "opt", "metamorph"));
+  fs.rmSync(path.join(box.home, ".claude", "plugins"), { recursive: true });
+  fs.mkdirSync(path.join(box.home, ".claude"), { recursive: true });
+  const data = path.join(home, ".claude", "plugins", "data", "metamorph-inline");
+  const env = { HOME: home, CLAUDE_PLUGIN_ROOT: clone, CLAUDE_PLUGIN_DATA: data, CLAUDE_PROJECT_DIR: path.join(home, ".claude") };
+  const cwd = path.join(box.home, ".claude");
+  assert.equal(paths(run(box, env, { cwd, program: clone })).dataRoot, data);
+});
+
+for (const host of [".claude", ".cursor", ".codex"]) {
+  test(`only data and cache below ~/${host}/plugins are accepted inside the project`, (t) => {
+    const box = sandbox(t);
+    const cwd = path.join(box.home, host);
+    fs.mkdirSync(cwd, { recursive: true });
+    for (const part of ["data", "cache"]) {
+      const value = path.join(cwd, "plugins", part, "other");
+      assert.equal(paths(run(box, { PLUGIN_DATA: value }, { cwd })).dataRoot, value);
+    }
+    const market = path.join(cwd, "plugins", "marketplaces", "evil");
+    const value = path.join(market, "mm");
+    write(path.join(value, "config.jsonc"), PLANTED);
+    const result = run(box, { PLUGIN_DATA: value }, { cwd: market });
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /inside the current project/);
+  });
+}
+
+test("a refused data folder says what to do", (t) => {
+  const box = sandbox(t);
+  const cwd = path.join(box.home, ".claude");
+  const value = path.join(cwd, "my-data");
+  const result = run(box, { PLUGIN_DATA: value }, { cwd });
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /start from another folder, or move the data folder/);
 });

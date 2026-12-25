@@ -622,7 +622,7 @@ test("paths root precedence is CLAUDE > PLUGIN > CURSOR > CODEX and empty values
     const run = (extra) => {
       const env = { ...process.env, HOME: home, ...extra };
       for (const k of ["CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT", "CURSOR_PLUGIN_ROOT", "CODEX_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA", "PLUGIN_DATA", "CURSOR_PLUGIN_DATA", "CODEX_PLUGIN_DATA"]) if (!(k in extra)) delete env[k];
-      const r = spawnSync(process.execPath, [path.join(REPO, "dist", "index.js"), "paths"], { env, encoding: "utf8" });
+      const r = spawnSync(process.execPath, [path.join(REPO, "dist", "index.js"), "paths"], { cwd: home, env, encoding: "utf8" }); // started in the checkout, the links would lead into the "project"
       assert.equal(r.status, 0, r.stderr);
       return JSON.parse(r.stdout).pluginRoot;
     };
