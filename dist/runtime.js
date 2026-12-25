@@ -202,10 +202,14 @@ function homeDir() {
 }
 function isPluginStore(spelled) {
     const home = homeDir();
-    return home !== null && [".claude", ".cursor", ".codex"].some((host) => ["data", "cache"].some((part) => {
-        const dir = path.join(home, host, "plugins", part);
+    if (home === null)
+        return false;
+    const stores = [".claude", ".cursor", ".codex"].flatMap((host) => [`${host}/plugins/data`, `${host}/plugins/cache`]);
+    // The last two are where setup-cursor and setup-codex put their link.
+    return [...stores, ".cursor/plugins/local", ".agents/plugins"].some((part) => {
+        const dir = path.join(home, part);
         return [dir, realLocation(dir)].some((store) => spelled.startsWith(store + path.sep));
-    }));
+    });
 }
 // Why a folder taken from the environment must not be used, or null.
 function refusal(value) {

@@ -293,8 +293,7 @@ test("the program's own folder keeps the spelling of a link to it", (t) => {
   fs.symlinkSync(clone, link);
   for (const cwd of [box.project, path.join(box.home, ".cursor")]) {
     const result = run(box, { CURSOR_PLUGIN_ROOT: link }, { cwd, program: clone });
-    // from ~/.cursor the link is part of the "project", so the real name of the same folder is used
-    assert.equal(paths(result).pluginRoot, cwd === box.project ? link : clone);
+    assert.equal(paths(result).pluginRoot, link); // also from ~/.cursor: setup's own link
     assert.equal(result.stderr, "");
   }
 });
@@ -456,3 +455,27 @@ test("no home folder to ask for does not break the folder checks", (t) => {
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.trim(), own);
 });
+
+for (const [name, where, host] of [
+  ["CURSOR_PLUGIN_ROOT", [".cursor", "plugins", "local"], ".cursor"],
+  ["CODEX_PLUGIN_ROOT", [".agents", "plugins"], ".agents"],
+]) {
+  test(`the link setup made under ~/${host} keeps the data folder it had, wherever the shell stands`, (t) => {
+    const box = sandbox(t);
+    // the host's folder lives in a dotfiles repository
+    const dotfiles = path.join(box.home, "dotfiles");
+    fs.mkdirSync(path.join(dotfiles, ".claude"), { recursive: true });
+    fs.mkdirSync(path.join(dotfiles, host));
+    fs.symlinkSync(path.join(dotfiles, host), path.join(box.home, host));
+    const link = path.join(box.home, ...where, "metamorph");
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.symlinkSync(box.plugin, link);
+    for (const cwd of [path.join(box.home, host), dotfiles, box.project]) {
+      const result = run(box, { [name]: link }, { cwd });
+      const out = paths(result);
+      assert.equal(out.pluginRoot, link, cwd);
+      assert.equal(out.dataRoot, link, cwd);
+      assert.equal(result.stderr, "");
+    }
+  });
+}
