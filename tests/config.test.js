@@ -599,3 +599,28 @@ test("M6: config-write does not replace exclusions it can't read", () => {
     }
   });
 });
+
+test("trace.names is true unless it is set to false, and config-set changes it", () => {
+  assert.equal(DEFAULTS.trace.names, true);
+  assert.equal(mergeWithDefaults({}).trace.names, true);
+  assert.equal(mergeWithDefaults({ trace: { names: false } }).trace.names, false);
+  withCustomConfig((root, file) => {
+    fs.writeFileSync(file, "{}", "utf8");
+    setConfigValue(root, "trace.names", "false");
+    assert.equal(loadConfig(root).trace.names, false);
+    setConfigValue(root, "warmupSessions", "3");
+    assert.equal(loadConfig(root).trace.names, false);
+    setConfigValue(root, "trace.names", "true");
+    assert.equal(loadConfig(root).trace.names, true);
+    assert.throws(() => setConfigValue(root, "trace.names", "no"), /trace\.names/);
+  });
+});
+
+test("a trace.names that is not true or false is refused", () => {
+  withCustomConfig((root, file) => {
+    fs.writeFileSync(file, '{"trace":{"names":"private-value"}}', "utf8");
+    const says = (err) => err.message.startsWith("trace.names in ") && err.message.includes("true or false") && !err.message.includes("private");
+    assert.throws(() => setConfigValue(root, "warmupSessions", "3"), says);
+    assert.throws(() => assertValidPayload({ trace: { names: 0 } }), says);
+  });
+});

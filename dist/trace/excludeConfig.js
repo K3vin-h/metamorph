@@ -1,5 +1,5 @@
 "use strict";
-// The shape of trace.exclude in config.jsonc: what the user hid from the trace. A value that could never match is refused: it would hide nothing, and say nothing.
+// The shape of trace in config.jsonc: what the user hid from the trace, and whether own names are shown. An exclusion that could never match is refused: it would hide nothing, and say nothing.
 const { isObject } = require("./requests.js");
 
 const MAX_EXCLUDES = 200;
@@ -16,8 +16,10 @@ const hasOnly = (value, keys) => isObject(value) && Object.keys(value).every((ke
 function excludeProblem(trace) {
     if (trace === undefined)
         return null;
-    if (!hasOnly(trace, ["exclude"]))
-        return ["trace", "an object with only exclude in it"];
+    if (!hasOnly(trace, ["exclude", "names"]))
+        return ["trace", "an object with only exclude and names in it"];
+    if (trace.names !== undefined && typeof trace.names !== "boolean")
+        return ["trace.names", "true or false"];
     if (trace.exclude === undefined)
         return null;
     if (!hasOnly(trace.exclude, Object.keys(EXCLUDES)))
