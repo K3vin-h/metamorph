@@ -1,0 +1,763 @@
+"use strict";
+// Every sentence, label and duration of the page, the pane and the terminal. Runs in Node and as a plain
+// browser script. Never changes its input.
+(() => {
+    const UNKNOWN = "unknown";
+    const PAGE = 8;
+    const GONE = "What you opened is no longer in the session.";
+    const WAITING = ["Agent", "Task", "AskUserQuestion", "ExitPlanMode"]; // their time is not their own
+    const BASE = { view: "agents", agent: null, part: "", step: 0, measure: "time", only: "", at: 0 };
+    const PARTS = [["Tools", "cells"], ["Context", "rails"], ["Files", "lines"], ["Skills", "frames"], ["Errors", "cells"], ["Checks", "lines"]];
+    const EDITS = ["Edit", "MultiEdit", "Write", "NotebookEdit"];
+    const DID = {
+        Grep: "Searched text", Glob: "Searched for files", LS: "Listed files", WebFetch: "Asked a web address",
+        WebSearch: "Searched the web", AskUserQuestion: "Asked you a question", ExitPlanMode: "Showed you its plan",
+    };
+
+    const flameApi = () => globalThis.metamorphFlame || require("./flame.js");
+
+    // ---- numbers in words ----
+
+    function spent(ms) {
+        if (ms === null || ms === undefined)
+            return UNKNOWN;
+        if (ms < 1000)
+            return "under 1 s";
+        if (Math.round(ms / 1000) < 60)
+            return `${Math.round(ms / 1000)} s`;
+        if (Math.round(ms / 6000) < 600)
+            return `${Math.round(ms / 6000) / 10} min`;
+        const minutes = Math.round(ms / 60000);
+        const over = minutes % 60;
+        return `${Math.floor(minutes / 60)} h${over ? ` ${over} min` : ""}`;
+    }
+    const at = (ms) => ms !== null && ms < 1000 ? "start" : spent(ms);
+    function amount({ ms, about, missing }) {
+        if (ms === null || ms === undefined)
+            return UNKNOWN;
+        if (about)
+            return `about ${spent(ms)}${missing ? ", some time unknown" : ""}`;
+        return missing ? `at least ${spent(ms)}` : spent(ms);
+    }
+    function short(n) {
+        if (!Number.isFinite(n) || n < 0)
+            return UNKNOWN;
+        if (n < 1000)
+            return String(n);
+        const units = ["k", "M", "G", "T"];
+        let of = n / 1000;
+        let unit = 0;
+        while (Number(of.toFixed(1)) >= 1000 && unit < units.length - 1) {
+            of /= 1000;
+            unit++;
+        }
+        return of.toFixed(1).replace(/\.0$/, "") + units[unit];
+    }
+    const plural = (n, word) => n === 1 ? word : word.endsWith("y") ? `${word.slice(0, -1)}ies` : `${word}s`;
+    const many = (n, word) => `${short(n)} ${plural(n, word)}`;
+    const percent = (share) => share === null || share === undefined ? null
+        : share > 0 && share < 0.01 ? "under 1%" : `${Math.round(share * 100)}%`;
+    function modelWords(model) {
+        const newer = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?!\d)/.exec(model || "");
+        const older = /^claude-(\d+)(?:-(\d{1,2}))?-([a-z]+)/.exec(model || "");
+        const [name, major, minor] = newer ? newer.slice(1) : older ? [older[3], older[1], older[2]] : [];
+        return name ? `${name[0].toUpperCase()}${name.slice(1)} ${major}${minor ? `.${minor}` : ""}` : null;
+    }
+
+    const times = (n) => n === 1 ? "once" : n === 2 ? "twice" : `${n} times`;
+    const andList = (list) => list.length < 2 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
+    const total = (values) => values.reduce((a, b) => a + b, 0);
+    // A count over several agents: unknown parts make it "at least", never 0.
+    function counted(values) {
+        const list = values.filter((v) => v !== null);
+        if (values.length && !list.length)
+            return UNKNOWN;
+        return `${list.length < values.length ? "at least " : ""}${short(total(list))}`;
+    }
+    const num = (value, label) => ({ value: String(value), label });
+    const stateOf = (state, o) => ({ ...BASE, measure: state.measure, ...o });
+    const rowOf = (overview, id) => overview.agents.find((a) => a.id === id) || null;
+    const nameOf = (overview, id) => (rowOf(overview, id) || {}).name || "an agent";
+    const callsOf = (row) => row.tools ? total(row.tools.map((t) => t.calls)) : null;
+    const failedOf = (row) => row.errors ? row.errors.length : null;
+    const tokensOf = (row) => row.tokens ? row.tokens.input + row.tokens.cacheWrite + row.tokens.output : null;
+    const timeOf = (row) => row.time ? amount({ ms: row.time.work, about: row.time.about, missing: row.time.missing }) : UNKNOWN;
+    const worked = (row) => row.time && row.time.work === 0 && !row.time.missing ? "no work" : timeOf(row);
+
+    // ---- steps ----
+
+    function didOf(step, overview, agentId) {
+        const file = step.files[0] ? `file ${step.files[0].file}` : "a file";
+        let did;
+        if (step.type === "prompt") {
+            const parent = agentId === "main" ? null : rowOf(overview, (rowOf(overview, agentId) || {}).parentId);
+            did = agentId === "main" ? "You sent a prompt" : step.turn > 0 ? "Got a message"
+                : parent ? `Got its task from ${parent.name}` : "Got its task";
+        }
+        else if (step.type === "notice")
+            did = "Got a notice";
+        else if (step.type === "reply")
+            did = "Thought and replied";
+        else if (step.type === "error")
+            did = "The API gave an error";
+        else if (step.type === "summary")
+            did = "Its context was summarized";
+        else if (step.type === "subagent")
+            did = step.agent === "hidden" ? "Started an agent that isn't shown"
+                : step.agent && rowOf(overview, step.agent) ? `Started ${nameOf(overview, step.agent)}` : "Started an agent";
+        else if (step.type === "skill")
+            did = step.skill && step.skill !== "name not shown" ? `Used the skill ${step.skill}` : "Used a skill";
+        else if (step.tool === "Bash")
+            did = step.command || "Ran a command";
+        else if (EDITS.includes(step.tool))
+            did = `Edited ${file}`;
+        else if (step.tool === "Read" || step.tool === "NotebookRead")
+            did = `Read ${file}`;
+        else
+            did = DID[step.tool] || `Used ${step.tool}`;
+        return did + (step.outcome === "failed" ? ", failed" : step.outcome === "denied" ? ", not allowed" : "");
+    }
+
+    const timed = (s) => s.ms !== null && !WAITING.includes(s.tool);
+    const sameCheck = (same) => (s) => s.checks.some((c) => c.same === same);
+
+    // Sentences 5 to 9: only for a step with exactly one check.
+    function checkWords(s, before, after) {
+        if (s.checks.length !== 1)
+            return null;
+        const { same, ok } = s.checks[0];
+        const okOf = (step) => step.checks.find((c) => c.same === same).ok;
+        if (ok === false) {
+            const next = after.find(sameCheck(same));
+            if (!next)
+                return "It did not try again.";
+            const then = okOf(next) === false ? "which failed too" : okOf(next) === true ? "which passed" : "result unknown";
+            return `It tried again in step ${next.n}, ${then}.`;
+        }
+        if (ok === true) {
+            const earlier = before.filter(sameCheck(same)).reverse();
+            if (!earlier.length)
+                return "Passed the first time.";
+            const stop = earlier.findIndex((step) => okOf(step) !== false);
+            const failed = stop < 0 ? earlier.length : stop;
+            return failed ? `Passed after ${failed} failed ${plural(failed, "try")}.` : null;
+        }
+        const isOpen = s.end === "running" || s.background || s.end === "guessed" || (s.ms === null && s.start !== null);
+        return isOpen ? null : "The result of this check is unknown.";
+    }
+
+    function startedWords(s, overview) {
+        const row = s.type === "subagent" && s.agent !== "hidden" ? rowOf(overview, s.agent) : null;
+        if (!row)
+            return null;
+        if (!row.time)
+            return `How long ${row.name} worked is unknown.`;
+        const failed = failedOf(row);
+        const how = failed === null ? "" : `, with ${failed ? many(failed, "failed call") : "no failed calls"}`;
+        return `${row.name} worked for ${timeOf(row)}${how}.`;
+    }
+
+    function lengthWords(s, steps, name) {
+        if (!timed(s))
+            return null;
+        const others = steps.filter((o) => o !== s && timed(o));
+        if (others.length >= 2 && others.every((o) => o.ms < s.ms))
+            return `This was the longest step of ${name}.`;
+        const isReply = s.type === "reply";
+        if (s.ms < 5000 || (!isReply && !s.tool))
+            return null;
+        const peers = others.filter((o) => isReply ? o.type === "reply" : o.tool === s.tool).map((o) => o.ms).sort((a, b) => a - b);
+        const median = peers[Math.floor((peers.length - 1) / 2)];
+        if (peers.length < 3 || !median || s.ms < 1.5 * median)
+            return null;
+        return `That is ${(s.ms / median).toFixed(1)} times as long as its usual ${isReply ? "reply" : `${s.tool} step`}.`;
+    }
+
+    function fileWords(s, steps) {
+        if (s.files.length !== 1)
+            return null;
+        const { file, action } = s.files[0];
+        const uses = steps.filter((o) => o.files.some((f) => f.file === file && f.action === action)).map((o) => o.n);
+        if (uses.length < 2)
+            return null;
+        const where = uses.length > 6 ? `${uses.slice(0, 6).join(", ")} and ${uses.length - 6} more` : andList(uses);
+        return `This file was ${action === "edited" ? "edited" : "read"} ${uses.length} times, in steps ${where}.`;
+    }
+
+    function meaning(trace, n, overview) {
+        const steps = trace.steps || [];
+        const i = steps.findIndex((s) => s.n === n);
+        if (i < 0)
+            return [];
+        const s = steps[i];
+        const before = steps.slice(0, i);
+        const after = steps.slice(i + 1);
+        const isCall = s.outcome !== null;
+        const said = [];
+        if (s.outcome === "denied")
+            said.push("It was not allowed, so it did not run.");
+        if (s.end === "running")
+            said.push("It is still running.");
+        if (s.background && s.type !== "subagent")
+            said.push("It went on in the background. That time isn't measured.");
+        if (isCall && s.end === "guessed")
+            said.push("Its result isn't in the log, so its length is a guess.");
+        else if (isCall && s.ms === null && s.start !== null && s.agent !== "hidden" && s.outcome !== "denied")
+            said.push("Its result isn't in the log, so its length is unknown.");
+        said.push(checkWords(s, before, after));
+        if (s.outcome === "failed" && !s.checks.length) {
+            const next = after.find((o) => o.tool === s.tool);
+            const then = next && { failed: " It failed too.", ok: " It worked.", denied: " It was not allowed." }[next.outcome];
+            said.push(next ? `The next ${s.tool} call was step ${next.n}.${then || ""}` : `No other ${s.tool} call came after it.`);
+        }
+        said.push(startedWords(s, overview), lengthWords(s, steps, nameOf(overview, trace.agent)), fileWords(s, steps));
+        if (s.type === "prompt") {
+            const end = after.findIndex((o) => o.type === "prompt");
+            const followed = end < 0 ? after.length : end;
+            if (followed)
+                said.push(`${many(followed, "step")} followed.`);
+        }
+        const shown = said.filter(Boolean).slice(0, 2);
+        if (shown.length)
+            return shown;
+        const isUntimed = s.ms === null && s.start === null && s.agent !== "hidden" && (s.type === "reply" || isCall);
+        return [isUntimed ? "When this happened isn't known." : "Nothing unusual about this one."];
+    }
+
+    function bits(trace, n) {
+        const s = (trace.steps || []).find((step) => step.n === n);
+        if (!s)
+            return [];
+        const out = [];
+        const add = (label, value) => out.push({ label, value });
+        if (s.start !== null)
+            add("at", at(s.start));
+        if (s.program)
+            add("with", s.program);
+        const { added = null, removed = null, read = null } = s.lines || {};
+        if (added !== null || removed !== null)
+            add("lines", [added === null ? null : `+${added}`, removed === null ? null : `−${removed}`].filter(Boolean).join(" "));
+        else if (read !== null)
+            add("lines", String(read));
+        const request = (trace.requests || []).find((r) => r.n === s.request);
+        if (request && request.context !== null)
+            add("context", short(request.context));
+        return out;
+    }
+
+    // A timeline link names a segment, not a bar: the view finds the bar with barOf.
+    function links(trace, n, overview) {
+        const steps = trace.steps || [];
+        const s = steps.find((step) => step.n === n);
+        if (!s)
+            return [];
+        const out = [];
+        const add = (label, go) => out.push({ label, go: stateOf(BASE, go) });
+        if (s.agent && rowOf(overview, s.agent))
+            add(`Open ${nameOf(overview, s.agent)}`, { agent: s.agent });
+        const sharing = steps.filter((o) => o !== s && o.files.some((f) => s.files.some((mine) => mine.file === f.file)));
+        const same = sharing.find((o) => o.n > n) || sharing[0];
+        if (same)
+            add(`Step ${same.n}, same file`, { view: "steps", agent: trace.agent, step: same.n });
+        if (s.segment !== null && !WAITING.includes(s.tool))
+            add("See it in Timeline", { view: "timeline", agent: trace.agent, part: `${trace.agent}@${s.segment}`, step: n });
+        return out;
+    }
+
+    // ---- the six parts of one agent ----
+
+    function partLine(name, row) {
+        if (name === "Context") {
+            if (row.requests === 0)
+                return "none";
+            return row.context === null ? UNKNOWN : `${short(row.context)} tokens at the end`;
+        }
+        const list = { Tools: row.tools, Files: row.files, Skills: row.skills, Errors: row.errors, Checks: row.checks }[name];
+        if (!list)
+            return UNKNOWN;
+        if (name === "Tools") {
+            const calls = callsOf(row);
+            const most = list.reduce((best, t) => !best || t.calls > best.calls ? t : best, null);
+            return calls ? `${many(calls, "call")}, mostly ${most.tool}` : "none";
+        }
+        if (!list.length)
+            return "none";
+        if (name === "Files")
+            return many(list.length, "file");
+        if (name === "Skills") {
+            const first = list.slice(0, 3).map((s) => s.skill).join(", ");
+            return list.length > 3 ? `${first} and ${list.length - 3} more` : first;
+        }
+        if (name === "Errors") {
+            const calls = list.filter((e) => e.tool !== null).length;
+            const api = list.length - calls;
+            return [calls ? `${many(calls, "call")} failed` : "", api ? many(api, "API error") : ""].filter(Boolean).join(", ");
+        }
+        return `${list.filter((c) => c.ok === true).length} of ${list.length} passed`;
+    }
+    const partsOf = (row) => PARTS.map(([key, kind]) => {
+        const value = partLine(key, row);
+        return { key, name: key, value, kind, isBad: key === "Errors" && Boolean(row.errors && row.errors.length), isEmpty: value === "none" };
+    });
+
+    // ---- what each click shows ----
+
+    const infoRow = (key, label, o) => ({ key, label, text: "", end: "", bar: null, tone: "plain", go: null, ...o });
+    const details = (title, sub, o) => ({ title, sub, nums: [], rows: [], more: [], note: "", back: null, ...o });
+    const backTo = (state, label, o) => ({ label, go: stateOf(state, o) });
+
+    // At most 8 rows: one agent's go on in Steps, those of several agents page in place.
+    function paged(d, state, owner) {
+        const all = d.rows.length;
+        if (all <= PAGE)
+            return d;
+        if (owner) {
+            d.rows = d.rows.slice(0, PAGE);
+            d.more = [{ label: `${all - PAGE} more in Steps.`, go: stateOf(state, { view: "steps", agent: owner }) }];
+            return d;
+        }
+        const from = Math.min(state.at, all - 1);
+        const to = (at) => stateOf(state, { view: state.view, agent: state.agent, part: state.part, at });
+        d.rows = d.rows.slice(from, from + PAGE);
+        if (from > 0)
+            d.more.push({ label: `Previous ${PAGE}`, go: to(Math.max(0, from - PAGE)) });
+        if (from + PAGE < all)
+            d.more.push({ label: `Next ${Math.min(PAGE, all - from - PAGE)} of ${all}`, go: to(from + PAGE) });
+        return d;
+    }
+
+    function sessionNotes(overview) {
+        const notes = [];
+        if (overview.time.work > overview.time.clock)
+            notes.push("Work is longer than clock time because agents ran at once.");
+        if (overview.background > 0)
+            notes.push("Background time isn't counted.");
+        if (overview.hidden > 0)
+            notes.push(`without ${many(overview.hidden, "hidden agent")}`);
+        return notes.join(" ");
+    }
+    const clockNums = ({ time }) => [
+        num(amount({ ms: time.work, about: time.about, missing: time.missing }), "of work"),
+        num(amount({ ms: time.clock, about: time.about, missing: time.missing }), "of clock time"),
+    ];
+
+    function agentSentence(overview, row) {
+        const said = [];
+        if (modelWords(row.model))
+            said.push(`${modelWords(row.model)}.`);
+        if (row.id === "main") {
+            const started = overview.agents.filter((a) => a.parentId === "main").length;
+            if (started)
+                said.push(`Started ${many(started, "agent")}.`);
+        }
+        else if (rowOf(overview, row.parentId)) {
+            const when = row.start === null ? "" : ` at ${at(row.start)}`;
+            said.push(`Started by ${nameOf(overview, row.parentId)}${when}.`);
+        }
+        return said.join(" ");
+    }
+
+    function agentRows(overview, ids, state) {
+        const rows = overview.agents.filter((a) => ids.includes(a.id));
+        const all = total(rows.map((a) => a.time ? a.time.work : 0));
+        return rows.map((a) => {
+            const work = worked(a);
+            return infoRow(a.id, a.name, {
+                end: failedOf(a) ? `${work}, ${failedOf(a)} failed` : work,
+                bar: a.time && all ? a.time.work / all : null,
+                tone: failedOf(a) ? "bad" : "plain", go: stateOf(state, { agent: a.id }),
+            });
+        });
+    }
+
+    // All agents, or a shared block opened by its path of block keys.
+    function sessionDetails({ flame, overview, most }, state) {
+        let block = null;
+        let only = null;
+        const path = [];
+        for (const key of state.part ? state.part.split("/") : []) {
+            const found = flameApi().agentsOf(flame, overview, { most, only }).find((b) => b.key === key);
+            if (!found || found.agents.length < 2)
+                break;
+            block = found;
+            only = found.agents;
+            path.push(key);
+        }
+        const ids = only || overview.agents.map((a) => a.id);
+        const rows = overview.agents.filter((a) => ids.includes(a.id));
+        const calls = num(counted(rows.map(callsOf)), "tool calls");
+        const failed = num(counted(rows.map(failedOf)), "failed");
+        const shown = agentRows(overview, ids, state);
+        if (!block)
+            return details(many(ids.length, "agent"), "Pick one to see what it did.", {
+                nums: [...clockNums(overview), calls, failed], rows: shown, note: sessionNotes(overview),
+            });
+        return details(block.label, "Pick one to see what it did.", {
+            nums: [num(amount({ ms: block.value, about: block.about, missing: block.missing }), "of work"), calls, failed],
+            rows: shown, back: backTo(state, "All agents", { part: path.slice(0, -1).join("/") }),
+        });
+    }
+
+    function agentDetails({ overview }, state, row) {
+        return details(row.name, agentSentence(overview, row), {
+            nums: [num(worked(row), "worked"), num(short(callsOf(row)), "tool calls"), num(short(failedOf(row)), "failed"),
+                num(short(tokensOf(row)), "new tokens")],
+            rows: partsOf(row).map((p) => infoRow(p.key, p.name, {
+                end: p.value, tone: p.isBad ? "bad" : "plain", go: stateOf(state, { agent: row.id, part: p.key }),
+            })),
+            back: backTo(state, "All agents", {}),
+        });
+    }
+
+    // What one agent's part holds: [sentence, numbers, rows, note].
+    function partContent({ flame, trace }, state, row) {
+        const mine = trace && trace.agent === row.id ? trace.steps || [] : [];
+        const toStep = (step) => step === undefined ? null : stateOf(state, { view: "steps", agent: row.id, step });
+        const usedBy = `Used by ${row.name}.`;
+        const when = (start) => start === null ? "" : `at ${at(start)}`;
+        if (state.part === "Tools") {
+            const tools = row.tools || [];
+            const segments = (flame.agents.find((a) => a.id === row.id) || {}).segments || [];
+            const own = total(tools.map((t) => t.own));
+            const work = row.time ? row.time.work : 0;
+            const line = (key, calls, word, ms, step) => {
+                const about = segments.some((s) => s.end !== "known" && (key === "model" ? s.doing === "model" : s.doing === "tool" && s.tool === key));
+                return infoRow(key, key, {
+                    end: `${many(calls, word)}, ${amount({ ms, about })}`,
+                    bar: ms !== null && work ? ms / work : null, go: toStep(step),
+                });
+            };
+            const firstOf = (test) => (mine.find(test) || {}).n;
+            const rows = !row.tools ? [] : [
+                line("model", row.requests, "reply", row.time ? work - own : null, firstOf((s) => s.type === "reply")),
+                ...tools.map((t) => line(t.tool, t.calls, "call", row.time ? t.own : null, firstOf((s) => s.tool === t.tool))),
+            ];
+            return [usedBy, [
+                num(short(callsOf(row)), "calls"),
+                num(row.tools && row.time ? amount({ ms: own, about: row.time.about, missing: row.time.missing }) : UNKNOWN, "in tools"),
+                num(row.tools ? short(total(tools.map((t) => t.failed))) : UNKNOWN, "failed"),
+            ], rows, "Bars show the share of the time this agent worked."];
+        }
+        if (state.part === "Context") {
+            // The line of growth is drawn by the view, from row.contexts.
+            const counts = [["cacheRead", "Read from cache"], ["cacheWrite", "Written to cache"], ["output", "Written by the model"], ["input", "New input"]];
+            return [`How much ${row.name} had in mind at each request.`,
+                [num(short(row.context), "at the end"), num(short(row.requests), "requests")],
+                counts.map(([key, label]) => infoRow(key, label, { end: row.tokens ? `${short(row.tokens[key])} tokens` : UNKNOWN })), ""];
+        }
+        if (state.part === "Files") {
+            const files = row.files || [];
+            const notes = [];
+            if (files.some((f) => f.label === "inferred"))
+                notes.push("The list may be incomplete.");
+            notes.push("File names stay hidden while metamorph shows facts only.");
+            return [usedBy, [num(row.files ? files.length : UNKNOWN, row.files && files.length === 1 ? "file" : "files")],
+                files.map((f) => infoRow(`file ${f.file}`, `file ${f.file}`, {
+                    text: [f.read ? `read ${times(f.read)}` : "", f.edited ? `edited ${times(f.edited)}` : ""].filter(Boolean).join(", "),
+                    end: `first in step ${f.first}`, go: toStep(f.first),
+                })), notes.join(" ")];
+        }
+        if (state.part === "Skills") {
+            const skills = row.skills || [];
+            return [usedBy, [num(row.skills ? skills.length : UNKNOWN, row.skills && skills.length === 1 ? "skill used" : "skills used")],
+                skills.map((s) => infoRow(s.skill, s.skill, { text: times(s.uses), end: `first in step ${s.first}`, go: toStep(s.first) })), ""];
+        }
+        if (state.part === "Errors") {
+            const errors = row.errors || [];
+            const failed = row.errors ? errors.filter((e) => e.tool !== null).length : null;
+            const calls = callsOf(row);
+            const nums = [num(short(failed), "failed")];
+            if (calls && failed !== null)
+                nums.push(num(percent(failed / calls), "of all calls"));
+            return [`Calls of ${row.name} that failed.`, nums, errors.map((e) => infoRow(`${row.id}/${e.n}`, `Step ${e.n}`, {
+                text: e.tool === null ? "API error" : `${e.tool} failed`, end: when(e.start), tone: "bad", go: toStep(e.n),
+            })), ""];
+        }
+        const checks = row.checks || [];
+        const count = (ok) => row.checks ? checks.filter((c) => c.ok === ok).length : UNKNOWN;
+        const nums = [num(count(true), "passed"), num(count(false), "failed")];
+        if (row.checks && count(null))
+            nums.push(num(count(null), "result unknown"));
+        return [`Tests, builds and lint runs by ${row.name}.`, nums, checks.map((c) => infoRow(`${row.id}/${c.n}`, `Step ${c.n}`, {
+            text: `${c.kind} ${c.ok === true ? "passed" : c.ok === false ? "failed" : "result unknown"}`,
+            end: when(c.start), tone: c.ok === false ? "bad" : "plain", go: toStep(c.n),
+        })), ""];
+    }
+
+    function partDetails(data, state, row) {
+        const [sub, nums, rows, note] = partContent(data, state, row);
+        const d = details(state.part, sub, { nums, rows, note, back: backTo(state, row.name, { agent: row.id }) });
+        return paged(d, state, row.id);
+    }
+
+    function boxAmount(box, state) {
+        if (box.value === null)
+            return UNKNOWN;
+        if (state.measure === "tokens")
+            return short(box.value);
+        return amount({ ms: box.value, about: box.about, missing: box.missing });
+    }
+    function boxEnd(box, state, all) {
+        if (box.value === null)
+            return UNKNOWN;
+        if (box.value === 0)
+            return "no work";
+        const value = boxAmount(box, state) + (state.measure === "tokens" ? " tokens" : "");
+        return all ? `${value}, ${percent(box.value / all)}` : value;
+    }
+    const boxRow = (box, state, all, o) => infoRow(box.key, box.label, {
+        end: boxEnd(box, state, all), bar: box.value && all ? box.value / all : null,
+        tone: box.failed ? "bad" : "plain", go: stateOf(state, { view: "flame", part: box.key }), ...o,
+    });
+    const parentOf = (box, key) => box.children.some((c) => c.key === key) ? box
+        : box.children.reduce((found, c) => found || parentOf(c, key), null);
+    const holdsAgents = (box) => box.kind === "agent" || box.kind === "group" || box.kind === "small";
+
+    function flameOverview({ overview, box: root }, state) {
+        const isTime = state.measure !== "tokens";
+        const nums = [];
+        if (isTime) {
+            nums.push(...clockNums(overview), num(spent(overview.time.waitingForYou), "waiting for you"));
+            if (overview.time.unknown > 0)
+                nums.push(num(spent(overview.time.unknown), UNKNOWN));
+        }
+        else {
+            const cached = overview.agents.map((a) => a.tokens ? a.tokens.cacheRead : null);
+            nums.push(num(root.value === null ? UNKNOWN : short(root.value), "new tokens"), num(counted(cached), "read from cache"));
+        }
+        const rows = [...root.children.map((b) => boxRow(b, state, root.value)),
+            ...root.tools.map((b) => boxRow(b, state, root.value, { text: "all agents" }))];
+        const sub = isTime ? "Where the time went. Wider means longer." : "Where the tokens went. Wider means more.";
+        return paged(details("Flame graph", sub, { nums, rows, note: sessionNotes(overview) }), state, null);
+    }
+
+    function boxSentence(overview, box, owner) {
+        if (box.kind === "model")
+            return "Thinking, writing and waiting for the answer. This includes network delays and retries.";
+        if (box.kind === "tool")
+            return `Time ${owner} spent in ${box.label}. This may include waiting for your permission.`;
+        if (box.kind === "group")
+            return `${box.agents.length} agents of the same type.`;
+        if (box.kind === "small")
+            return "Too small to show one by one.";
+        if (box.kind === "agent")
+            return agentSentence(overview, rowOf(overview, box.agents[0]));
+        return { input: "New input, not read from the cache.", "cache write": "Tokens written to the cache.", output: "Tokens written by the model." }[box.kind] || "";
+    }
+
+    function boxDetails(data, state) {
+        const { flame, overview, box: root } = data;
+        const box = state.part && state.part !== "all" ? flameApi().findBox(root, state.part) : null;
+        if (!box)
+            return flameOverview(data, state);
+        const parent = parentOf(root, box.key) || root;
+        const isTime = state.measure !== "tokens";
+        const ownerKey = box.key.slice(0, box.key.lastIndexOf("/"));
+        const owner = ownerKey === "all" ? "all agents" : (flameApi().findBox(root, ownerKey) || {}).label;
+        const isWorker = box.kind === "agent" || box.kind === "group";
+        const value = isTime && isWorker && box.value === 0 && !box.missing ? "no work" : boxAmount(box, state);
+        const nums = [num(value, !isTime ? "tokens" : isWorker ? "worked" : "in total")];
+        if (box.share !== null)
+            nums.push(num(percent(box.share), isTime ? "of all work" : "of all tokens"));
+        if (isTime || holdsAgents(box))
+            nums.push(num(short(box.calls), box.kind === "model" ? "replies" : "tool calls"), num(short(box.failed), "failed"));
+
+        let rows;
+        let owners;
+        if (box.kind === "model" || box.kind === "tool") {
+            owners = new Set(box.steps.map((s) => s.agent));
+            rows = box.steps.map((s) => infoRow(`${s.agent}/${s.n}`,
+                owners.size > 1 ? `${nameOf(overview, s.agent)}, step ${s.n}` : `Step ${s.n}`, {
+                    end: `${spent(s.own)}${s.failed ? ", failed" : ""}`, bar: box.value ? s.own / box.value : null,
+                    tone: s.failed ? "bad" : "plain", go: stateOf(state, { view: "steps", agent: s.agent, step: s.n }),
+                }));
+        }
+        else {
+            // A list goes by size; only the drawing puts "model" first.
+            const parts = box.children.filter((b) => !holdsAgents(b)).sort((a, b) => b.value - a.value);
+            rows = [...parts, ...box.children.filter(holdsAgents)].map((b) => boxRow(b, state, root.value));
+            owners = new Set(box.children.flatMap((b) => b.agents));
+            // The members of a group have no box of their own: each opens as an agent.
+            if (box.kind === "group") {
+                for (const id of box.agents) {
+                    owners.add(id);
+                    const one = flameApi().totalsOf(flame, { agents: [rowOf(overview, id)] }, state.measure);
+                    rows.push(boxRow(one, state, root.value, { key: id, label: nameOf(overview, id), go: stateOf(state, { agent: id }) }));
+                }
+            }
+        }
+        const d = details(box.label, boxSentence(overview, box, owner), {
+            nums, rows, note: sessionNotes(overview),
+            back: backTo(state, parent === root ? "Flame graph" : parent.label, { view: "flame", part: parent === root ? "" : parent.key }),
+        });
+        return paged(d, state, owners.size === 1 ? [...owners][0] : null);
+    }
+
+    const barWords = (bar) => bar.doing === "model" ? "thinking" : bar.doing === "both" ? "thinking and tools" : bar.tool || "several tools";
+    const barTitle = (bar, name) => `${name}, ${amount({ ms: bar.ms, about: bar.about })} of ${barWords(bar)}`;
+
+    // The line below the graph while a bar is pointed at.
+    function barLine(bar, name) {
+        const calls = bar.calls ? `, ${many(bar.calls, "call")}` : "";
+        const failed = bar.failed ? `, ${bar.failed} failed` : "";
+        return `${barTitle(bar, name)}${calls}${failed}, from ${at(bar.start)} to ${at(bar.start + bar.ms)}`;
+    }
+    // The line below the graph while Play runs.
+    function atWork(ms, ids, overview) {
+        const who = ids.length > 2 ? `${ids.length} agents at work` : ids.map((id) => nameOf(overview, id)).join(", ");
+        return `${at(ms)}: ${who || "nobody at work"}`;
+    }
+
+    function timelineDetails({ flame, overview, trace, line }, state) {
+        const found = /^(.+)@(\d+)$/.exec(state.part);
+        const bar = found && flameApi().barOf(line, found[1], Number(found[2]));
+        if (!bar) {
+            const { time } = overview;
+            const waited = time.waitingForYou > 0 ? ` and waited ${spent(time.waitingForYou)} for you` : "";
+            return details("Timeline", `Agents worked for ${amount({ ms: time.clock, about: time.about, missing: time.missing })}${waited}.`, {});
+        }
+        const id = found[1];
+        const others = flameApi().othersAt(flame, id, bar.start, bar.ms);
+        const who = others.length > 3 ? `${others.length} other agents` : andList(others.map((o) => nameOf(overview, o))) || "nobody else";
+        const segments = flame.agents.find((a) => a.id === id).segments;
+        const rows = bar.steps.map((n) => {
+            const step = trace && trace.agent === id && (trace.steps || []).find((s) => s.n === n);
+            const ms = step ? step.ms : total(segments.filter((s) => s.n === n).map((s) => s.ms));
+            return infoRow(`${id}/${n}`, step ? String(n) : `Step ${n}`, {
+                text: step ? didOf(step, overview, id) : "", end: ms === null ? "" : spent(ms),
+                tone: step && (step.outcome === "failed" || step.type === "error") ? "bad" : "plain",
+                go: stateOf(state, { view: "steps", agent: id, step: n }),
+            });
+        });
+        const d = details(barTitle(bar, nameOf(overview, id)), `At the same time: ${who}.`, {
+            rows, back: backTo(state, "Timeline", { view: "timeline" }),
+        });
+        return paged(d, state, id);
+    }
+
+    function stepsDetails({ flame, overview, trace }, state) {
+        const id = state.agent || "main";
+        const title = `Steps of ${nameOf(overview, id)}`;
+        const toggle = (n) => stateOf(state, { view: "steps", agent: state.agent, step: state.step === n ? 0 : n, only: state.only, at: state.at });
+        const stepRow = (n, o) => infoRow(`${id}/${n}`, String(n), { go: toggle(n), ...o });
+        if (!trace || trace.agent !== id) {
+            // Not there yet: numbers and times only.
+            const lengths = new Map();
+            for (const s of (flame.agents.find((a) => a.id === id) || {}).segments || [])
+                if (s.n !== null)
+                    lengths.set(s.n, (lengths.get(s.n) || 0) + s.ms);
+            return details(title, "", { rows: [...lengths].sort((a, b) => a[0] - b[0]).map(([n, ms]) => stepRow(n, { end: spent(ms) })) });
+        }
+        if (!trace.steps)
+            return details(title, "Its steps are unknown.", {});
+        const isFailed = (s) => s.outcome === "failed" || s.type === "error";
+        const failed = trace.steps.filter(isFailed).length;
+        const rows = trace.steps.filter((s) => state.only !== "failed" || isFailed(s)).map((s) => stepRow(s.n, {
+            text: didOf(s, overview, id), end: s.ms === null ? "" : spent(s.ms), tone: isFailed(s) ? "bad" : "plain",
+        }));
+        return details(title, `${many(trace.steps.length, "step")}, ${failed ? `${failed} failed` : "none failed"}.`, { rows });
+    }
+
+    function detailsOf(data, state) {
+        if (state.view === "flame")
+            return boxDetails(data, state);
+        if (state.view === "timeline")
+            return timelineDetails(data, state);
+        if (state.view === "steps")
+            return stepsDetails(data, state);
+        const row = state.agent ? rowOf(data.overview, state.agent) : null;
+        if (!row)
+            return sessionDetails(data, state);
+        return PARTS.some(([key]) => key === state.part) ? partDetails(data, state, row) : agentDetails(data, state, row);
+    }
+
+    // ---- the small sentences ----
+
+    const status = (overview) => `${overview.session.running ? "running" : "not running"}, ${many(overview.agents.length, "agent")}`;
+    // Behind the "i": it shows when this is not empty.
+    const info = (overview) => overview.hidden > 0
+        ? [...overview.notices, `${many(overview.hidden, "agent")} ${overview.hidden === 1 ? "is" : "are"} hidden by your settings.`]
+        : [...overview.notices];
+    const turn = (n) => `Turn ${n}`;
+
+    // ---- what was open, after a rebuild ----
+
+    const onClock = (side, start) => start === null || side.overview.startedAt === null ? null : Date.parse(side.overview.startedAt) + start;
+
+    // The same thing among the fresh ones. An entry is [number, time on the clock, ...what else makes it itself].
+    function match(old, fresh, number) {
+        const mine = old.find((e) => e[0] === number);
+        if (!mine)
+            return null;
+        const likeness = (e) => JSON.stringify(e.slice(1));
+        const same = fresh.filter((e) => likeness(e) === likeness(mine)).map((e) => e[0]);
+        if (mine[1] === null)
+            return same.includes(number) ? number : null;
+        const equals = old.filter((e) => likeness(e) === likeness(mine)).map((e) => e[0]);
+        if (same.length !== equals.length && same.includes(number))
+            return number;
+        const found = same[equals.indexOf(number)];
+        return found === undefined ? null : found;
+    }
+
+    function carry(state, old, fresh) {
+        if (old.overview.revision === fresh.overview.revision)
+            return { state, isGone: false };
+        const agents = (side) => side.overview.agents.map((a) => [a.id, onClock(side, a.start), a.agentType]);
+        const before = agents(old);
+        const after = agents(fresh);
+        const agent = (id) => id === "main" ? "main" : match(before, after, id);
+        const next = { ...state };
+        let isGone = false;
+        const lost = (o) => { Object.assign(next, o); isGone = true; };
+        const to = state.agent === null ? "main" : agent(state.agent);
+        if (to === null)
+            lost({ agent: null, part: "", step: 0 });
+        else {
+            if (state.agent !== null)
+                next.agent = to;
+            const bar = state.view === "timeline" && /^(.+)@(\d+)$/.exec(state.part);
+            if (bar) {
+                const owner = agent(bar[1]);
+                const segments = (side, id) => ((side.flame.agents.find((a) => a.id === id) || {}).segments || [])
+                    .map((s, i) => [i, onClock(side, s.start), s.doing, s.tool]);
+                const i = owner === null ? null : match(segments(old, bar[1]), segments(fresh, owner), Number(bar[2]));
+                if (i === null)
+                    lost({ part: "" });
+                else
+                    next.part = `${owner}@${i}`;
+            }
+            else {
+                // Block paths and box keys hold agent ids.
+                let isWhole = true;
+                const part = state.part.replace(/agent-\d+/g, (id) => agent(id) || (isWhole = false, id));
+                if (isWhole)
+                    next.part = part;
+                else
+                    lost({ part: "" });
+            }
+            if (state.step) {
+                // Both traces must be the ones of this agent.
+                const steps = (side, id) => (side.trace && side.trace.agent === id && side.trace.steps || [])
+                    .map((s) => [s.n, onClock(side, s.start), s.type, s.tool, s.command]);
+                const n = match(steps(old, state.agent || "main"), steps(fresh, to), state.step);
+                if (n === null)
+                    lost({ step: 0 });
+                else
+                    next.step = n;
+            }
+        }
+        if (isGone)
+            next.at = 0;
+        return { state: next, isGone };
+    }
+
+    const api = {
+        spent, at, amount, short, many, percent, modelWords, didOf, meaning, bits, links, carry, partsOf, detailsOf,
+        status, info, turn, barLine, atWork, GONE,
+    };
+    if (typeof module === "object")
+        module.exports = api;
+    else
+        globalThis.metamorphWords = api;
+})();
