@@ -254,6 +254,47 @@ test("the folder that would be used anyway is accepted although the project hold
   }
 });
 
+test("a deleted working directory is left out of the test, and the named project still counts", () => {
+  const base = fs.realpathSync(mkTemp("mm-rt-gone-"));
+  try {
+    const home = path.join(base, "home");
+    const project = path.join(base, "project");
+    const data = path.join(base, "data");
+    for (const dir of [home, project]) fs.mkdirSync(dir);
+    const own = copyProgram(base);
+    const run = (env) => {
+      const gone = path.join(base, "gone");
+      fs.mkdirSync(gone, { recursive: true });
+      return spawnSync("sh", ["-c", 'cd "$1" && rmdir "$1" && exec "$2" "$3" paths', "sh", gone, process.execPath,
+        path.join(own, "dist", "index.js")], { env: { PATH: process.env.PATH, HOME: home, ...env }, encoding: "utf8" });
+    };
+    const got = run({ CLAUDE_PLUGIN_ROOT: own, CLAUDE_PLUGIN_DATA: data });
+    assert.equal(got.status, 0, got.stderr);
+    assert.equal(JSON.parse(got.stdout).dataRoot, data);
+    const named = run({ CLAUDE_PROJECT_DIR: project, CLAUDE_PLUGIN_DATA: path.join(project, ".d") });
+    assert.equal(named.status, 1);
+    assert.match(named.stderr, /^metamorph: CLAUDE_PLUGIN_DATA is [^\n]*\n$/);
+  } finally {
+    rmTemp(base);
+  }
+});
+
+test("a data folder behind a loop of links is refused in one line", () => {
+  const base = fs.realpathSync(mkTemp("mm-rt-loop-"));
+  try {
+    const own = copyProgram(base);
+    const loop = path.join(base, "loop");
+    fs.symlinkSync(loop, loop);
+    for (const value of [loop, path.join(loop, "data")]) {
+      const got = paths(own, base + "/program", { HOME: path.join(base, "home"), CLAUDE_PLUGIN_DATA: value });
+      assert.equal(got.status, 1, got.stderr);
+      assert.match(got.stderr, /^metamorph: CLAUDE_PLUGIN_DATA is "[^\n]*", which is a loop of links[^\n]*\n$/, value);
+    }
+  } finally {
+    rmTemp(base);
+  }
+});
+
 test("the project folder is not read from another tool's variable", () => {
   const { resolveProjectRoot } = require("../dist/permissions.js");
   const saved = { a: process.env.CLAUDE_PROJECT_DIR, b: process.env.CURSOR_PROJECT_DIR };

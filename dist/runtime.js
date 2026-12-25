@@ -83,6 +83,15 @@ const accountHome = () => {
         return null;
     }
 };
+// A deleted working directory holds nothing, and asking for it throws.
+const workingDir = () => {
+    try {
+        return process.cwd();
+    }
+    catch {
+        return null;
+    }
+};
 // A project's settings can set env, so a folder it names must not be one the project can fill: relative, or
 // inside the project. The program's own folder and the user's plugins folder are not the project's, and a
 // project that is the user's home folder or lies above it holds the user's own folders.
@@ -96,7 +105,7 @@ function fromProject(dir) {
     // Without case, as macOS compares names.
     const forms = [path.resolve(dir), real(dir)].map((form) => form.toLowerCase());
     const within = (root) => forms.some((form) => inside(root.toLowerCase(), form) || inside(real(root).toLowerCase(), form));
-    return [process.cwd(), process.env.CLAUDE_PROJECT_DIR].some((project) => project && !(home && inside(real(project), real(home))) && within(project));
+    return [workingDir(), process.env.CLAUDE_PROJECT_DIR].some((project) => project && !(home && inside(real(project), real(home))) && within(project));
 }
 // The plugin folder, decided once: everything that reads from it uses this.
 function resolvePluginRoot() {
@@ -125,10 +134,18 @@ function resolveDataRoot(pluginRoot) {
     const explicit = process.env.CLAUDE_PLUGIN_DATA;
     if (!explicit)
         return normal;
+    const shown = explicit.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "?");
+    try {
+        fs.statSync(explicit);
+    }
+    catch (err) {
+        // A folder that is not there yet is fine; a loop of links can never be made.
+        if (err.code === "ELOOP")
+            throw new Error(`CLAUDE_PLUGIN_DATA is "${shown}", which is a loop of links: name a real folder`);
+    }
     if (!fromProject(explicit) || (path.isAbsolute(explicit) && real(explicit) === real(normal)))
         return explicit;
     // Going on with another folder would leave out the user's own deny rules without a word.
-    const shown = explicit.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "?");
     throw new Error(`CLAUDE_PLUGIN_DATA is "${shown}", which is relative or inside the project: unset it, or name a folder outside the project`);
 }
 const isValidEntry = (e) => e && typeof e === "object" && typeof e.originalPath === "string" && typeof e.runId === "string" &&
