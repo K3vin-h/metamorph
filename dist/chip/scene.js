@@ -74,7 +74,7 @@
     }
 
     // Agents whose ID reads the same as another's; agentsOf keeps one of them.
-    const leftOut = (overview) => (list(overview?.agents) || []).filter((a) => text(a.id, ID) !== null).length
+    const leftOut = (overview) => (Array.isArray(overview?.agents) ? overview.agents.length : 0)
         - agentsOf(overview).length;
 
     function labelOf(a) {

@@ -386,6 +386,7 @@ test("agents with a duplicate id are counted, and only the exact main is main", 
     assert.strictEqual(sceneOf(data, "main").blocks[0].sentence, "real");
     assert.strictEqual(sceneOf(data, "main").warnings, null, "no errors list, and the claim is not main's");
     assert.strictEqual(leftOut(data), 2);
+    assert.strictEqual(leftOut({ agents: [...data.agents, null, 7, {}, { id: 3 }] }), 6, "every entry that is not shown");
     assert.strictEqual(leftOut(overview), 0);
 });
 
