@@ -120,7 +120,7 @@ These are deliberate or accepted gaps. Do not rely on metamorph beyond them.
 - A skill path whose directory name contains a literal `..` (for example `my..dir`) is treated as denied, even if no deny glob matches it.
 - Codex `apply_patch` events with relative targets are dropped from analysis, so that activity is not scored.
 - Cursor and Codex targets can be scored and reported but not written by improve, because the write roots are `~/.claude` and the project directory.
-- The folder check does not cover the hook and command lines that start metamorph, a folder elsewhere on disk outside the project, or a project folder above the working directory when `CLAUDE_PROJECT_DIR` is not set.
+- The folder check does not cover the hook and command lines that start metamorph, a folder elsewhere on disk outside the project, or the rest of the project when the command runs in a subfolder and `CLAUDE_PROJECT_DIR` is not set (metamorph does not look upward for `.git`).
 - `hook-errors.log` rotation is best-effort; concurrent hook runs can interleave or lose a trim.
 - `trace` redaction is best-effort. Prose passwords, unquoted code-like values, some tool-specific options, `cat .*`, `rg --heading` without line numbers, and renamed or linked copies of denied files can get through. It also hides some harmless text. See [privacy-model.md](privacy-model.md#scrubbing).
 - Anyone who has the printed URL can read the trace while the server runs.

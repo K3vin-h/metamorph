@@ -163,9 +163,88 @@ test("below ~/.claude/plugins and the default folder are allowed inside the proj
   assert.equal(paths(run(box, { CLAUDE_PLUGIN_DATA: other }, { cwd })).dataRoot, other);
   // a clone inside the project: its own folder is both the program and the default data folder
   const clone = copyPlugin(path.join(box.project, "clone"));
-  const out = paths(run(box, { PLUGIN_ROOT: clone, PLUGIN_DATA: clone }, { program: clone }));
+  const result = run(box, { PLUGIN_ROOT: clone, PLUGIN_DATA: clone }, { program: clone });
+  const out = paths(result);
   assert.equal(out.pluginRoot, clone);
   assert.equal(out.dataRoot, clone);
+  assert.equal(result.stderr, "");
+});
+
+test("the default data folder is accepted outside ~/.claude/plugins with the project above it", (t) => {
+  const box = sandbox(t);
+  for (const host of [".codex", ".cursor"]) {
+    const cwd = path.join(box.home, host);
+    const program = copyPlugin(path.join(cwd, "plugins", "cache", "metamorph", "metamorph", "1.0.0"));
+    const own = path.join(cwd, "plugins", "data", "metamorph-metamorph");
+    assert.equal(paths(run(box, { PLUGIN_DATA: own }, { cwd, program })).dataRoot, own);
+  }
+});
+
+test("a relative name for the program's own folder is not reported as ignored", (t) => {
+  const box = sandbox(t);
+  const clone = copyPlugin(path.join(box.home, "metamorph"));
+  const result = run(box, { PLUGIN_ROOT: "." }, { cwd: clone, program: clone });
+  assert.equal(paths(result).pluginRoot, clone);
+  assert.equal(result.stderr, "");
+});
+
+test("an environment variable called undefined is not read", (t) => {
+  const box = sandbox(t);
+  assert.equal(paths(run(box, { undefined: path.join(box.top, "x") })).dataRoot, box.data);
+});
+
+// The shell removes its own working directory before starting the program.
+function runWithoutCwd(box, env, command) {
+  const gone = path.join(box.top, "gone");
+  fs.mkdirSync(gone);
+  return spawnSync("sh", ["-c", 'cd "$0" && rmdir "$0" && exec "$@"', gone,
+    process.execPath, path.join(box.plugin, "dist", "index.js"), command], {
+    env: { PATH: process.env.PATH, HOME: box.home, ...env },
+    encoding: "utf8",
+    input: "",
+  });
+}
+
+test("a deleted working directory does not break the hooks or paths", (t) => {
+  const box = sandbox(t);
+  for (const command of ["session-start", "session-end", "paths"]) {
+    const result = runWithoutCwd(box, { CLAUDE_PLUGIN_ROOT: box.plugin, PLUGIN_DATA: box.data }, command);
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stderr, /uv_cwd/);
+  }
+  assert.equal(paths(runWithoutCwd(box, { PLUGIN_ROOT: "planted" }, "paths")).pluginRoot, box.plugin);
+  const fresh = sandbox(t); // the hooks above wrote into box.data
+  const relative = runWithoutCwd(fresh, { PLUGIN_DATA: "planted" }, "paths");
+  assertRefused(fresh, relative, "planted", /relative/);
+  const env = { PLUGIN_DATA: fresh.planted, CLAUDE_PROJECT_DIR: fresh.project };
+  const inProject = runWithoutCwd(fresh, env, "paths");
+  assert.equal(inProject.status, 1, inProject.stdout);
+  assert.match(inProject.stderr, /inside the current project/);
+});
+
+test("a loop of links is refused with one line", (t) => {
+  const box = sandbox(t);
+  for (const dir of [box.top, path.join(box.home, ".claude", "plugins")]) {
+    const loop = path.join(dir, "loop-a");
+    fs.symlinkSync(path.join(dir, "loop-b"), loop);
+    fs.symlinkSync(loop, path.join(dir, "loop-b"));
+    for (const value of [loop, `${loop}/sub`]) {
+      assertRefused(box, run(box, { PLUGIN_DATA: value }), value, /loop of links/);
+      assert.equal(paths(run(box, { PLUGIN_ROOT: value })).pluginRoot, box.plugin);
+    }
+  }
+});
+
+test("requiring index.js with a refused data folder throws and does not exit", (t) => {
+  const box = sandbox(t);
+  const code = "try { require(process.argv[1]) } catch (e) { console.log('caught: ' + e.message) }";
+  const result = spawnSync(process.execPath, ["-e", code, path.join(box.plugin, "dist", "index.js")], {
+    cwd: box.project,
+    env: { PATH: process.env.PATH, HOME: box.home, PLUGIN_DATA: box.planted },
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^caught: metamorph: refusing data folder/);
 });
 
 test("README clone steps work from the clone and from home", (t) => {

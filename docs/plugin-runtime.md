@@ -36,7 +36,7 @@ The data root is resolved by `resolveDataRoot` (see "Data persistence" below).
 A project's settings can set environment variables, so a root or data folder taken from one is refused when it is a relative path, or when it lies (after following links) inside the current project: `CLAUDE_PROJECT_DIR` or the working directory, both checked. A project that is your home folder or lies above it (`/home`, `/`) is not counted.
 
 - **Plugin root:** the folder the program runs from is always accepted. A refused value is replaced by that folder, with one line on stderr.
-- **Data folder:** also accepted are anything below `~/.claude/plugins/`, the plugin's own folder, and the folder metamorph would use anyway. Any other refused value stops the command with exit code 1 and a one-line error; it never continues with other settings. In a session hook this shows as a hook error and the session goes on.
+- **Data folder:** also accepted are anything below `~/.claude/plugins/`, and the folder metamorph would use anyway (for a clone, the clone itself). A loop of links is refused too. Any other refused value stops the command with exit code 1 and a one-line error; it never continues with other settings. In Claude Code's `SessionStart` and `SessionEnd` hooks this is a non-blocking error: the session goes on. How Cursor and Codex handle it is unchecked.
 
 This check runs inside the program. It cannot protect the command line that starts it: `node "${CLAUDE_PLUGIN_ROOT:-...}/dist/index.js"` runs whatever that variable names.
 

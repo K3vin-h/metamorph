@@ -47,7 +47,7 @@ try {
 catch (err) {
     if (require.main !== module)
         throw err;
-    // Exit 1 does not block a session in any host; the line says what to fix.
+    // In Claude Code, exit 1 from SessionStart or SessionEnd does not block the session; Cursor and Codex are unchecked.
     console.error(err.message);
     process.exit(1);
 }
