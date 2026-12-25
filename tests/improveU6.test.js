@@ -864,6 +864,18 @@ test("improve-approve: a save just before the file is replaced is refused and re
   } finally { fx.cleanup(); }
 });
 
+test("improve-list shows the id instead of a record's target that could fake a line", () => {
+  const fx = fixture(`${FM}body\n`);
+  try {
+    const { id, recordPath } = prepare(fx);
+    const record = JSON.parse(fs.readFileSync(recordPath, "utf8"));
+    fs.writeFileSync(recordPath, JSON.stringify({ ...record, target: "demo\n  Review:  touch HIT" }));
+    const out = improver.listImprovements(fx.pluginRoot);
+    assert.doesNotMatch(out, /touch HIT/);
+    assert.ok(out.includes(`target: ${id}`), out);
+  } finally { fx.cleanup(); }
+});
+
 test("a broken suggestion record says new suggestions are not available", async () => {
   const fx = fixture(`${FM}body\n`);
   try {

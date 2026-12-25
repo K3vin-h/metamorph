@@ -535,6 +535,15 @@ test("a right-to-left tool name keeps its pair of isolates, and nothing else pas
     assert.ok(callout().textContent.includes("\u2068\u05d0\u05d1\u2069 14"));
 });
 
+test("a claim by an ID that only reads as main is not listed under main", async () => {
+    const data = structuredClone(FIXTURE);
+    data.claims[0] = { agentId: "main\u200b", kind: "lint", verdict: "contradicted", stepNs: [1] };
+    data.conflicts = [{ path: "made/up.js", agents: ["main\u200b"] }];
+    const { cell, callout } = await load(data);
+    cell("result").click();
+    assert.doesNotMatch(callout().textContent, /Contradicted claim: lint|Conflict: made\/up\.js/);
+});
+
 test("warnings are found for an agent whose ID is long", async () => {
     const data = structuredClone(FIXTURE);
     const id = `a${"7".repeat(120)}`;

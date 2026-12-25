@@ -41,6 +41,7 @@ exports.matchGlob = matchGlob;
 const fs = __importStar(require("fs"));
 const os = __importStar(require("os"));
 const path = __importStar(require("path"));
+const runtime_js_1 = require("./runtime.js");
 function globToRegex(pattern) {
     const escapeRegex = (s) => s.replace(/[.+^${}()|[\]\\]/g, "\\$&");
     let regex = "";
@@ -74,19 +75,11 @@ function matchGlob(pattern, filePath) {
     return regex.test(normalized);
 }
 // The folder a command was started in may have been deleted, and cwd() then throws
-function currentDir() {
-    try {
-        return process.cwd();
-    }
-    catch {
-        return undefined;
-    }
-}
 function resolveProjectRoot() {
     const candidates = [
         process.env.CLAUDE_PROJECT_DIR,
         process.env.CLAUDE_CODE_PROJECT_DIR,
-        currentDir(),
+        (0, runtime_js_1.workingDirectory)(),
     ].filter((v) => typeof v === "string" && v.trim().length > 0);
     for (const candidate of candidates) {
         const resolved = path.resolve(candidate);

@@ -3,7 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.SAFE_ID_RE = void 0;
 const fs = require("fs");
 const path = require("path");
-const { resolveDataRoot } = require("./runtime.js");
+const { defaultDataRoot } = require("./runtime.js");
 // How an error ends when a suggestion can only be rejected.
 exports.NO_NEW = "new suggestions are not available in this version.";
 // Single quotes keep everything literal in a shell.
@@ -39,19 +39,9 @@ catch {
 } };
 /** Puts CLAUDE_PLUGIN_DATA in front of printed commands when a fresh shell would take another data folder. */
 function useDataRoot(dataRoot) {
-    // Ask runtime what this program takes with nothing set, so the rule lives in one place.
-    const set = process.env.CLAUDE_PLUGIN_DATA;
-    delete process.env.CLAUDE_PLUGIN_DATA;
-    let own;
-    try {
-        own = resolveDataRoot(path.join(__dirname, ".."));
-    }
-    catch { /* an unusable default is not the folder in use */ }
-    finally {
-        if (set !== undefined)
-            process.env.CLAUDE_PLUGIN_DATA = set;
-    }
-    const other = own === undefined || real(own) !== real(dataRoot);
+    // What this program takes with nothing set.
+    const own = defaultDataRoot(path.join(__dirname, ".."));
+    const other = real(own) !== real(dataRoot);
     setCommand(other ? `CLAUDE_PLUGIN_DATA=${quote(dataRoot)} ` : "", UNPRINTABLE.test(ENTRY) ? "program" : other && UNPRINTABLE.test(dataRoot) ? "data" : "");
 }
 exports.parseFrontmatter = parseFrontmatter;

@@ -551,3 +551,15 @@ test("a linked ~/.claude is still the user's own when the host passes the real p
   const program = path.join(real, "plugins", "cache", "metamorph", "metamorph", "1.0.0");
   assert.equal(paths(run(box, { CLAUDE_PLUGIN_DATA: value }, { cwd: real, program })).dataRoot, value);
 });
+
+test("from a deleted working directory a data folder under a project is still refused, the user's own is not", (t) => {
+  const box = sandbox(t);
+  fs.mkdirSync(path.join(box.project, ".claude"), { recursive: true });
+  const result = runWithoutCwd(box, { CLAUDE_PLUGIN_DATA: box.planted }, "rollback-list");
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /inside the current project/);
+  assert.doesNotMatch(result.stdout, /planted/);
+  fs.rmSync(path.join(box.top, "gone"), { recursive: true, force: true });
+  const own = path.join(box.home, "mydata");
+  assert.equal(paths(runWithoutCwd(box, { CLAUDE_PLUGIN_DATA: own }, "paths")).dataRoot, own);
+});

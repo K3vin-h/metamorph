@@ -501,8 +501,9 @@ function listImprovements(pluginRoot) {
             let target = suggestionId;
             try {
                 const rec = JSON.parse(fs.readFileSync(recordPathFor(pluginRoot, suggestionId), "utf8"));
-                if (typeof rec.target === "string")
-                    target = visible(rec.target);
+                // Anything else could carry a line break and fake a command line below.
+                if (utils_js_1.SAFE_ID_RE.test(rec.target))
+                    target = rec.target;
             }
             catch { /* show the id */ }
             const reviewed = fs.existsSync(path.join(dir, `${suggestionId}.diff`));

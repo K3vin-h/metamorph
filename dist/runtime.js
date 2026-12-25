@@ -158,7 +158,8 @@ function refusal(value) {
     while (path.dirname(steps[0]) !== steps[0])
         steps.unshift(path.dirname(steps[0]));
     // All are checked: a project's settings can set these variables too (names as in resolveProjectRoot).
-    let cwd = workingDirectory();
+    const standing = workingDirectory();
+    let cwd = standing;
     // A shell standing in the data folder itself is not a project.
     if (cwd && isInside(cwd, value) && !isPartOfProject(cwd))
         cwd = null;
@@ -168,12 +169,18 @@ function refusal(value) {
         cwd,
     ].filter((dir) => dir && dir.trim());
     // A "project" at or above the home folder would cover the user's own folders.
-    return projects.some((dir) => !isInside(os.homedir(), dir) && steps.some((step) => isInside(step, dir)))
+    // A deleted working folder cannot say which project it was in: any marked one on the way counts.
+    return (standing === null && steps.some(isPartOfProject))
+        || projects.some((dir) => !isInside(os.homedir(), dir) && steps.some((step) => isInside(step, dir)))
         ? INSIDE_PROJECT
         : null;
 }
 // For a message: nothing that could steer the terminal or reorder the line.
-const shown = (value) => JSON.stringify(value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "?"));
+const clean = (value) => String(value).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "?");
+exports.clean = clean;
+exports.workingDirectory = workingDirectory;
+exports.defaultDataRoot = defaultDataRoot;
+const shown = (value) => JSON.stringify(clean(value));
 function resolvePluginRoot() {
     const value = process.env.CLAUDE_PLUGIN_ROOT;
     if (!value)

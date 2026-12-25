@@ -245,11 +245,48 @@ test("a record for a file that is not an agent or skill is refused and names the
     await refused(/allow-glob-missing/);
     fs.writeFileSync(path.join(pluginRoot, "config.jsonc"), '{"write":{"allow":["agents/**","rules/**"]}}');
     await refused(/only edits agent and skill files/);
+    const report = await rollbackRun(pluginRoot, "run-2");
+    assert.match(report, /FAIL rules\/r\.md .*only edits agent and skill files/);
+    assert.ok(report.includes(backup), report);
   } finally {
     rmTemp(pluginRoot);
     project.restore();
   }
 });
+
+test("names from backup records cannot add lines or control the terminal", () => withWritten(async ({ pluginRoot }) => {
+  const file = path.join(pluginRoot, "backups", "manifest.json");
+  const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
+  const odd = "a.md\n  OK   fake\u001b[2J\u202e";
+  const [entry] = Object.values(manifest.entries);
+  manifest.entries = {
+    [odd]: { ...entry, runId: odd, timestamp: odd },
+    [`new ${odd}`]: { ...entry, runId: odd, backupPath: null },
+    [`gone ${odd}`]: { ...entry, runId: odd, backupPath: `/nowhere/${odd}` },
+  };
+  fs.writeFileSync(file, JSON.stringify(manifest));
+  const outputs = [rollbackList(pluginRoot), await rollbackRun(pluginRoot, odd), await rollbackRun(pluginRoot, `no ${odd}`)];
+  for (const key of [odd, `new ${odd}`, `gone ${odd}`, `no ${odd}`]) outputs[outputs.length] = (await rollbackFile(pluginRoot, key)).error;
+  for (const out of outputs) {
+    assert.doesNotMatch(out, /[\u001b\u202e]/, out);
+    assert.doesNotMatch(out, /^ {2}OK {3}fake/m, out);
+  }
+}));
+
+test("a file replaced by a link names the backup only when there is one", () => withWritten(async ({ project, pluginRoot }) => {
+  const other = path.join(path.dirname(project.target), "other.md");
+  fs.writeFileSync(other, "other\n");
+  fs.unlinkSync(project.target);
+  fs.symlinkSync(other, project.target);
+  const backup = readManifest(pluginRoot).entries[project.relPath].backupPath;
+  const kept = await rollbackFile(pluginRoot, project.relPath);
+  assert.match(kept.error, /leads to another file/);
+  assert.ok(kept.error.includes(backup), kept.error);
+  fs.unlinkSync(backup);
+  const gone = await rollbackFile(pluginRoot, project.relPath);
+  assert.match(gone.error, /leads to another file/);
+  assert.ok(!gone.error.includes(backup), gone.error);
+}));
 
 test("a broken config does not narrow undo to the default allow list", async () => {
   const project = setupAgent("ORIGINAL\n");

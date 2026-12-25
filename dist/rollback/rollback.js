@@ -73,6 +73,8 @@ function isMoved(claudeRoot, recorded, confined) {
     const inRoot = path.relative(claudeRoot, recorded);
     return !inRoot.startsWith("..") && confined === path.join(fs.realpathSync(claudeRoot), inRoot);
 }
+// Names and paths come from the backup records: none may add a line or steer the terminal.
+const { clean } = require("../runtime.js");
 function rollbackList(pluginRoot) {
     const loaded = (0, writer_js_1.loadManifest)(pluginRoot);
     if (loaded.corrupt)
@@ -85,7 +87,7 @@ function rollbackList(pluginRoot) {
     const lines = ["Restorable backups:", ""];
     for (const [relPath, entry] of entries) {
         if (!entry.backupPath) {
-            lines.push(`  ${relPath} [NEW FILE — no prior version to restore] · Run: ${entry.runId}`);
+            lines.push(`  ${clean(relPath)} [NEW FILE — no prior version to restore] · Run: ${clean(entry.runId)}`);
             continue;
         }
         const claudeRoot = (0, writer_js_1.owningRoot)(entry.originalPath);
@@ -102,21 +104,22 @@ function rollbackList(pluginRoot) {
             }
         }
         if (problem) {
-            lines.push(`  ${relPath} [${problem}] — Run ID: ${entry.runId} @ ${entry.timestamp}`);
+            lines.push(`  ${clean(relPath)} [${problem}] — Run ID: ${clean(entry.runId)} @ ${clean(entry.timestamp)}`);
             continue;
         }
         const status = currentChecksum === entry.writtenChecksum
             ? "clean (no manual edits)"
             : "DIVERGED (changed since metamorph wrote it; rollback will not overwrite it)";
-        lines.push(`  ${relPath}`);
-        lines.push(`    Run: ${entry.runId} · ${entry.timestamp}`);
+        lines.push(`  ${clean(relPath)}`);
+        lines.push(`    Run: ${clean(entry.runId)} · ${clean(entry.timestamp)}`);
         lines.push(`    Status: ${status}`);
     }
     return lines.join("\n");
 }
 // expect ({ runId, backupPath }) is verified under the lock so a concurrent write cannot swap the entry.
 async function rollbackFile(pluginRoot, filePath, expect) {
-    return (0, writer_js_1.withManifestLock)(pluginRoot, () => rollbackFileLocked(pluginRoot, filePath, expect));
+    const result = await (0, writer_js_1.withManifestLock)(pluginRoot, () => rollbackFileLocked(pluginRoot, filePath, expect));
+    return result.ok ? { ...result, message: clean(result.message) } : { ...result, error: clean(result.error) };
 }
 // A config that can't be read for certain leaves only the built-in confinement: roots, agent and skill files.
 function undoConfig(pluginRoot) {
@@ -174,17 +177,20 @@ function rollbackFileLocked(pluginRoot, filePath, expect) {
     if (projectRoot)
         allowedRoots.push(projectRoot);
     const confinedTarget = confineRecorded(entry.originalPath, allowedRoots);
+    // Name the backup only if it is really one, so the user can restore by hand.
+    const byHand = (lead) => {
+        const kept = confineBackup(pluginRoot, entry.backupPath);
+        return kept && !isGone(kept) ? `${lead}: ${entry.backupPath}` : "";
+    };
     if (!confinedTarget) {
         return { ok: false, error: `Restore rejected: the file is outside this project and the Claude folder (run this from its project folder): ${entry.originalPath}` };
     }
     if (confinedTarget !== entry.originalPath && !isMoved(claudeRoot, entry.originalPath, confinedTarget)) {
-        return { ok: false, error: `Not restored: ${relPath}. ${entry.originalPath} now leads to another file: ${confinedTarget}. Nothing was changed. Copy what you want by hand: ${entry.backupPath}` };
+        return { ok: false, error: `Not restored: ${relPath}. ${entry.originalPath} now leads to another file: ${confinedTarget}. Nothing was changed.${byHand(" Copy what you want by hand")}` };
     }
     const perm = (0, permissions_js_1.checkWritePermission)(confinedTarget, config, claudeRoot, projectRoot, true);
     if (!perm.allowed) {
-        // Name the backup only if it is really one, so the user can restore by hand.
-        const kept = confineBackup(pluginRoot, entry.backupPath);
-        return { ok: false, error: `Restore rejected: write permission denied (${perm.reason}) for ${relPath}${kept && !isGone(kept) ? `. The backup is kept: ${entry.backupPath}` : ""}` };
+        return { ok: false, error: `Restore rejected: write permission denied (${perm.reason}) for ${relPath}${byHand(". The backup is kept")}` };
     }
     if (isGone(entry.backupPath)) {
         return { ok: false, error: `Backup file not found: ${entry.backupPath}. It may have been deleted externally.` };
@@ -264,31 +270,31 @@ async function rollbackRun(pluginRoot, runId, status = {}) {
         return CORRUPT_MSG;
     }
     const manifest = loaded.manifest;
-    const lines = [`Rollback for run: ${runId}`, ""];
+    const lines = [`Rollback for run: ${clean(runId)}`, ""];
     const runEntries = Object.entries(manifest.entries).filter(([, e]) => e.runId === runId);
     if (runEntries.length === 0) {
         status.failed = true;
-        return `No backups found for run: ${runId}`;
+        return `No backups found for run: ${clean(runId)}`;
     }
     for (const [relPath, entry] of runEntries) {
         if (!entry.backupPath) {
-            lines.push(`  SKIP ${relPath} — new file, nothing to restore (metamorph created this file, so it never had a backup)`);
+            lines.push(`  SKIP ${clean(relPath)} — new file, nothing to restore (metamorph created this file, so it never had a backup)`);
             continue;
         }
         if (isGone(entry.backupPath)) {
             status.failed = true;
-            lines.push(`  SKIP ${relPath} — backup not found: ${entry.backupPath}`);
+            lines.push(`  SKIP ${clean(relPath)} — backup not found: ${clean(entry.backupPath)}`);
             continue;
         }
         // one file's failure must not hide the results of the others
         const result = await rollbackFile(pluginRoot, relPath, { runId: entry.runId, backupPath: entry.backupPath })
-            .catch((err) => ({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+            .catch((err) => ({ ok: false, error: clean(err instanceof Error ? err.message : err) }));
         if (result.ok) {
-            lines.push(`  OK   ${relPath} — restored`);
+            lines.push(`  OK   ${clean(relPath)} — restored`);
         }
         else {
             status.failed = true;
-            lines.push(`  FAIL ${relPath} — ${result.error}`);
+            lines.push(`  FAIL ${clean(relPath)} — ${result.error}`);
         }
     }
     return lines.join("\n");

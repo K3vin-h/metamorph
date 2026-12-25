@@ -18,7 +18,7 @@ which file. Contracts change only through the orchestrator, who tells every affe
 4. **No model call unless you ask for one.** Tracing costs zero model tokens.
 
 `node dist/index.js trace` is switched off until the filter has passed its tests. `METAMORPH_UNFINISHED_TRACE=1` opens
-it, for tests with made-up homes only: never set it where it would read real session logs.
+it, for tests with made-up homes only: never set it where it would read real session logs. A project's settings can set this variable too; someone must still start `trace`.
 
 ## Shared shapes
 

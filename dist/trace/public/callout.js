@@ -16,7 +16,7 @@
 
     const rows = (value) => Array.isArray(value) ? value.filter((x) => x && typeof x === "object") : [];
     const words = (value, max) => globalThis.metamorphChip.text(value, max);
-    const ID = 255; // As the chip reads an ID: cut shorter, two agents could be one.
+    const idOf = (value) => globalThis.metamorphChip.idOf(value);
     // A goal or report keeps its lines.
     const paragraphs = (value) => typeof value === "string"
         ? value.slice(0, MAX_TEXT).split("\n", MAX_LINES).map((line) => words(line, MAX_TEXT) ?? "").join("\n").trim() : "";
@@ -67,11 +67,11 @@
         };
         for (const c of rows(overview.claims)) {
             if (c.verdict === "contradicted")
-                add(words(c.agentId, ID), `Contradicted claim: ${words(c.kind) ?? "unknown"}`);
+                add(idOf(c.agentId), `Contradicted claim: ${words(c.kind) ?? "unknown"}`);
         }
         for (const c of rows(overview.conflicts)) {
             const line = `Conflict: ${words(c.path, 300) ?? "unknown"}`;
-            for (const id of new Set((Array.isArray(c.agents) ? c.agents : []).map((a) => words(a, ID))))
+            for (const id of new Set((Array.isArray(c.agents) ? c.agents : []).map(idOf)))
                 add(id, line);
         }
         return byAgent;

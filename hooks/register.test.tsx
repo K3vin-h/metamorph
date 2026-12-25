@@ -26,7 +26,7 @@ const NAMES = ["GOAL", "CONTEXT", "SKILLS", "TOOLS", "FILES", "ERRORS", "RESULT"
 type Seen = { runs: string[][]; opened: number; closed: number; toasts: string[]; copies: string[] };
 
 // Stands for the engine and the fixed program beneath the mod.
-function world(on: any, { env = {} as Record<string, string>, platform = "linux", child = 0, osascript = 0, store = {} as Record<string, unknown> | null, copied = true, stderr = "it broke\n" } = {}) {
+function world(on: any, { env = {} as Record<string, string>, platform = "linux", child = 0, osascript = 0, store = {} as Record<string, unknown> | null, copied = true, stderr = "it broke\n", root = ROOT } = {}) {
   const seen: Seen = { runs: [], opened: 0, closed: 0, toasts: [], copies: [] };
   const clock = mock.clock(on);
   // Read at each call, so a test can move the session to another terminal.
@@ -36,7 +36,7 @@ function world(on: any, { env = {} as Record<string, string>, platform = "linux"
     return { value: copied ? { isCopied: true } : { isCopied: false, reason: "no-clipboard" } };
   });
   if (store) mock.store(on, store);
-  on("process.hookEnv", () => ({ value: { CLAUDE_PLUGIN_ROOT: ROOT } }));
+  on("process.hookEnv", () => ({ value: { CLAUDE_PLUGIN_ROOT: root } }));
   on("session.info", () => ({ value: { platform } }));
   on("ui.open", () => {
     seen.opened++;
@@ -87,7 +87,7 @@ test("session.start registers an immediate command", async ($, on) => {
 
   await $.session.start({ cwd: "/", surface: "terminal", isInteractive: true });
 
-  expect(specs.map(s => [s.name, s.argumentHint, s.immediate])).toEqual([["metamorph", "trace", true]]);
+  expect(specs.map(s => [s.name, s.argumentHint, s.immediate])).toEqual([["metamorph", undefined, true]]);
 });
 
 test("the command opens the pane and returns no text", async ($, on) => {
@@ -250,6 +250,19 @@ test("New terminal copies the command and shows it above the chip", async ($, on
   expect(seen.copies).toEqual([SHELL]);
   const texts = (await ui.findAll({ type: "Text" })).map((t: any) => t.text);
   expect(texts.slice(0, 3)).toEqual(["Prototype: made-up data", "Copied. Paste this into a terminal on this machine:", SHELL]);
+  await ui.unmount();
+});
+
+test("New terminal gives no command for a program folder that cannot be pasted", async ($, on) => {
+  const { seen, clock } = world(on, { platform: "macos", root: "/tmp/a\nb" });
+  await run($);
+  const ui = await mounted($, clock);
+
+  await ui.press({ key: "terminal" });
+
+  expect(seen.copies).toEqual([]);
+  expect(seen.runs.filter(argv => argv[0] !== "node")).toEqual([]);
+  expect(seen.toasts.join()).toContain("No command to paste");
   await ui.unmount();
 });
 

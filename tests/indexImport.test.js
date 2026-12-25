@@ -37,6 +37,7 @@ function cli(root, args, env = {}) {
 
 test("the CLI knows the kept subcommands and no others", () => {
   const root = mkTemp("mm-cli-");
+  const fresh = mkTemp("mm-cli-gone-");
   try {
     for (const kept of ["trace", "rollback-list", "rollback-file", "rollback-run", "improve-review",
       "improve-approve", "improve-reject", "improve-list", "config-set", "config-write", "paths"]) {
@@ -47,11 +48,14 @@ test("the CLI knows the kept subcommands and no others", () => {
       "prepare-improve", "prepare-improve-batch", "improve-stats", "improve-targets",
       "improve-targets-actionable", "improve-status", "report-refresh", "report-print",
       "setup-cursor", "setup-codex"]) {
-      const res = cli(root, [gone]);
+      const res = cli(fresh, [gone]);
       assert.equal(res.status, 1, gone);
       assert.match(res.stderr, new RegExp(`Unknown command: ${gone}`));
+      assert.match(res.stderr, /^  rollback-list$/m, "the usage comes with it");
+      assert.deepEqual(fs.readdirSync(fresh), [], `${gone} wrote something`);
     }
   } finally {
+    rmTemp(fresh);
     rmTemp(root);
   }
 });

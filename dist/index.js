@@ -135,6 +135,8 @@ Commands:
   config-set <key> <value>
   config-write <json>
   paths`;
+const COMMANDS = ["trace", "improve-list", "improve-review", "improve-approve", "improve-reject", "rollback-list",
+    "rollback-file", "rollback-run", "config-set", "config-write", "paths"];
 async function main() {
     const [, , command, ...args] = process.argv;
     try {
@@ -178,9 +180,6 @@ async function main() {
             case "rollback-run":
                 await runRollbackRun(args[0]);
                 break;
-            default:
-                console.error(`Unknown command: ${command}`);
-                process.exit(1);
         }
     }
     catch (err) {
@@ -196,6 +195,12 @@ if (require.main === module) {
         const asked = process.argv[2] !== undefined;
         (asked ? console.log : console.error)(USAGE);
         process.exitCode = asked ? 0 : 1;
+        return;
+    }
+    // Refused here, so that a mistyped command writes nothing.
+    if (!COMMANDS.includes(process.argv[2])) {
+        console.error(`Unknown command: ${(0, runtime_js_1.clean)(process.argv[2])}\n\n${USAGE}`);
+        process.exitCode = 1;
         return;
     }
     // Before ensurePersistentData, which gives a new data folder the shipped settings.

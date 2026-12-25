@@ -86,6 +86,11 @@ async function terminal($: EngineInterface) {
 
 async function newTerminal($: EngineInterface, surface: RenderSurface) {
   const { path } = await script($);
+  // Pasted, such a path would name another folder or add a line.
+  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(path)) {
+    $.ui.toast("No command to paste: the program folder's path holds a line break or an invisible character.");
+    return;
+  }
   const command = `node '${path.replaceAll("'", "'\\''")}' --show`;
   const overSsh = Boolean((await $.env.get("SSH_CONNECTION")) || (await $.env.get("SSH_TTY")));
   const { platform } = await $.session.info();
@@ -119,7 +124,6 @@ export const register: Register = on => {
     await $.command.register({
       name: "metamorph",
       description: "Show the metamorph pane prototype",
-      argumentHint: "trace",
       immediate: true,
     });
     return next(e);
