@@ -288,3 +288,78 @@ test("write: a record without a backup checksum stays valid", (t) => {
   home.write(home.file, OLD.replace("old text", "third text"));
   assert.equal(Object.values(home.entries())[0].backupChecksum, sha(Buffer.from(NEW)));
 });
+
+// The forward write: an edit saved between the last check and the replacement stops it.
+const SECOND = OLD.replace("old text", "second text");
+
+for (const [name, before, change, expected] of [
+  ["an edit", NEW, 'fs.writeFileSync(FILE, "late edit\\n")', "late edit\n"],
+  ["a deletion", NEW, "fs.unlinkSync(FILE)", null],
+  ["a file made where there was none", null, 'fs.writeFileSync(FILE, "made late\\n")', "made late\n"],
+]) {
+  test(`write: ${name} just before the file is replaced is kept`, (t) => {
+    const home = setup(t);
+    if (before === null) fs.unlinkSync(home.file);
+    const entries = home.entries();
+    const backups = home.backups();
+    const preload = path.join(home.home, "preload.js");
+    fs.writeFileSync(preload, `const fs = require("fs");\nconst FILE = ${JSON.stringify(home.file)};\n${atReplace(change)}`);
+    const script = `
+      const [dist, file, content, data] = process.argv.slice(1);
+      const { writeWithBackup } = require(dist + "/rollback/writer.js");
+      const { loadConfig } = require(dist + "/config.js");
+      writeWithBackup(file, content, "r2", loadConfig(data), data).then((r) => console.log(JSON.stringify(r)));`;
+    const r = home.node(["-r", preload, "-e", script, DIST, home.file, SECOND, home.data]);
+    assert.equal(r.status, 0, r.stderr);
+    const result = JSON.parse(r.stdout);
+    assert.equal(result.ok, false);
+    assert.match(result.error, /nothing was written/);
+    if (expected === null) assert.equal(fs.existsSync(home.file), false);
+    else assert.equal(fs.readFileSync(home.file, "utf8"), expected);
+    assert.deepEqual(home.entries(), entries);
+    assert.deepEqual(home.backups(), backups);
+    assert.deepEqual(fs.readdirSync(path.dirname(home.file)).filter((f) => f.endsWith(".tmp")), []);
+  });
+}
+// The write could not be recorded, so it is taken back: but not over an edit made in the meantime.
+for (const [name, before] of [["a file there was", NEW], ["a new file", null]]) {
+    for (const edited of [false, true]) {
+        test(`write: a failed record on ${name}, ${edited ? "edited since: left as it is" : "untouched: taken back"}`, (t) => {
+            const home = setup(t);
+            if (before === null) fs.unlinkSync(home.file);
+            const entries = home.entries();
+            const backups = home.backups();
+            const preload = path.join(home.home, "preload.js");
+            fs.writeFileSync(preload, `const fs = require("fs");
+              const rename = fs.renameSync;
+              fs.renameSync = (from, to) => {
+                if (String(to).endsWith("manifest.json")) {
+                  ${edited ? `fs.writeFileSync(${JSON.stringify(home.file)}, "late edit\\n");` : ""}
+                  throw new Error("disk full");
+                }
+                rename(from, to);
+              };`);
+            const script = `
+              const [dist, file, content, data] = process.argv.slice(1);
+              const { writeWithBackup } = require(dist + "/rollback/writer.js");
+              const { loadConfig } = require(dist + "/config.js");
+              writeWithBackup(file, content, "r2", loadConfig(data), data).then((r) => console.log(JSON.stringify(r)));`;
+            const r = home.node(["-r", preload, "-e", script, DIST, home.file, SECOND, home.data]);
+            assert.equal(r.status, 0, r.stderr);
+            const result = JSON.parse(r.stdout);
+            assert.equal(result.ok, false);
+            assert.deepEqual(home.entries(), entries);
+            if (edited) {
+                assert.equal(fs.readFileSync(home.file, "utf8"), "late edit\n");
+                assert.match(result.error, /left as it is/);
+                if (before !== null) assert.ok(result.error.includes(home.backups().find((f) => !backups.includes(f))), result.error);
+                // the version from before this write is not thrown away
+                assert.equal(home.backups().length, backups.length + (before === null ? 0 : 1));
+            } else {
+                assert.equal(before === null ? fs.existsSync(home.file) : fs.readFileSync(home.file, "utf8"), before ?? false);
+                assert.match(result.error, /was undone/);
+                assert.deepEqual(home.backups(), backups);
+            }
+        });
+    }
+}
