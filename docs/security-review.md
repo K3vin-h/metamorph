@@ -8,6 +8,7 @@ A security review is warranted because metamorph (1) reads files that may contai
 
 | Threat | Control | Location |
 |------------------------------|------------------------|-------------------|
+| Project settings pointing metamorph at their own plugin or data folder | Refuse relative paths and folders inside the current project | `runtime.js#resolvePluginRoot`, `resolveDataRoot` |
 | Writing a file *outside* the allowed folders | Reject a `..` path segment, resolve the real path, confirm it's inside an allowed folder | `security.js#confinePath` |
 | Using a symlink to escape to a forbidden location | Resolve the real location before trusting it | `security.js#confinePath` |
 | Editing files you never permitted | Check the file's category against your allow/deny lists | `permissions.js#checkWritePermission` |
@@ -119,6 +120,7 @@ These are deliberate or accepted gaps. Do not rely on metamorph beyond them.
 - A skill path whose directory name contains a literal `..` (for example `my..dir`) is treated as denied, even if no deny glob matches it.
 - Codex `apply_patch` events with relative targets are dropped from analysis, so that activity is not scored.
 - Cursor and Codex targets can be scored and reported but not written by improve, because the write roots are `~/.claude` and the project directory.
+- The folder check does not cover the hook and command lines that start metamorph, a folder elsewhere on disk outside the project, or a project folder above the working directory when `CLAUDE_PROJECT_DIR` is not set.
 - `hook-errors.log` rotation is best-effort; concurrent hook runs can interleave or lose a trim.
 - `trace` redaction is best-effort. Prose passwords, unquoted code-like values, some tool-specific options, `cat .*`, `rg --heading` without line numbers, and renamed or linked copies of denied files can get through. It also hides some harmless text. See [privacy-model.md](privacy-model.md#scrubbing).
 - Anyone who has the printed URL can read the trace while the server runs.

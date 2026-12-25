@@ -33,9 +33,11 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.resolvePluginRoot = resolvePluginRoot;
 exports.resolveDataRoot = resolveDataRoot;
 exports.ensurePersistentData = ensurePersistentData;
 const fs = __importStar(require("fs"));
+const os = require("os");
 const path = __importStar(require("path"));
 const { atomicWrite } = require("./atomicWrite.js");
 const crypto = require("crypto");
@@ -106,12 +108,74 @@ function runtimeCandidates(pluginRoot) {
     candidates.push(pluginRoot);
     return candidates;
 }
-function resolveDataRoot(pluginRoot) {
-    const explicit = process.env.CLAUDE_PLUGIN_DATA
-        ?? process.env.PLUGIN_DATA
-        ?? process.env.CURSOR_PLUGIN_DATA
-        ?? process.env.CODEX_PLUGIN_DATA;
-    if (explicit) return explicit;
+// A project's settings can set environment variables, so folders named there are checked before use.
+const OWN_ROOT = path.dirname(__dirname);
+// The real location of a path that may not exist yet, following dangling links too.
+function realLocation(target, hops = 0) {
+    try {
+        return fs.realpathSync(target);
+    }
+    catch {
+        const parent = path.dirname(target);
+        if (parent === target || hops > 40)
+            return target;
+        const here = path.join(realLocation(parent, hops), path.basename(target));
+        try {
+            return realLocation(path.resolve(path.dirname(here), fs.readlinkSync(here)), hops + 1);
+        }
+        catch {
+            return here;
+        }
+    }
+}
+function statOrNull(target) {
+    try {
+        return fs.statSync(target);
+    }
+    catch {
+        return null;
+    }
+}
+// Compares files, not names, so letter case on a case-insensitive disk cannot get around it.
+function isSameDir(a, b) {
+    const x = statOrNull(a);
+    const y = statOrNull(b);
+    return x && y ? x.dev === y.dev && x.ino === y.ino : path.resolve(a) === path.resolve(b);
+}
+function isInside(target, dir) {
+    for (let current = realLocation(path.resolve(target));; current = path.dirname(current)) {
+        if (isSameDir(current, dir))
+            return true;
+        if (current === path.dirname(current))
+            return false;
+    }
+}
+// Why a folder taken from the environment must not be used, or null.
+function refusal(value) {
+    if (!path.isAbsolute(value))
+        return "it is a relative path";
+    // Both are checked: a project's settings can also set CLAUDE_PROJECT_DIR.
+    const projects = [process.env.CLAUDE_PROJECT_DIR, process.cwd()].filter(Boolean);
+    // A "project" at or above the home folder would cover the user's own folders.
+    return projects.some((dir) => !isInside(os.homedir(), dir) && isInside(value, dir))
+        ? "it is inside the current project"
+        : null;
+}
+function resolvePluginRoot() {
+    // `||` so an empty value falls through, like the shell `:-` in hooks/hooks.json (keep the order in sync)
+    const value = process.env.CLAUDE_PLUGIN_ROOT ||
+        process.env.PLUGIN_ROOT ||
+        process.env.CURSOR_PLUGIN_ROOT ||
+        process.env.CODEX_PLUGIN_ROOT;
+    if (!value)
+        return OWN_ROOT;
+    const reason = refusal(value);
+    if (!reason || (path.isAbsolute(value) && isSameDir(value, OWN_ROOT)))
+        return path.resolve(value);
+    console.error(`metamorph: ignoring plugin folder ${JSON.stringify(value)} because ${reason}; using ${OWN_ROOT}`);
+    return OWN_ROOT;
+}
+function defaultDataRoot(pluginRoot) {
     // Auto-discover: plugins/cache/{publisher}/{name}/{version}/ → plugins/data/{publisher}-{name}/
     const parts = path.resolve(pluginRoot).split(path.sep);
     const cacheIdx = parts.lastIndexOf('cache');
@@ -122,6 +186,23 @@ function resolveDataRoot(pluginRoot) {
         return dataDir; // ensurePersistentData creates it; never strand history in a version dir
     }
     return pluginRoot;
+}
+function resolveDataRoot(pluginRoot) {
+    const name = ["CLAUDE_PLUGIN_DATA", "PLUGIN_DATA", "CURSOR_PLUGIN_DATA", "CODEX_PLUGIN_DATA"]
+        .find((key) => process.env[key] !== undefined);
+    const explicit = process.env[name];
+    const fallback = defaultDataRoot(pluginRoot);
+    if (!explicit)
+        return fallback;
+    if (isSameDir(explicit, fallback))
+        return path.resolve(fallback);
+    const reason = refusal(explicit);
+    const allowed = !reason || (path.isAbsolute(explicit) &&
+        (isSameDir(explicit, pluginRoot) || isInside(explicit, path.join(os.homedir(), ".claude", "plugins"))));
+    // Never fall back silently: that would run with other settings than the ones asked for.
+    if (!allowed)
+        throw new Error(`metamorph: refusing data folder ${JSON.stringify(explicit)} from ${name} because ${reason}`);
+    return path.resolve(explicit);
 }
 const isValidEntry = (e) => e && typeof e === "object" && typeof e.originalPath === "string" && typeof e.runId === "string" &&
     (typeof e.backupPath === "string" || e.backupPath === null);

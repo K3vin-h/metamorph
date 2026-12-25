@@ -27,9 +27,18 @@ These commands use POSIX shell parameter expansion (`${VAR:-default}`), and the 
 
 ### Plugin root and data root
 
-Inside `dist/index.js` the plugin root is the first non-empty of `CLAUDE_PLUGIN_ROOT`, `PLUGIN_ROOT`, `CURSOR_PLUGIN_ROOT`, `CODEX_PLUGIN_ROOT`, falling back to the parent of `dist/`. An empty variable falls through, matching the shell `:-` in the commands. Keep this order in sync with the hook and command files. The `paths` subcommand prints the resolved roots as JSON.
+Inside `dist/index.js` the plugin root (decided once, by `resolvePluginRoot` in `dist/runtime.js`) is the first non-empty of `CLAUDE_PLUGIN_ROOT`, `PLUGIN_ROOT`, `CURSOR_PLUGIN_ROOT`, `CODEX_PLUGIN_ROOT`, falling back to the parent of `dist/`. An empty variable falls through, matching the shell `:-` in the commands. Keep this order in sync with the hook and command files. The `paths` subcommand prints the resolved roots as JSON.
 
 The data root is resolved by `resolveDataRoot` (see "Data persistence" below).
+
+#### Folders from environment variables are checked
+
+A project's settings can set environment variables, so a root or data folder taken from one is refused when it is a relative path, or when it lies (after following links) inside the current project: `CLAUDE_PROJECT_DIR` or the working directory, both checked. A project that is your home folder or lies above it (`/home`, `/`) is not counted.
+
+- **Plugin root:** the folder the program runs from is always accepted. A refused value is replaced by that folder, with one line on stderr.
+- **Data folder:** also accepted are anything below `~/.claude/plugins/`, the plugin's own folder, and the folder metamorph would use anyway. Any other refused value stops the command with exit code 1 and a one-line error; it never continues with other settings. In a session hook this shows as a hook error and the session goes on.
+
+This check runs inside the program. It cannot protect the command line that starts it: `node "${CLAUDE_PLUGIN_ROOT:-...}/dist/index.js"` runs whatever that variable names.
 
 ### Session id
 
@@ -68,7 +77,7 @@ Every plugin faces the same problem: updating to a new version replaces the prog
 
 metamorph stores your data in a separate, stable folder that updates don't touch. The logic is in `dist/runtime.js`:
 
-- **`resolveDataRoot`** decides where the data folder is. It uses the first set of `CLAUDE_PLUGIN_DATA`, `PLUGIN_DATA`, `CURSOR_PLUGIN_DATA`, `CODEX_PLUGIN_DATA`; otherwise it derives it from the install path, translating the throwaway install location `plugins/cache/{publisher}/{name}/{version}/` into the permanent home `plugins/data/{publisher}-{name}/`. Outside a `cache` layout (for example a local checkout) the plugin folder itself is the data root.
+- **`resolveDataRoot`** decides where the data folder is. It uses the first set of `CLAUDE_PLUGIN_DATA`, `PLUGIN_DATA`, `CURSOR_PLUGIN_DATA`, `CODEX_PLUGIN_DATA` (subject to the check above); otherwise it derives it from the install path, translating the throwaway install location `plugins/cache/{publisher}/{name}/{version}/` into the permanent home `plugins/data/{publisher}-{name}/`. Outside a `cache` layout (for example a local checkout) the plugin folder itself is the data root.
 - **`ensurePersistentData`** runs at startup (for every command except `trace`, which writes nothing and also skips the error log). The first time, it copies existing settings and history from the current and sibling version folders into the permanent folder — only files not already present (`copyPathIfMissing`), so it never overwrites newer data — and then writes a `.migrated` marker. With the marker present it does nothing, so a file you delete is not copied back. It deliberately does **not** copy `report.md`, which is always regenerated fresh from `analysis.json` (an old copy would show stale numbers).
 
 `trace` uses the same data folder to find `config.jsonc`, and falls back to the plugin folder's copy, then to the defaults. Since it skips the migration, it does not pick up settings left in an older version's folder.
