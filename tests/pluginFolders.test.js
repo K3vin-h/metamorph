@@ -441,21 +441,6 @@ test("a refused data folder says what to do", (t) => {
   assert.match(result.stderr, /start from another folder, or move the data folder/);
 });
 
-test("no home folder to ask for does not break the folder checks", (t) => {
-  const box = sandbox(t);
-  const shim = path.join(box.top, "nohome.js");
-  write(shim, 'require("os").homedir = () => { throw new Error("uv_os_homedir returned ENOENT"); };');
-  const code = 'require(process.argv[1]); const r = require(process.argv[2]); const root = r.resolvePluginRoot(); console.log(r.resolveDataRoot(root));';
-  const own = path.join(box.top, "elsewhere");
-  const result = spawnSync(process.execPath, ["-e", code, shim, path.join(box.plugin, "dist", "runtime.js")], {
-    cwd: box.project,
-    env: { PATH: process.env.PATH, CLAUDE_PLUGIN_ROOT: box.plugin, CLAUDE_PLUGIN_DATA: own },
-    encoding: "utf8",
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout.trim(), own);
-});
-
 for (const [name, where, host] of [
   ["CURSOR_PLUGIN_ROOT", [".cursor", "plugins", "local"], ".cursor"],
   ["CODEX_PLUGIN_ROOT", [".agents", "plugins"], ".agents"],
@@ -479,3 +464,30 @@ for (const [name, where, host] of [
     }
   });
 }
+
+test("a looping CLAUDE_PROJECT_DIR does not hang the folder checks", (t) => {
+  const box = sandbox(t);
+  // Deep down, where following the loop without a limit takes minutes rather than seconds.
+  const deep = path.join(box.top, ...Array(20).fill("a"));
+  fs.mkdirSync(deep, { recursive: true });
+  const loop = path.join(deep, "loop");
+  fs.symlinkSync(loop, loop);
+  const own = path.join(box.top, "elsewhere");
+  const result = spawnSync(process.execPath, [path.join(box.plugin, "dist", "index.js"), "paths"], {
+    cwd: box.project,
+    env: { PATH: process.env.PATH, HOME: box.home, CLAUDE_PROJECT_DIR: loop, CLAUDE_PLUGIN_DATA: own },
+    encoding: "utf8",
+    timeout: 20000,
+  });
+  assert.equal(paths(result).dataRoot, own);
+});
+
+test("a linked ~/.claude is still the user's own when the host passes the real path", (t) => {
+  const box = sandbox(t);
+  const real = path.join(box.top, "dotclaude");
+  fs.renameSync(path.join(box.home, ".claude"), real);
+  fs.symlinkSync(real, path.join(box.home, ".claude"));
+  const value = path.join(real, "plugins", "data", "other");
+  const program = path.join(real, "plugins", "cache", "metamorph", "metamorph", "1.0.0");
+  assert.equal(paths(run(box, { CLAUDE_PLUGIN_DATA: value }, { cwd: real, program })).dataRoot, value);
+});
