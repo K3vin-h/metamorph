@@ -11,30 +11,41 @@
     const MAX_FILES = 100;
     const MAX_TEXT = 4000;
     const MAX_WARNINGS = 20;
+    const MAX_LINES = 100; // of one goal or report
+    const MAX_AGENTS = 100;
 
     const rows = (value) => Array.isArray(value) ? value.filter((x) => x && typeof x === "object") : [];
     const words = (value, max) => globalThis.metamorphChip.text(value, max);
     const ID = 255; // As the chip reads an ID: cut shorter, two agents could be one.
     // A goal or report keeps its lines.
     const paragraphs = (value) => typeof value === "string"
-        ? value.slice(0, MAX_TEXT).split("\n").map((line) => words(line, MAX_TEXT) ?? "").join("\n").trim() : "";
+        ? value.slice(0, MAX_TEXT).split("\n", MAX_LINES).map((line) => words(line, MAX_TEXT) ?? "").join("\n").trim() : "";
     const cutNote = (value, max = MAX_TEXT) => typeof value === "string" && value.length > max
         && note(`Showing first ${count(max)} of ${count(value.length)} characters.`);
+    // What paragraphs() leaves out, by characters or by lines.
+    const cutNotes = (value) => [cutNote(value), typeof value === "string"
+        && value.slice(0, MAX_TEXT).split("\n", MAX_LINES + 1).length > MAX_LINES
+        && note(`Showing first ${count(MAX_LINES)} lines.`)].filter(Boolean);
 
     function report(agent) {
-        const text = paragraphs(agent.report);
-        if (!text)
+        if (!words(agent.report, MAX_TEXT))
             return note("No report.");
-        const body = el("div", "ov-report", note("reported by the agent"), el("p", "ov-words", text), cutNote(agent.report));
-        body.hidden = true;
+        let body; // Made when first asked for: a list holds many reports.
         const toggle = button("ov-toggle", "Show report");
         toggle.setAttribute("aria-expanded", "false");
+        const box = el("div", "", toggle);
         toggle.addEventListener("click", () => {
-            body.hidden = !body.hidden;
+            if (body)
+                body.hidden = !body.hidden;
+            else {
+                body = el("div", "ov-report", note("reported by the agent"),
+                    el("p", "ov-words", paragraphs(agent.report)), ...cutNotes(agent.report));
+                box.append(body);
+            }
             toggle.setAttribute("aria-expanded", String(!body.hidden));
             toggle.textContent = body.hidden ? "Show report" : "Hide report";
         });
-        return el("div", "", toggle, body);
+        return box;
     }
 
     function fileList(agent) {
@@ -80,7 +91,8 @@
     // main's RESULT: its own warnings and report, then a line per subagent.
     function subagentLines(overview, named) {
         const chip = globalThis.metamorphChip;
-        const lines = chip.agentsOf(overview).filter((a) => a.id !== "main").map((a) => {
+        const subs = chip.agentsOf(overview).filter((a) => a.id !== "main");
+        const lines = subs.slice(0, MAX_AGENTS).map((a) => {
             const access = chip.accessOf(a);
             const name = el("h4", "ov-name", chip.labelOf(a));
             if (access !== "open")
@@ -88,11 +100,15 @@
             const warnings = chip.warningsOf(overview, a);
             const facts = [stateWords({ access, status: words(a.status) ?? "unknown" }),
                 counted(a.files, "file"), counted(a.commits, "commit"),
-                plural(warnings, "warning")];
-            return el("li", "ov-line", name, el("p", "ov-words", paragraphs(a.goal) || "Goal unknown"), cutNote(a.goal),
-                el("p", warnings ? "ov-warn" : "muted", facts.join(" · ")), warningList(named, a), report(a));
+                warnings === null ? "warnings unknown" : plural(warnings, "warning")];
+            return el("li", "ov-line", name, el("p", "ov-words", paragraphs(a.goal) || "Goal unknown"), ...cutNotes(a.goal),
+                el("p", warnings === 0 ? "muted" : "ov-warn", facts.join(" · ")), warningList(named, a), report(a));
         });
-        return lines.length ? el("ul", "ov-list", ...lines) : note("No subagents.");
+        if (!lines.length)
+            return note("No subagents.");
+        const shown = el("ul", "ov-list", ...lines);
+        return subs.length > MAX_AGENTS
+            ? el("div", "", shown, note(`${count(subs.length - MAX_AGENTS)} more not listed.`)) : shown;
     }
 
     function drawCallout(overview, scene, id) {
@@ -113,7 +129,7 @@
             el("p", "ov-number", block.number === null ? "unknown" : count(block.number), " ",
                 block.number !== null && UNITS[id] && el("span", "ov-unit", block.number === 1 ? UNITS[id] : `${UNITS[id]}s`)),
             el("p", goal ? "ov-sentence ov-words" : "ov-sentence", goal || block.sentence),
-            goal && cutNote(agent.goal),
+            ...(goal ? cutNotes(agent.goal) : []),
             block.perMark > 1 && note(`Each mark in this block stands for ${count(block.perMark)} ${
                 id === "result" && isMain ? "subagents" : MARKED[id]}.`),
             id === "result" && isMain && rows(overview.agents).length > 1 && note(

@@ -45,7 +45,10 @@
             return cell;
         });
         const face = el("div", "ov-face", el("div", "ov-inner", ...cells));
-        return { die: el("div", "ov-die", face), buttons };
+        const die = el("div", "ov-die", face);
+        die.setAttribute("role", "group");
+        die.setAttribute("aria-label", `Chip of ${scene.label}`);
+        return { die, buttons };
     }
 
     Object.assign(page, { drawDie });

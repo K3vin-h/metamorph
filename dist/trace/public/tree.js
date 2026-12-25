@@ -2,10 +2,12 @@
 // The agent list of the overview: real buttons in nested lists.
 (() => {
     const page = globalThis.tracePage;
-    const { el, button, plural } = page;
+    const { el, button, note, count, plural } = page;
+    const MAX_ROWS = 500; // in one list: more can't be read, and spread into one call they overflow the stack
     const stateWords = (node) => node.access !== "open" ? globalThis.metamorphChip.NOTES[node.access]
         : node.status === "unknown" ? "status unknown" : node.status;
-    const warningWords = (node) => node.warnings > 0 && el("span", "ov-warn", `! ${plural(node.warnings, "warning")}`);
+    const warningWords = (node) => node.warnings === null ? el("span", "ov-warn", "warnings unknown")
+        : node.warnings > 0 && el("span", "ov-warn", `! ${plural(node.warnings, "warning")}`);
 
     // nodes: what treeOf returns. Returns the list and the agent buttons by id.
     function drawTree(nodes, pick) {
@@ -38,7 +40,9 @@
         }
         while (todo.length) {
             const [children, list] = todo.pop();
-            list.append(...children.map(item));
+            list.append(...children.slice(0, MAX_ROWS).map(item));
+            if (children.length > MAX_ROWS)
+                list.append(el("li", "", note(`${count(children.length - MAX_ROWS)} more not listed.`)));
         }
         return { list: top, buttons };
     }

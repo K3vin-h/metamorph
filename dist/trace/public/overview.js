@@ -6,7 +6,8 @@
         stateWords } = page;
     const MINUTE = 60000;
     const MAX_GOAL = 300;
-    const ID = 255; // As the chip reads an ID.
+    const MAX_ROWS = 500; // of the timeline
+    const MAX_NOTICES = 100;
     let root; // The section, once there is something to show.
     let said; // The failure it shows, so that a retry that fails the same way is not announced again.
 
@@ -63,7 +64,7 @@
         const chip = globalThis.metamorphChip;
         const spans = new Map();
         for (const span of Array.isArray(overview.timeline?.spans) ? overview.timeline.spans : []) {
-            const id = chip.text(span?.agentId, ID);
+            const id = chip.idOf(span?.agentId);
             const start = Date.parse(span?.start);
             if (id !== null && !Number.isNaN(start))
                 spans.set(id, { start, end: Date.parse(span.end), from: span.start });
@@ -93,11 +94,13 @@
             return el("li", "ov-span", name, el("span", "ov-track", bar),
                 el("span", "ov-when", `${clock(span.from)}, ${took}`));
         };
-        const rows = flat(nodes).map(row);
+        const agents = flat(nodes);
+        const rows = agents.slice(0, MAX_ROWS).map(row);
         // The rows scroll and a phone shows no scrollbar, so the note says how many there are.
         return el("div", "ov-timeline", el("h2", "", "Timeline"),
-            note(`${plural(rows.length, "agent")}. Times are an estimate from the logs.`),
-            scrolls(el("div", "ov-rows", el("ul", "ov-list", ...rows)), "Timeline rows"));
+            note(`${plural(agents.length, "agent")}. Times are an estimate from the logs.`),
+            scrolls(el("div", "ov-rows", el("ul", "ov-list", ...rows)), "Timeline rows"),
+            agents.length > MAX_ROWS && note(`${count(agents.length - MAX_ROWS)} more not listed.`));
     }
 
     function draw(data) {
@@ -149,12 +152,20 @@
 
         const nodes = chip.treeOf(data);
         const tree = drawTree(nodes, pickAgent);
-        const notices = (Array.isArray(data.notices) ? data.notices : []).map((n) => chip.text(n, 300)).filter(Boolean);
+        // It scrolls: reachable by keyboard. It stays a nav, so no role.
+        const agentsBox = el("nav", "ov-agents", el("h2", "", "Agents"), tree.list);
+        agentsBox.setAttribute("tabindex", "0");
+        agentsBox.setAttribute("aria-label", "Agents");
+        const given = Array.isArray(data.notices) ? data.notices : [];
+        const left = chip.leftOut(data);
+        const notices = (left ? [`${plural(left, "agent")} left out: ${left === 1 ? "its ID reads" : "their IDs read"} ` +
+            "the same as another agent's."] : []).concat(given).map((n) => chip.text(n, 300)).filter(Boolean);
         const noticeBox = notices.length > 0 && scrolls(el("div", "ov-notices muted",
-            el("ul", "ov-list", ...notices.map((n) => el("li", "ov-notice", n)))), "Notices");
+            el("ul", "ov-list", ...notices.slice(0, MAX_NOTICES).map((n) => el("li", "ov-notice", n))),
+            notices.length > MAX_NOTICES && note(`${count(notices.length - MAX_NOTICES)} more not listed.`)), "Notices");
         mount(...[goalBar(data, chip.agentsOf(data).length), noticeBox,
             el("div", "ov-grid",
-                el("nav", "ov-agents", el("h2", "", "Agents"), tree.list),
+                agentsBox,
                 callout, stage),
             timeline(data, nodes), note("The steps below are the main agent's."), live].filter(Boolean));
         pickAgent("main");
@@ -168,5 +179,16 @@
         }
     }
 
-    page.overview = () => load("overview", "/api/overview", draw);
+    // A fault while drawing would be the same next time, so it is shown and not asked again.
+    const drawn = (data) => {
+        try {
+            draw(data);
+        }
+        catch (err) {
+            said = undefined;
+            mount(failure("the overview", err));
+        }
+    };
+
+    page.overview = () => load("overview", "/api/overview", drawn);
 })();

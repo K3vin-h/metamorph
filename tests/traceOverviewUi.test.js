@@ -345,6 +345,8 @@ test("a long goal or report says how much of it is shown; the GOAL callout keeps
     assert.match(callout().textContent, /first line\nword [^]*the end/);
     assert.doesNotMatch(callout().textContent, /Showing first/);
     cell("result").click();
+    // The report is built when asked for.
+    press(callout(), "Show report");
     assert.match(callout().textContent, /Showing first 4,000 of 5,000 characters\./);
 });
 
@@ -388,6 +390,96 @@ test("an hour and more is said in hours", async () => {
     data.timeline.spans[1].end = "2026-01-05T10:32:00.000Z";
     const { one } = await load(data);
     assert.match(one("ov-timeline").textContent, /1 h 30 min/);
+});
+
+// The fixture with many more subagents, each a copy of one.
+function crowd(count, fields = {}) {
+    const data = structuredClone(FIXTURE);
+    const like = data.agents[1];
+    data.agents = data.agents.concat(Array.from({ length: count },
+        (_, i) => ({ ...like, id: `b${i}`, type: null, description: `Crowd ${i}`, ...fields })));
+    return data;
+}
+const lines = (node) => node.own.split("\n").length;
+
+test("RESULT lists at most 100 subagents, cuts long texts and builds a report only when asked", async () => {
+    const long = "word\n".repeat(700);
+    const { cell, callout } = await load(crowd(150, { goal: long, report: long }));
+    cell("result").click();
+    assert.equal(find(callout(), "ov-line").length, 100);
+    assert.match(callout().textContent, /\d+ more not listed\./);
+    assert.equal(find(callout(), "ov-report").length, 0, "no report before it is asked for");
+    assert.ok(callout().all().every((n) => lines(n) <= 100));
+    assert.match(callout().textContent, /Showing first 100 lines\./);
+    const last = find(callout(), "ov-line").at(-1);
+    press(last, "Show report");
+    assert.equal(find(callout(), "ov-report").length, 1);
+    assert.match(shown(last), /reported by the agent[^]*word/);
+    press(last, "Hide report");
+    assert.doesNotMatch(shown(last), /reported by the agent/);
+});
+
+test("a huge overview draws, with the rows it leaves out said", async () => {
+    const data = crowd(600);
+    data.notices = Array(130000).fill("made-up notice");
+    const { root, one } = await load(data);
+    // 500 in one list, and the few under them.
+    assert.ok(find(root(), "ov-agent").length <= 510);
+    assert.equal(find(one("ov-rows"), "ov-span").length, 500);
+    assert.equal(find(root(), "ov-notice").length, 100);
+    for (const box of ["ov-agents", "ov-timeline", "ov-goal"])
+        assert.ok(one(box), box);
+    assert.match(one("ov-agents").textContent, /\d+ more not listed\./);
+    assert.match(one("ov-timeline").textContent, /\d+ more not listed\./);
+    assert.match(root().textContent, /129,900 more not listed\./);
+});
+
+test("a fault while drawing is shown once and not asked again", async () => {
+    const page = await load(FIXTURE, 500);
+    page.context.metamorphChip.sceneOf = () => { throw new Error("made-up drawing fault"); };
+    page.state.status = 200;
+    await page.ping(10);
+    const asked = page.asked();
+    await page.ping(80);
+    assert.equal(page.asked(), asked);
+    assert.match(page.root().textContent, /Could not load the overview: made-up drawing fault/);
+});
+
+test("a running agent's bar reaches the end of the axis", async () => {
+    const { root } = await load(FIXTURE);
+    const bars = find(root(), "ov-open");
+    assert.equal(bars.length, 2);
+    for (const bar of bars)
+        assert.ok(Math.abs(parseFloat(bar.style.left) + parseFloat(bar.style.width) - 100) < 0.2,
+            `${bar.style.left} + ${bar.style.width}`);
+});
+
+test("the chip's blocks are a group with the agent's name", async () => {
+    const { one } = await load(FIXTURE);
+    assert.equal(one("ov-die").attrs.role, "group");
+    assert.equal(one("ov-die").attrs["aria-label"], "Chip of main");
+});
+
+test("unknown warnings and agents left out are said", async () => {
+    const data = structuredClone(FIXTURE);
+    data.agents[1].errors = null;
+    data.agents = data.agents.concat({ ...data.agents[1], id: `${data.agents[1].id}\u200b` });
+    const { root, cell, callout, agent } = await load(data);
+    assert.match(agent("List the routes").textContent, /warnings unknown/);
+    cell("result").click();
+    assert.match(callout().textContent, /List the routes[^]*warnings unknown/);
+    assert.match(root().textContent, /1 agent left out: its ID reads the same as another agent's\./);
+});
+
+test("the agent list and the timeline scroll by keyboard and show that they scroll", async () => {
+    const { one } = await load(FIXTURE);
+    for (const box of ["ov-agents", "ov-rows"]) {
+        assert.equal(one(box).attrs.tabindex, "0", box);
+        assert.ok(one(box).attrs["aria-label"], box);
+    }
+    const css = read(path.join(PUBLIC, "overview.css"));
+    assert.match(css, /\.ov-agents, \.ov-rows \{[^}]*radial-gradient[^}]*background-attachment: local, local, scroll, scroll/);
+    assert.match(css, /#overview:focus \{[^}]*outline: 2px solid/);
 });
 
 test("boxes that scroll are named regions around their lists, and there is none without content", async () => {

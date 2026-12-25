@@ -6,8 +6,8 @@ body.ov-on { display: block; height: auto; }
 @media (min-width: 900px) { body.ov-on main { height: 90vh; height: 90dvh; } }
 
 #overview h4 { margin: 0; font-size: 13px; }
-/* Focused only to say where Tab goes on from. */
-#overview:focus { outline: none; }
+/* Focused only to say where Tab goes on from, which has to be seen. */
+#overview:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
 #overview button { border-color: var(--hair); }
 #overview button:hover { border-color: var(--line); }
 #overview :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -31,6 +31,14 @@ body.ov-on { display: block; height: auto; }
 .ov-callout { grid-area: callout; max-height: 620px; overflow: auto; padding: 14px 2px 2px; border-top: 3px solid transparent;
   background: var(--frame) top / 100% 3px no-repeat border-box; }
 .ov-stage { grid-area: stage; min-width: 0; position: relative; }
+/* A phone draws no scrollbar, so a shade at the edge says there is more: the black covers (which move with the
+   rows) hide it at either end. */
+.ov-agents, .ov-rows { background:
+    linear-gradient(#000 40%, transparent) top / 100% 28px no-repeat,
+    linear-gradient(transparent, #000 60%) bottom / 100% 28px no-repeat,
+    radial-gradient(farthest-side at 50% 0, rgb(125 147 168 / .7), transparent) top / 100% 12px no-repeat,
+    radial-gradient(farthest-side at 50% 100%, rgb(125 147 168 / .7), transparent) bottom / 100% 12px no-repeat;
+  background-attachment: local, local, scroll, scroll; }
 
 .ov-tree { margin-top: 8px; }
 .ov-tree ul { margin-left: 9px; padding-left: 9px; border-left: 1px solid var(--hair); }
