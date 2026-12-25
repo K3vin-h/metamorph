@@ -22,6 +22,18 @@ How metamorph is structured. Version 2 is in development: the parts below are th
 | `live.js` | Follows a growing log: the page's ping checks its size and time, and a change rebuilds the whole trace. After a failure it tries again with a growing pause; two slow builds in a row end it |
 | `trace.js`, `server.js`, `public/` | Combine the above, serve the API (including `GET /api/findings`), draw the page |
 
+## Agent chip
+
+`dist/chip/` draws one agent of a multi-agent overview (the shape in [contracts.md](contracts.md)) as a die of seven blocks. The pane prototype and the web page use it; no command builds a real overview yet.
+
+| File | Purpose |
+|------|---------|
+| `scene.js` | One agent as seven blocks, with every log text cleaned. Also runs in the browser |
+| `agentTree.js` | Who started whom, for the agent list. Also runs in the browser |
+| `cells.js` | The chip as terminal characters, or as a plain list where it does not fit |
+| `picture.js` | The chip as a PNG |
+| `draw.js`, `demo.js` | Draw from an overview file; the made-up drawing the pane shows |
+
 ## Improve and rollback
 
 No command creates new suggestions at the moment. What is kept is the safe half of the flow, which a later release calls again:
