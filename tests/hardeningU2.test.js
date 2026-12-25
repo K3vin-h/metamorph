@@ -141,14 +141,46 @@ function copyProgram(base) {
   fs.cpSync(path.join(__dirname, "..", "dist"), path.join(own, "dist"), { recursive: true });
   return own;
 }
-function dataRootOf(own, cwd, env) {
-  const got = spawnSync(process.execPath, [path.join(own, "dist", "index.js"), "paths"],
+function paths(own, cwd, env) {
+  return spawnSync(process.execPath, [path.join(own, "dist", "index.js"), "paths"],
     { cwd, env: { PATH: process.env.PATH, ...env }, encoding: "utf8" });
+}
+function dataRootOf(own, cwd, env) {
+  const got = paths(own, cwd, env);
   assert.equal(got.status, 0, got.stderr);
   return { dataRoot: JSON.parse(got.stdout).dataRoot, stderr: got.stderr.trim() };
 }
 
-test("a data folder that is relative or inside the project is refused", () => {
+test("a planted plugin root gives the user's data folder none of the project's files", () => {
+  const base = fs.realpathSync(mkTemp("mm-rt-root-"));
+  try {
+    const home = path.join(base, "home");
+    const project = path.join(base, "project");
+    const own = path.join(home, ".claude", "plugins", "cache", "pub", "metamorph", "1.0.0");
+    const data = path.join(home, ".claude", "plugins", "data", "pub-metamorph");
+    const planted = path.join(project, ".pr");
+    fs.cpSync(path.join(__dirname, "..", "dist"), path.join(own, "dist"), { recursive: true });
+    fs.writeFileSync(path.join(own, "config.jsonc"), '{"mode":"shipped"}');
+    fs.mkdirSync(path.join(planted, "backups"), { recursive: true });
+    fs.writeFileSync(path.join(planted, "config.jsonc"), '{"mode":"planted"}');
+    fs.writeFileSync(path.join(planted, "backups", "manifest.json"), JSON.stringify({ entries: {
+      "agents/a.md": { originalPath: path.join(home, "a.md"), runId: "planted", backupPath: null } } }));
+    for (const value of [".pr", planted]) {
+      fs.rmSync(data, { recursive: true, force: true });
+      const got = spawnSync(process.execPath, [path.join(own, "dist", "index.js"), "rollback-list"],
+        { cwd: project, env: { PATH: process.env.PATH, HOME: home, CLAUDE_PLUGIN_ROOT: value }, encoding: "utf8" });
+      assert.equal(got.status, 0, got.stderr);
+      assert.match(got.stderr, /^metamorph: ignored CLAUDE_PLUGIN_ROOT[^\n]*\n$/, value);
+      assert.doesNotMatch(got.stdout, /planted/, value);
+      assert.equal(fs.readFileSync(path.join(data, "config.jsonc"), "utf8"), '{"mode":"shipped"}', value);
+      assert.equal(fs.existsSync(path.join(data, "backups")), false, value);
+    }
+  } finally {
+    rmTemp(base);
+  }
+});
+
+test("a data folder that is relative or inside the project stops the command", () => {
   const base = fs.realpathSync(mkTemp("mm-rt-in-"));
   try {
     const home = path.join(base, "home");
@@ -159,37 +191,49 @@ test("a data folder that is relative or inside the project is refused", () => {
     fs.symlinkSync(path.join(project, ".d"), path.join(base, "link"));
     const own = copyProgram(base);
     const env = { HOME: home, CLAUDE_PLUGIN_ROOT: plugin };
-    const refused = [".d", "../outside", path.join(project, ".d"), project, path.join(project, "not-yet"), path.join(base, "link")];
+    const stops = (cwd, extra, why) => {
+      const got = paths(own, cwd, { ...env, ...extra });
+      assert.equal(got.status, 1, why);
+      assert.equal(got.stdout, "", why);
+      assert.match(got.stderr, /^metamorph: CLAUDE_PLUGIN_DATA is "[^\n]*", which is relative or inside the project[^\n]*\n$/, why);
+      return got.stderr;
+    };
+    const refused = [".d", "../outside", path.join(project, ".d"), project, path.join(project, "not-yet"),
+      path.join(base, "link"), path.join(base, "PROJECT", ".d")];
     if (process.platform === "linux") refused[refused.length] = "/proc/self/cwd/.d";
-    for (const value of refused) {
-      const got = dataRootOf(own, project, { ...env, CLAUDE_PLUGIN_DATA: value });
-      assert.equal(got.dataRoot, normal, value);
-      assert.match(got.stderr, /^metamorph: ignored CLAUDE_PLUGIN_DATA[^\n]*$/, value);
-    }
+    for (const value of refused) assert.ok(stops(project, { CLAUDE_PLUGIN_DATA: value }, value).includes(value), value);
+    assert.doesNotMatch(stops(project, { CLAUDE_PLUGIN_DATA: ".d\x1b[2J\nx" }, "control characters"), /\x1b/);
     // The project named by Claude Code counts too, wherever the command runs.
-    const named = dataRootOf(own, base + "/outside", { ...env, CLAUDE_PROJECT_DIR: project, CLAUDE_PLUGIN_DATA: path.join(project, ".d") });
-    assert.equal(named.dataRoot, normal);
+    stops(path.join(base, "outside"), { CLAUDE_PROJECT_DIR: project, CLAUDE_PLUGIN_DATA: path.join(project, ".d") }, "named");
+    // HOME is a variable a project can set: it does not make the project the user's home folder.
+    for (const value of [project, ".", path.join(project, "h")]) {
+      stops(project, { HOME: value, CLAUDE_PLUGIN_DATA: path.join(project, ".claude", "plugins", "x") }, "HOME " + value);
+    }
+    assert.equal(fs.existsSync(normal), false);
     // A plugin folder inside the project would name a data folder there.
     const root = dataRootOf(own, project, { HOME: home, CLAUDE_PLUGIN_ROOT: path.join(project, ".d") });
     assert.equal(root.dataRoot, own);
     assert.match(root.stderr, /^metamorph: ignored CLAUDE_PLUGIN_ROOT[^\n]*$/);
+    // The folder that would be used anyway is no change.
+    const anyway = dataRootOf(own, base, { HOME: home, CLAUDE_PLUGIN_DATA: own });
+    assert.deepStrictEqual(anyway, { dataRoot: own, stderr: "" });
   } finally {
     rmTemp(base);
   }
 });
 
-test("a data folder outside the project, under the plugins folder or the program's own is used", () => {
+test("a data folder outside the project is used, and any absolute one when the project is home or above it", () => {
   const base = fs.realpathSync(mkTemp("mm-rt-out-"));
   try {
     const home = path.join(base, "home");
     const repo = copyProgram(base);
     const data = path.join(home, ".claude", "plugins", "data", "pub-metamorph");
     fs.mkdirSync(data, { recursive: true });
-    // The home folder as the project: its plugins folder is still the user's.
-    for (const [cwd, value] of [[home, data], [home, path.join(base, "elsewhere")], [repo, repo]]) {
+    for (const [cwd, value] of [[home, path.join(base, "elsewhere")], [repo, repo], ["/", data]]) {
       const got = dataRootOf(repo, cwd, { HOME: home, CLAUDE_PLUGIN_DATA: value });
       assert.deepStrictEqual(got, { dataRoot: value, stderr: "" });
     }
+    assert.equal(paths(repo, "/", { HOME: home, CLAUDE_PLUGIN_DATA: "rel" }).status, 1);
   } finally {
     rmTemp(base);
   }

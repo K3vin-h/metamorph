@@ -33,6 +33,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.resolvePluginRoot = resolvePluginRoot;
 exports.resolveDataRoot = resolveDataRoot;
 exports.ensurePersistentData = ensurePersistentData;
 const fs = __importStar(require("fs"));
@@ -73,31 +74,40 @@ const real = (file) => {
         return up === file ? file : path.join(real(up), path.basename(file));
     }
 };
+// The account's home folder, from the system: HOME is a variable that a project's settings can set.
+const accountHome = () => {
+    try {
+        return os.userInfo().homedir || null;
+    }
+    catch {
+        return null;
+    }
+};
 // A project's settings can set env, so a folder it names must not be one the project can fill: relative, or
-// inside the project. The program's own folder and the user's plugins folder are not the project's.
+// inside the project. The program's own folder and the user's plugins folder are not the project's, and a
+// project that is the user's home folder or lies above it holds the user's own folders.
 function fromProject(dir) {
     if (!path.isAbsolute(dir))
         return true;
-    const forms = [path.resolve(dir), real(dir)];
-    const within = (root) => forms.some((form) => inside(root, form) || inside(real(root), form));
-    const users = [OWN_ROOT, path.join(os.homedir(), ".claude", "plugins")];
+    const home = accountHome();
+    const users = home ? [OWN_ROOT, path.join(home, ".claude", "plugins")] : [OWN_ROOT];
     if (users.some((root) => inside(real(root), real(dir))))
         return false;
-    return [process.cwd(), process.env.CLAUDE_PROJECT_DIR].some((project) => project && within(project));
+    // Without case, as macOS compares names.
+    const forms = [path.resolve(dir), real(dir)].map((form) => form.toLowerCase());
+    const within = (root) => forms.some((form) => inside(root.toLowerCase(), form) || inside(real(root).toLowerCase(), form));
+    return [process.cwd(), process.env.CLAUDE_PROJECT_DIR].some((project) => project && !(home && inside(real(project), real(home))) && within(project));
 }
-function allowed(name, dir) {
-    if (!fromProject(dir))
-        return true;
-    process.stderr.write(`metamorph: ignored ${name}, which is relative or inside the project\n`);
-    return false;
+// The plugin folder, decided once: everything that reads from it uses this.
+function resolvePluginRoot() {
+    const named = process.env.CLAUDE_PLUGIN_ROOT;
+    if (!named || !fromProject(named))
+        return named || OWN_ROOT;
+    process.stderr.write("metamorph: ignored CLAUDE_PLUGIN_ROOT, which is relative or inside the project\n");
+    return OWN_ROOT;
 }
-function resolveDataRoot(pluginRoot) {
-    // Claude Code's name only: a project's settings can set env, and another name would replace the user's settings.
-    const explicit = process.env.CLAUDE_PLUGIN_DATA;
-    if (explicit && allowed("CLAUDE_PLUGIN_DATA", explicit))
-        return explicit;
-    if (pluginRoot !== OWN_ROOT && !allowed("CLAUDE_PLUGIN_ROOT", pluginRoot))
-        pluginRoot = OWN_ROOT;
+// The data folder that goes with a plugin folder.
+function dataRootFor(pluginRoot) {
     // Auto-discover: plugins/cache/{publisher}/{name}/{version}/ → plugins/data/{publisher}-{name}/
     const parts = path.resolve(pluginRoot).split(path.sep);
     const cacheIdx = parts.lastIndexOf('cache');
@@ -108,6 +118,18 @@ function resolveDataRoot(pluginRoot) {
         return dataDir; // ensurePersistentData creates it; never strand history in a version dir
     }
     return pluginRoot;
+}
+function resolveDataRoot(pluginRoot) {
+    const normal = dataRootFor(pluginRoot);
+    // Claude Code's name only: a project's settings can set env, and another name would replace the user's settings.
+    const explicit = process.env.CLAUDE_PLUGIN_DATA;
+    if (!explicit)
+        return normal;
+    if (!fromProject(explicit) || (path.isAbsolute(explicit) && real(explicit) === real(normal)))
+        return explicit;
+    // Going on with another folder would leave out the user's own deny rules without a word.
+    const shown = explicit.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "?");
+    throw new Error(`CLAUDE_PLUGIN_DATA is "${shown}", which is relative or inside the project: unset it, or name a folder outside the project`);
 }
 const isValidEntry = (e) => e && typeof e === "object" && typeof e.originalPath === "string" && typeof e.runId === "string" &&
     (typeof e.backupPath === "string" || e.backupPath === null);

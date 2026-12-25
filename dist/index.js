@@ -38,13 +38,20 @@ const runtime_js_1 = require("./runtime.js");
 const hookErrors_js_1 = require("./hookErrors.js");
 const limits_js_1 = require("./trace/limits.js");
 const utils_js_1 = require("./utils.js");
-// Root lookup order:
-// CLAUDE_PLUGIN_ROOT, then this file's parent dir.
-// `||` so an empty value falls through
-const PLUGIN_ROOT = process.env.CLAUDE_PLUGIN_ROOT ||
-    path.dirname(__dirname);
+// Both folders are decided here, once: resolvePluginRoot and resolveDataRoot say which environment values count.
+const PLUGIN_ROOT = (0, runtime_js_1.resolvePluginRoot)();
 const CLAUDE_ROOT = (0, limits_js_1.configRoot)();
-const DATA_ROOT = (0, runtime_js_1.resolveDataRoot)(PLUGIN_ROOT);
+let DATA_ROOT;
+try {
+    DATA_ROOT = (0, runtime_js_1.resolveDataRoot)(PLUGIN_ROOT);
+}
+catch (err) {
+    if (require.main !== module)
+        throw err;
+    // Before any command, and not logged: the log is in the data folder.
+    console.error(`metamorph: ${err.message}`);
+    process.exit(1);
+}
 function logError(context, err) {
     (0, hookErrors_js_1.logHookError)(DATA_ROOT, context, err);
 }
