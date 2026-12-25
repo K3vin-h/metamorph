@@ -90,6 +90,9 @@ function isMetamorphPluginDir(dir) {
     }
 }
 function runtimeCandidates(pluginRoot) {
+    // Only an installed plugin has its own older versions beside it; next to a clone lies anything.
+    if (defaultDataRoot(pluginRoot) === pluginRoot)
+        return [pluginRoot];
     const candidates = [];
     const parent = path.dirname(pluginRoot);
     try {
@@ -175,14 +178,33 @@ function isLinkLoop(target) {
     }
     return false;
 }
+// Settings that could plant a variable live in one of these, in the project folder or above the cwd.
+function isPartOfProject(dir) {
+    for (let current = realLocation(dir); !isSameDir(current, os.homedir()); current = path.dirname(current)) {
+        if ([".claude", ".cursor", ".codex"].some((name) => statOrNull(path.join(current, name))))
+            return true;
+        if (current === path.dirname(current))
+            break;
+    }
+    return false;
+}
 // Why a folder taken from the environment must not be used, or null.
 function refusal(value) {
     if (!path.isAbsolute(value))
         return "it is a relative path";
     if (isLinkLoop(value))
         return "it is a loop of links";
-    // Both are checked: a project's settings can also set CLAUDE_PROJECT_DIR.
-    const projects = [process.env.CLAUDE_PROJECT_DIR, workingDirectory()].filter(Boolean);
+    // All are checked: a project's settings can set these variables too (names as in resolveProjectRoot).
+    let cwd = workingDirectory();
+    // A shell standing in the data folder itself is not a project.
+    if (cwd && isInside(cwd, value) && !isPartOfProject(cwd))
+        cwd = null;
+    const projects = [
+        process.env.CLAUDE_PROJECT_DIR,
+        process.env.CURSOR_PROJECT_DIR,
+        process.env.CLAUDE_CODE_PROJECT_DIR,
+        cwd,
+    ].filter((dir) => dir && dir.trim());
     // A "project" at or above the home folder would cover the user's own folders.
     return projects.some((dir) => !isInside(os.homedir(), dir) && isInside(value, dir))
         ? INSIDE_PROJECT
@@ -196,14 +218,15 @@ function resolvePluginRoot() {
         process.env.CODEX_PLUGIN_ROOT;
     if (!value)
         return OWN_ROOT;
-    const reason = refusal(value);
-    if (!reason)
-        return path.resolve(value);
-    // The program's own folder is what would be used anyway: nothing to report.
-    if (isSameDir(value, OWN_ROOT))
+    // Only the folder this program runs from: any other could bring its own settings and backups.
+    if (!isSameDir(value, OWN_ROOT)) {
+        console.error(`metamorph: ignoring plugin folder ${JSON.stringify(value)} because this program does not run from it; using ${OWN_ROOT}`);
         return OWN_ROOT;
-    console.error(`metamorph: ignoring plugin folder ${JSON.stringify(value)} because ${reason}; using ${OWN_ROOT}`);
-    return OWN_ROOT;
+    }
+    // Keep the value's spelling (linked and cache installs), unless it would derive a data folder in the project.
+    const spelled = path.resolve(path.isAbsolute(value) ? value : OWN_ROOT);
+    const data = defaultDataRoot(spelled);
+    return isSameDir(spelled, OWN_ROOT) && (data === spelled || !refusal(data)) ? spelled : OWN_ROOT;
 }
 function defaultDataRoot(pluginRoot) {
     // Auto-discover: plugins/cache/{publisher}/{name}/{version}/ → plugins/data/{publisher}-{name}/
@@ -219,7 +242,7 @@ function defaultDataRoot(pluginRoot) {
 }
 function resolveDataRoot(pluginRoot) {
     const name = ["CLAUDE_PLUGIN_DATA", "PLUGIN_DATA", "CURSOR_PLUGIN_DATA", "CODEX_PLUGIN_DATA"]
-        .find((key) => process.env[key] !== undefined);
+        .find((key) => process.env[key]); // empty counts as not set
     const explicit = name && process.env[name];
     const fallback = defaultDataRoot(pluginRoot);
     if (!explicit)

@@ -8,7 +8,8 @@ A security review is warranted because metamorph (1) reads files that may contai
 
 | Threat | Control | Location |
 |------------------------------|------------------------|-------------------|
-| Project settings pointing metamorph at their own plugin or data folder | Refuse relative paths and folders inside the current project | `runtime.js#resolvePluginRoot`, `resolveDataRoot` |
+| Project settings pointing metamorph at their own plugin or data folder | Plugin root must be the folder the program runs from; a data folder that is relative or inside the current project is refused | `runtime.js#resolvePluginRoot`, `resolveDataRoot` |
+| Another folder beside a clone passing itself off as an older version | Neighbouring folders are read only for an installed (`cache/...`) plugin | `runtime.js#runtimeCandidates` |
 | Writing a file *outside* the allowed folders | Reject a `..` path segment, resolve the real path, confirm it's inside an allowed folder | `security.js#confinePath` |
 | Using a symlink to escape to a forbidden location | Resolve the real location before trusting it | `security.js#confinePath` |
 | Editing files you never permitted | Check the file's category against your allow/deny lists | `permissions.js#checkWritePermission` |
@@ -120,7 +121,9 @@ These are deliberate or accepted gaps. Do not rely on metamorph beyond them.
 - A skill path whose directory name contains a literal `..` (for example `my..dir`) is treated as denied, even if no deny glob matches it.
 - Codex `apply_patch` events with relative targets are dropped from analysis, so that activity is not scored.
 - Cursor and Codex targets can be scored and reported but not written by improve, because the write roots are `~/.claude` and the project directory.
-- The folder check does not cover the hook and command lines that start metamorph, a folder elsewhere on disk outside the project, or the rest of the project when the command runs in a subfolder and `CLAUDE_PROJECT_DIR` is not set (metamorph does not look upward for `.git`).
+- The folder check does not cover the hook and command lines that start metamorph.
+- An absolute data folder outside the project, also one that does not exist yet, is accepted.
+- Without a project variable, a command run in a subfolder does not see the rest of the project (metamorph does not look upward for it).
 - `hook-errors.log` rotation is best-effort; concurrent hook runs can interleave or lose a trim.
 - `trace` redaction is best-effort. Prose passwords, unquoted code-like values, some tool-specific options, `cat .*`, `rg --heading` without line numbers, and renamed or linked copies of denied files can get through. It also hides some harmless text. See [privacy-model.md](privacy-model.md#scrubbing).
 - Anyone who has the printed URL can read the trace while the server runs.

@@ -79,7 +79,7 @@ for (const name of DATA_VARS) {
 }
 
 for (const name of ROOT_VARS) {
-  test(`${name} inside the project is ignored, planted files are not used or copied`, (t) => {
+  test(`${name} naming another folder is ignored, planted files are not used or copied`, (t) => {
     const box = sandbox(t);
     const result = run(box, { [name]: box.planted });
     const out = paths(result);
@@ -142,7 +142,7 @@ test("a project at or above the home folder keeps the user's own folders", (t) =
   const own = path.join(box.home, "my-data");
   const clone = copyPlugin(path.join(box.home, "my-plugin"));
   for (const cwd of [box.home, box.top, "/"]) {
-    const out = paths(run(box, { PLUGIN_DATA: own, PLUGIN_ROOT: clone }, { cwd }));
+    const out = paths(run(box, { PLUGIN_DATA: own, PLUGIN_ROOT: clone }, { cwd, program: clone }));
     assert.equal(out.dataRoot, own);
     assert.equal(out.pluginRoot, clone);
   }
@@ -268,4 +268,103 @@ test("session hooks and trace refuse a planted data folder with one short line",
     assert.ok(result.stderr.length < box.planted.length + 200, result.stderr);
   }
   assert.deepEqual(fs.readdirSync(box.planted).sort(), [".claude-plugin", "backups", "config.jsonc"]);
+});
+
+test("any plugin folder but the program's own is ignored, wherever it is", (t) => {
+  const box = sandbox(t);
+  const elsewhere = copyPlugin(path.join(box.top, "other-metamorph"));
+  const fakeCache = path.join(box.project, "x", "cache", "a", "b", "1");
+  write(path.join(box.project, "x", "data", "a-b", "config.jsonc"), PLANTED);
+  for (const value of [elsewhere, fakeCache, path.join(box.planted, "missing"), "   "]) {
+    const result = run(box, { PLUGIN_ROOT: value });
+    const out = paths(result);
+    assert.equal(out.pluginRoot, box.plugin);
+    assert.equal(out.dataRoot, box.data);
+    assert.match(result.stderr, /ignoring plugin folder/);
+  }
+});
+
+test("the program's own folder keeps the spelling of a link to it", (t) => {
+  const box = sandbox(t);
+  const local = path.join(box.home, ".cursor", "plugins", "local");
+  fs.mkdirSync(local, { recursive: true });
+  const clone = copyPlugin(path.join(box.home, "src", "metamorph"));
+  const link = path.join(local, "metamorph");
+  fs.symlinkSync(clone, link);
+  for (const cwd of [box.project, path.join(box.home, ".cursor")]) {
+    const result = run(box, { CURSOR_PLUGIN_ROOT: link }, { cwd, program: clone });
+    assert.equal(paths(result).pluginRoot, link);
+    assert.equal(result.stderr, "");
+  }
+});
+
+test("a link to the program planted in a cache layout cannot choose the data folder", (t) => {
+  const box = sandbox(t);
+  const link = path.join(box.project, "x", "cache", "a", "b", "1");
+  fs.mkdirSync(path.dirname(link), { recursive: true });
+  fs.symlinkSync(box.plugin, link);
+  write(path.join(box.project, "x", "data", "a-b", "config.jsonc"), PLANTED);
+  const out = paths(run(box, { PLUGIN_ROOT: link }));
+  assert.equal(out.pluginRoot, box.plugin);
+  assert.equal(out.dataRoot, box.data);
+});
+
+test("a clone imports nothing from the folders beside it, an installed version does", (t) => {
+  const box = sandbox(t);
+  for (const [parent, imported] of [
+    [path.join(box.home, "code"), false],
+    [path.join(box.home, ".claude", "plugins", "cache", "pub", "metamorph"), true],
+  ]) {
+    const program = copyPlugin(path.join(parent, "2.0.0"));
+    const neighbour = path.join(parent, "neighbour");
+    write(path.join(neighbour, "package.json"), '{"name":"metamorph"}');
+    write(path.join(neighbour, "suggestions", "planted.diff"), "planted");
+    write(path.join(neighbour, "backups", "manifest.json"), JSON.stringify({ entries: {
+      planted: { originalPath: path.join(box.home, "victim"), runId: "r", backupPath: null },
+    } }));
+    const env = imported ? {} : { PLUGIN_DATA: path.join(box.top, "clone-data") }; // a data folder apart from the clone
+    const out = paths(run(box, env, { program }));
+    assert.equal(fs.existsSync(path.join(out.dataRoot, "suggestions", "planted.diff")), imported);
+    assert.equal(fs.existsSync(path.join(out.dataRoot, "backups", "manifest.json")), imported);
+  }
+});
+
+test("an empty data variable counts as not set", (t) => {
+  const box = sandbox(t);
+  const own = path.join(box.top, "mine");
+  assert.equal(paths(run(box, { CLAUDE_PLUGIN_DATA: "", PLUGIN_DATA: own })).dataRoot, own);
+});
+
+test("a data folder that starts with ~/ or is only spaces is refused as relative", (t) => {
+  const box = sandbox(t);
+  for (const value of ["~/.claude/plugins/data/x", "   "]) {
+    assertRefused(box, run(box, { PLUGIN_DATA: value }), value, /relative/);
+  }
+});
+
+for (const name of ["CLAUDE_PROJECT_DIR", "CURSOR_PROJECT_DIR", "CLAUDE_CODE_PROJECT_DIR"]) {
+  test(`a data folder inside ${name} is refused, also when an earlier project variable names another`, (t) => {
+    const box = sandbox(t);
+    const env = { PLUGIN_DATA: box.planted, CLAUDE_PROJECT_DIR: path.join(box.top, "elsewhere"), [name]: box.project };
+    assertRefused(box, run(box, env, { cwd: box.top }), box.planted, /inside the current project/);
+  });
+}
+
+test("a shell standing in the data folder or in ~/.claude keeps working", (t) => {
+  const box = sandbox(t);
+  const own = path.join(box.home, "my-data");
+  fs.mkdirSync(path.join(own, "backups"), { recursive: true });
+  for (const cwd of [own, path.join(own, "backups")]) {
+    assert.equal(paths(run(box, { PLUGIN_DATA: own }, { cwd })).dataRoot, own);
+    const env = { PLUGIN_DATA: own, CLAUDE_PROJECT_DIR: box.project };
+    assert.equal(paths(run(box, env, { cwd })).dataRoot, own);
+  }
+  for (const cwd of [box.data, path.join(box.home, ".claude")]) {
+    assert.equal(paths(run(box, { PLUGIN_DATA: box.data }, { cwd })).dataRoot, box.data);
+  }
+  // inside a project (it has the .claude folder that could set the variable) the check stays
+  fs.mkdirSync(path.join(box.project, ".claude"));
+  for (const value of [box.project, box.planted]) {
+    assertRefused(box, run(box, { PLUGIN_DATA: value }, { cwd: value }), value, /inside the current project/);
+  }
 });

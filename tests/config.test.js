@@ -147,7 +147,7 @@ test("setConfigValue still sets scalars and unset optional roots, keeping custom
 test("config-set on a list exits non-zero, explains why, and leaves config.jsonc unchanged", () => {
   withCustomConfig((root, file) => {
     const r = spawnSync(process.execPath, [path.join(__dirname, "..", "dist", "index.js"), "config-set", "read.denyGlobs", "x"], {
-      env: { ...process.env, CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_DATA: root, HOME: root },
+      env: { ...process.env, CLAUDE_PLUGIN_DATA: root, HOME: root },
       encoding: "utf8",
     });
     assert.equal(r.status, 1);
@@ -161,7 +161,9 @@ const TRAILING_COMMA = '{ "read": { "denyGlobs": ["private/**"], "transcripts": 
 const UNPARSEABLE_MESSAGE = "config.jsonc in the data folder is not valid JSON. Nothing was changed; fix the file and try again.";
 
 function runCli(root, ...args) {
-  return spawnSync(process.execPath, [path.join(__dirname, "..", "dist", "index.js"), ...args], {
+  // Run from the folder itself, so it is plugin and data folder in one and nothing is migrated into it.
+  fs.cpSync(path.join(__dirname, "..", "dist"), path.join(root, "dist"), { recursive: true });
+  return spawnSync(process.execPath, [path.join(root, "dist", "index.js"), ...args], {
     env: { ...process.env, CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_DATA: root, HOME: root },
     encoding: "utf8",
   });
@@ -393,7 +395,8 @@ test("migration does not copy settings through a dangling config.jsonc link", ()
       fs.mkdirSync(plugin);
       fs.rmSync(target);
       fs.writeFileSync(path.join(plugin, "config.jsonc"), CUSTOM_LISTS, "utf8");
-      const r = spawnSync(process.execPath, [path.join(__dirname, "..", "dist", "index.js"), "feedback-list"], {
+      fs.cpSync(path.join(__dirname, "..", "dist"), path.join(plugin, "dist"), { recursive: true });
+      const r = spawnSync(process.execPath, [path.join(plugin, "dist", "index.js"), "feedback-list"], {
         env: { ...process.env, CLAUDE_PLUGIN_ROOT: plugin, CLAUDE_PLUGIN_DATA: data, HOME: data },
         encoding: "utf8",
       });
