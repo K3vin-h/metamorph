@@ -93,8 +93,11 @@
             return el("li", "ov-span", name, el("span", "ov-track", bar),
                 el("span", "ov-when", `${clock(span.from)}, ${took}`));
         };
-        return el("div", "ov-timeline", el("h2", "", "Timeline"), note("Times are an estimate from the logs."),
-            scrolls(el("div", "ov-rows", el("ul", "ov-list", ...flat(nodes).map(row))), "Timeline rows"));
+        const rows = flat(nodes).map(row);
+        // The rows scroll and a phone shows no scrollbar, so the note says how many there are.
+        return el("div", "ov-timeline", el("h2", "", "Timeline"),
+            note(`${plural(rows.length, "agent")}. Times are an estimate from the logs.`),
+            scrolls(el("div", "ov-rows", el("ul", "ov-list", ...rows)), "Timeline rows"));
     }
 
     function draw(data) {

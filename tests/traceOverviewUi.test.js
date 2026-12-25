@@ -366,6 +366,8 @@ test("the timeline says it is an estimate; closed agents have words and no bar",
     const { one } = await load(FIXTURE);
     const timeline = one("ov-timeline");
     assert.match(timeline.textContent, /estimate/);
+    // The rows scroll and a phone shows no scrollbar, so the number is said.
+    assert.match(timeline.textContent, /12 agents/);
     const rows = find(timeline, "ov-span");
     assert.equal(rows.length, 12);
     const row = (label) => rows.find((r) => r.textContent.startsWith(label));
