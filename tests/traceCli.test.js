@@ -17,13 +17,33 @@ function sandbox() {
     [home, data, plugin].forEach((dir) => fs.mkdirSync(dir));
     const file = f.writeSession(path.join(home, ".claude", "projects"), f.skillSession());
     const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, CLAUDE_PLUGIN_ROOT: plugin,
-        CLAUDE_PLUGIN_DATA: data };
+        CLAUDE_PLUGIN_DATA: data, METAMORPH_UNFINISHED_TRACE: "1" };
     return { root, data, file, env };
 }
 const listing = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const full = path.join(dir, entry.name);
     return entry.isDirectory() ? [full, ...listing(full)] : [`${full} ${fs.statSync(full).mtimeMs}`];
 }).sort();
+
+test("trace is switched off until the text filter passes: exit 1, one line, nothing read", () => {
+    const box = sandbox();
+    try {
+        const before = listing(box.root);
+        for (const value of [undefined, "", "0", "true"]) {
+            const env = { ...box.env, METAMORPH_UNFINISHED_TRACE: value };
+            if (value === undefined) delete env.METAMORPH_UNFINISHED_TRACE;
+            for (const args of [[box.file], ["ffffffff"], []]) {
+                const res = spawnSync(process.execPath, [ENTRY, "trace", ...args], { env, encoding: "utf8", timeout: 10000 });
+                assert.equal(res.status, 1, res.stdout + res.stderr);
+                assert.equal(res.stdout, "");
+                assert.match(res.stderr, /^Session trace is switched off in this development version until the text filter has passed its tests\. The released version still has it\.\n$/);
+            }
+        }
+        assert.deepEqual(listing(box.root), before);
+    } finally {
+        fs.rmSync(box.root, { recursive: true, force: true });
+    }
+});
 
 test("errors go to stderr with exit 1 and write nothing", () => {
     const box = sandbox();

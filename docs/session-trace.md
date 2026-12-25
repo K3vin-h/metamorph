@@ -4,6 +4,8 @@
 
 ## Running it
 
+In this development version `trace` is switched off until the text filter has passed its tests; the released version still has it.
+
 ```bash
 node dist/index.js trace <session-id | path> [--port N]
 ```

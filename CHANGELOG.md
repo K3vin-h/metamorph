@@ -8,7 +8,7 @@ Version 2, in development. Today it does one thing, Session Trace, and keeps eno
 
 ### Added
 
-- Session Trace: `node dist/index.js trace <session-id | path> [--port N]` opens one Claude Code session in a local web page, with the trace, step details, the context the agent could see at each step, and skill marks (available, loaded, used). It follows a running session. It refuses under `read.transcripts: "off"`, shows full content under `redacted` and `full`, stores nothing, and withholds content tied to credential files or `read.denyGlobs` matches. See [docs/privacy-model.md](docs/privacy-model.md#session-trace).
+- Session Trace (switched off in this development version until the text filter has passed its tests; the released version still has it): `node dist/index.js trace <session-id | path> [--port N]` opens one Claude Code session in a local web page, with the trace, step details, the context the agent could see at each step, and skill marks (available, loaded, used). It follows a running session. It refuses under `read.transcripts: "off"`, shows full content under `redacted` and `full`, stores nothing, and withholds content tied to credential files or `read.denyGlobs` matches. See [docs/privacy-model.md](docs/privacy-model.md#session-trace).
 - Session Trace "What to improve": what is always loaded, and suggestions with the steps behind them. It only suggests.
 - A filter for log text (`dist/trace/safeText.js`), for the coming screens. It has not passed its attack test, so it is not connected to real logs yet. See [docs/contracts.md](docs/contracts.md#known-limits-of-the-filter).
 
