@@ -6,6 +6,7 @@ const path = require("path");
 const { writeWithBackup, readManifest } = require("../dist/rollback/writer.js");
 const { rollbackFile, rollbackList, rollbackRun } = require("../dist/rollback/rollback.js");
 const { atomicWrite } = require("../dist/atomicWrite.js");
+const { sha256 } = require("../dist/security.js");
 const { mkTemp, rmTemp, setupProjectClaudeMd, CLAUDEMD_CFG, mkPluginRoot } = require("./_setup.js");
 
 function walk(dir) {
@@ -90,7 +91,7 @@ test("rollback refuses a tampered manifest whose backupPath points outside backu
     const cfg = path.join(pluginRoot, "config.jsonc");
     const dir = path.join(pluginRoot, "backups");
     fs.mkdirSync(dir, { recursive: true });
-    const entry = { originalPath: project.target, backupPath: cfg, runId: "r", timestamp: "2020-01-01T00:00:00Z", writtenChecksum: "x" };
+    const entry = { originalPath: project.target, backupPath: cfg, runId: "r", timestamp: "2020-01-01T00:00:00Z", writtenChecksum: sha256(fs.readFileSync(project.target)) };
     fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({ entries: { k: entry } }));
     const before = fs.readFileSync(project.target, "utf8");
     const res = await rollbackFile(pluginRoot, "k");
@@ -129,7 +130,7 @@ test("rollbackFile picks the newest entry when several share an originalPath, an
     const mk = (name, body, ts) => {
       const p = path.join(dir, name + ".metamorph-bak");
       fs.writeFileSync(p, body);
-      return { originalPath: project.target, backupPath: p, runId: name, timestamp: ts, writtenChecksum: "x" };
+      return { originalPath: project.target, backupPath: p, runId: name, timestamp: ts, writtenChecksum: sha256(fs.readFileSync(project.target)) };
     };
     const manifest = { entries: { a: mk("a", "OLDER\n", "2020-01-01T00:00:00Z"), b: mk("b", "NEWEST\n", "2024-01-01T00:00:00Z") } };
     fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(manifest));
@@ -291,7 +292,7 @@ test("legacy manifest entries (project-relative key, no `existed`) still list an
     fs.mkdirSync(path.dirname(backupPath), { recursive: true });
     fs.writeFileSync(backupPath, "OLD\n");
     fs.writeFileSync(project.target, "NEWER\n");
-    const manifest = { entries: { [project.relPath]: { originalPath: project.target, backupPath, runId: "r", timestamp: "t", writtenChecksum: "x" } } };
+    const manifest = { entries: { [project.relPath]: { originalPath: project.target, backupPath, runId: "r", timestamp: "t", writtenChecksum: sha256("NEWER\n") } } };
     fs.writeFileSync(path.join(pluginRoot, "backups", "manifest.json"), JSON.stringify(manifest));
     assert.match(rollbackList(pluginRoot), /CLAUDE\.md/);
     assert.ok((await rollbackFile(pluginRoot, project.relPath)).ok);
@@ -361,7 +362,7 @@ test("rollbackFile orders by timestamp with a missing timestamp treated as oldes
     const mk = (name, body, ts) => {
       const p = path.join(dir, name + ".metamorph-bak");
       fs.writeFileSync(p, body);
-      const e = { originalPath: project.target, backupPath: p, runId: name, writtenChecksum: "x" };
+      const e = { originalPath: project.target, backupPath: p, runId: name, writtenChecksum: sha256(fs.readFileSync(project.target)) };
       if (ts) e.timestamp = ts;
       return e;
     };

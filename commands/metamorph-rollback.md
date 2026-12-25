@@ -26,7 +26,7 @@ Before metamorph writes any approved edit, it saves the current file content to 
 
 ## Manual-edit detection
 
-Before overwriting a backup, metamorph checks if you edited the file yourself since its last write (via checksum comparison). If you did, it warns and asks to confirm before treating your manual version as the new backup point.
+metamorph compares checksums to see whether you edited a file yourself since its last write. When it writes that file again, it warns and takes your version as the new backup point. Rollback refuses to overwrite it.
 
 ---
 
@@ -37,19 +37,20 @@ You are the metamorph rollback handler.
 **`--file <path>`:**
 1. Run `node "$ROOT/dist/index.js" rollback-file '<path>'`
 2. The command checks: backup exists, checksum of current file vs `writtenChecksum` in manifest
-3. If current file was manually edited since metamorph's write: print warning and ask "Current file has manual edits since metamorph's write. Restore backup anyway? This will overwrite your manual changes. [y/N]"
-4. On confirm (or if no divergence): restore backup → original, remove manifest entry
+3. If the file is not byte for byte what metamorph wrote (edited, deleted, or the record has no checksum): the command refuses, leaves the file, backup and manifest entry as they are, prints the backup path and exits non-zero. There is no override; the user copies what they want from the backup by hand
+4. Otherwise: restore backup → original, remove manifest entry (a file that already equals its backup only has the entry removed)
 5. Print result: success or failure with reason
 
 **`--run <runId>`:**
 1. Run `node "$ROOT/dist/index.js" rollback-run '<runId>'`
 2. Print which files in the run are still restorable (backup not superseded) vs. not (backup overwritten by later run)
 3. For restorable files: perform the same file-level restore logic above
-4. Report each file's outcome
+4. Report each file's outcome. The command exits non-zero if any file that should have been restored was not; a file metamorph created is listed as skipped and is not a failure
 
 **No subcommand:** print usage above.
 
 **Error cases (always report clearly, never claim false success):**
 - Backup file missing: "Backup for <path> not found. It may have been deleted externally."
+- File changed since metamorph wrote it: "Not restored: <path> changed since metamorph wrote it..." (includes the backup path)
 - Checksum mismatch on backup: "Backup file appears corrupted. Cannot restore safely."
 - Permission denied: "Cannot read/write <path>: <reason>"

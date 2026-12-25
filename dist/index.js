@@ -184,11 +184,16 @@ async function runRollbackList() {
 async function runRollbackFile(filePath) {
     const { rollbackFile } = await Promise.resolve().then(() => __importStar(require("./rollback/rollback.js")));
     const result = await rollbackFile(DATA_ROOT, filePath);
-    console.log(result.ok ? result.message : `Error: ${result.error}`);
+    if (!result.ok)
+        throw new Error(result.error);
+    console.log(result.message);
 }
 async function runRollbackRun(runId) {
     const { rollbackRun } = await Promise.resolve().then(() => __importStar(require("./rollback/rollback.js")));
-    console.log(await rollbackRun(DATA_ROOT, runId));
+    const status = {};
+    console.log(await rollbackRun(DATA_ROOT, runId, status));
+    if (status.failed)
+        process.exitCode = 1;
 }
 async function runSetupCursor() {
     const { runSetupCursor } = await Promise.resolve().then(() => __importStar(require("./setup/setupCursor.js")));
@@ -296,7 +301,7 @@ async function main() {
     catch (err) {
         logError(command ?? "unknown", err);
         // Say why nothing changed; the log alone is invisible to whoever ran the command
-        if (command === "config-set" || command === "config-write") {
+        if (["config-set", "config-write", "rollback-file", "rollback-run"].includes(command)) {
             console.error(err.message);
         }
         if (command === "session-start" || command === "session-end") {

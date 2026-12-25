@@ -11,6 +11,7 @@ const { ensurePersistentData } = require("../dist/runtime.js");
 const { filterTranscriptEvent } = require("../dist/privacy.js");
 const { listImprovements, approveImprovement, rejectImprovement } = require("../dist/improve/improver.js");
 const { updateCache } = require("../dist/capture/incrementalCache.js");
+const { sha256 } = require("../dist/security.js");
 const { mkTemp, rmTemp, setupProjectClaudeMd, CLAUDEMD_CFG, mkPluginRoot } = require("./_setup.js");
 
 const ROOT = path.resolve(__dirname, "..");
@@ -134,7 +135,7 @@ test("a missing backup fails closed and never borrows or deletes another entry's
     fs.writeFileSync(gBak, "GLOBAL-PERSONAL\n");
     const target = fs.realpathSync(project.target);
     fs.writeFileSync(path.join(pluginRoot, "backups", "manifest.json"), JSON.stringify({ entries: {
-      "CLAUDE.md": { originalPath: globalFile, backupPath: gBak, runId: "g", timestamp: "2026-01-01T00:00:00Z", writtenChecksum: "x" },
+      "CLAUDE.md": { originalPath: globalFile, backupPath: gBak, runId: "g", timestamp: "2026-01-01T00:00:00Z", writtenChecksum: sha256("GLOBAL-NOW\n") },
       ".claude/CLAUDE.md": { originalPath: target, backupPath: "/gone/old-version/backups/.claude/CLAUDE.md.metamorph-bak", runId: "p", timestamp: "2026-01-02T00:00:00Z", writtenChecksum: "y" },
     } }));
     const r = await rollbackFile(pluginRoot, ".claude/CLAUDE.md");

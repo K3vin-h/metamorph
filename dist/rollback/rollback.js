@@ -153,29 +153,42 @@ function rollbackFileLocked(pluginRoot, filePath, expect) {
     if (!fs.existsSync(confinedBackup)) {
         return { ok: false, error: `Backup file not found: ${entry.backupPath}. It may have been deleted externally.` };
     }
-    const backupBytes = fs.readFileSync(confinedBackup);
+    let backupBytes;
+    try {
+        backupBytes = fs.readFileSync(confinedBackup);
+    }
+    catch (err) {
+        return { ok: false, error: `Cannot read the backup ${confinedBackup}: ${err instanceof Error ? err.message : err}` };
+    }
     const backupContent = backupBytes.toString("utf8");
     if (!validateBackupContent(backupContent)) {
         return { ok: false, error: `Backup file appears corrupted. Cannot restore safely.` };
     }
+    // Undo never overwrites anything but the exact bytes metamorph wrote: the rest is the user's
+    let currentBytes = null;
     try {
-        const currentContent = fs.readFileSync(confinedTarget, "utf8");
-        const currentChecksum = (0, security_js_1.sha256)(currentContent);
-        if (currentChecksum !== entry.writtenChecksum) {
-            console.warn(`[metamorph] Warning: ${relPath} has manual edits since metamorph's last write. ` +
-                `Restoring backup will overwrite your manual changes.`);
-        }
+        currentBytes = fs.readFileSync(confinedTarget);
     }
     catch (err) {
         if (!(0, hookErrors_js_1.isNodeError)(err, "ENOENT")) {
             return { ok: false, error: `Cannot read current file before restore: ${err instanceof Error ? err.message : err}` };
         }
     }
-    try {
-        (0, atomicWrite_js_1.atomicWrite)(confinedTarget, backupBytes);
-    }
-    catch (err) {
-        return { ok: false, error: `Failed to restore: ${err}` };
+    const kept = `Not restored: ${relPath} changed since metamorph wrote it, or its record can't tell. The backup is kept, so you can copy what you want from it by hand: ${confinedBackup}`;
+    // Already equal to the backup (an earlier restore could not drop the record): nothing to write
+    if (!currentBytes?.equals(backupBytes)) {
+        if (currentBytes === null || (0, security_js_1.sha256)(currentBytes) !== entry.writtenChecksum)
+            return { ok: false, error: kept };
+        try {
+            // shortcut: a save between this re-read and the rename is still lost; closing that needs a lock editors honor
+            (0, atomicWrite_js_1.atomicWrite)(confinedTarget, backupBytes, { beforeRename: () => {
+                    if (!fs.existsSync(confinedTarget) || (0, security_js_1.sha256)(fs.readFileSync(confinedTarget)) !== entry.writtenChecksum)
+                        throw new Error(kept);
+                } });
+        }
+        catch (err) {
+            return { ok: false, error: err.message === kept ? kept : `Failed to restore: ${err}` };
+        }
     }
     delete manifest.entries[relPath];
     try {
@@ -194,27 +207,39 @@ function rollbackFileLocked(pluginRoot, filePath, expect) {
     }
     return { ok: true, message: `Restored: ${relPath} from backup (run ${entry.runId})` };
 }
-async function rollbackRun(pluginRoot, runId) {
+// status.failed is set when something that should have been restored was not
+async function rollbackRun(pluginRoot, runId, status = {}) {
     const loaded = (0, writer_js_1.loadManifest)(pluginRoot);
-    if (loaded.corrupt)
+    if (loaded.corrupt) {
+        status.failed = true;
         return CORRUPT_MSG;
+    }
     const manifest = loaded.manifest;
     const lines = [`Rollback for run: ${runId}`, ""];
     const runEntries = Object.entries(manifest.entries).filter(([, e]) => e.runId === runId);
     if (runEntries.length === 0) {
+        status.failed = true;
         return `No backups found for run: ${runId}`;
     }
     for (const [relPath, entry] of runEntries) {
-        const confinedBackup = entry.backupPath ? confineBackup(pluginRoot, entry.backupPath) : null;
+        if (!entry.backupPath) {
+            lines.push(`  SKIP ${relPath} — new file, nothing to restore`);
+            continue;
+        }
+        const confinedBackup = confineBackup(pluginRoot, entry.backupPath);
         if (!confinedBackup || !fs.existsSync(confinedBackup)) {
+            status.failed = true;
             lines.push(`  SKIP ${relPath} — backup not found (may have been superseded)`);
             continue;
         }
-        const result = await rollbackFile(pluginRoot, relPath, { runId: entry.runId, backupPath: entry.backupPath });
+        // one file's failure must not hide the results of the others
+        const result = await rollbackFile(pluginRoot, relPath, { runId: entry.runId, backupPath: entry.backupPath })
+            .catch((err) => ({ ok: false, error: err instanceof Error ? err.message : String(err) }));
         if (result.ok) {
             lines.push(`  OK   ${relPath} — restored`);
         }
         else {
+            status.failed = true;
             lines.push(`  FAIL ${relPath} — ${result.error}`);
         }
     }
