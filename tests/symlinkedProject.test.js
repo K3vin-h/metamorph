@@ -7,7 +7,7 @@ const fs = require("fs");
 const path = require("path");
 const improver = require("../dist/improve/improver.js");
 const { writeWithBackup } = require("../dist/rollback/writer.js");
-const { rollbackFile, rollbackRun } = require("../dist/rollback/rollback.js");
+const { rollbackFile, rollbackList, rollbackRun } = require("../dist/rollback/rollback.js");
 const { resolveProjectRoot } = require("../dist/permissions.js");
 const { mkTemp, rmTemp, mkPluginRoot, CLAUDEMD_CFG } = require("./_setup.js");
 
@@ -36,8 +36,9 @@ async function sandbox({ linkHome = false, linkProject = false }, fn) {
   fs.mkdirSync(path.join(pluginRoot, "data"));
   fs.writeFileSync(path.join(pluginRoot, "data", "analysis.json"),
     JSON.stringify({ agents: [], skills: [], feedback: [], totals: {}, sessionCount: 1 }));
-  const prev = { HOME: process.env.HOME, P: process.env.CLAUDE_PROJECT_DIR };
+  const prev = { HOME: process.env.HOME, U: process.env.USERPROFILE, P: process.env.CLAUDE_PROJECT_DIR };
   process.env.HOME = home;
+  process.env.USERPROFILE = home;
   process.env.CLAUDE_PROJECT_DIR = project;
   try {
     await fn({
@@ -48,6 +49,7 @@ async function sandbox({ linkHome = false, linkProject = false }, fn) {
     });
   } finally {
     if (prev.HOME === undefined) delete process.env.HOME; else process.env.HOME = prev.HOME;
+    if (prev.U === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = prev.U;
     if (prev.P === undefined) delete process.env.CLAUDE_PROJECT_DIR; else process.env.CLAUDE_PROJECT_DIR = prev.P;
     rmTemp(base); rmTemp(pluginRoot);
   }
@@ -107,6 +109,56 @@ test("linked project: rollback-file accepts the relative path", () => sandbox({ 
   assert.equal(res.ok, true, res.error);
   assert.equal(read(fx.local), BEFORE);
 }));
+
+// ---- short names with a linked home ----
+
+const keys = (fx) => Object.keys(JSON.parse(read(path.join(fx.pluginRoot, "backups", "manifest.json"))).entries);
+const SHORT = ["CLAUDE.md", path.join("agents", "demo.md")];
+
+async function restoresByShortName(fx, name, file) {
+  const res = await rollbackFile(fx.pluginRoot, name);
+  assert.equal(res.ok, true, res.error);
+  assert.equal(read(file), BEFORE);
+}
+
+for (const [name, layout] of LAYOUTS) {
+  test(`${name}: global files get short manifest keys and roll back by them`, () => sandbox(layout, async (fx) => {
+    for (const short of SHORT) {
+      put(path.join(fx.claudeRoot, short), BEFORE);
+      assert.equal((await write(fx, path.join(fx.claudeRoot, short))).ok, true);
+    }
+    assert.deepEqual(keys(fx).sort(), [...SHORT].sort());
+    for (const short of SHORT) await restoresByShortName(fx, short, path.join(fx.claudeRoot, short));
+  }));
+}
+
+test("linked home that is also the project: the global file keeps its short key", () =>
+  sandbox({ linkHome: true }, async (fx) => {
+    process.env.CLAUDE_PROJECT_DIR = fx.home;
+    put(fx.global, BEFORE);
+    assert.equal((await write(fx, fx.global)).ok, true);
+    assert.deepEqual(keys(fx), ["CLAUDE.md"]);
+    await restoresByShortName(fx, "CLAUDE.md", fx.global);
+  }));
+
+test("a backup written before the home became a link still rolls back by short name", () =>
+  sandbox({}, async (fx) => {
+    put(fx.global, BEFORE);
+    assert.equal((await write(fx, fx.global)).ok, true);
+    fs.symlinkSync(fx.home, `${fx.home}-link`);
+    process.env.HOME = process.env.USERPROFILE = `${fx.home}-link`;
+    await restoresByShortName(fx, "CLAUDE.md", fx.global);
+  }));
+
+test("linked home: the review diff and rollback list show the short name", () =>
+  sandbox({ linkHome: true }, async (fx) => {
+    put(fx.global, BEFORE);
+    const id = await prepareAndReview(fx, "global");
+    const { diff } = await improver.reviewImprovement(fx.pluginRoot, fx.claudeRoot, id);
+    assert.match(diff, /^\+\+\+ b\/CLAUDE\.md$/m);
+    await improver.approveImprovement(fx.pluginRoot, fx.claudeRoot, id);
+    assert.match(rollbackList(fx.pluginRoot), /^ {2}CLAUDE\.md$/m);
+  }));
 
 // ---- still refused ----
 

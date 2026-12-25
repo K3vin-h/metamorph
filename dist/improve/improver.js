@@ -416,7 +416,7 @@ function isEditableCategory(confined, claudeRoot) {
 }
 /** Path shown to the user: derived from the confined path, never from stored text. */
 function shownPath(confined, claudeRoot) {
-    const rel = path.relative(claudeRoot, confined);
+    const rel = path.relative((0, permissions_js_1.realClaudeRoot)(claudeRoot), confined);
     if (rel && !rel.startsWith("..") && !path.isAbsolute(rel))
         return visible(rel);
     const projectRoot = (0, permissions_js_1.resolveProjectRoot)();

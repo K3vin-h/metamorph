@@ -34,6 +34,7 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.resolveProjectRoot = resolveProjectRoot;
+exports.realClaudeRoot = realClaudeRoot;
 exports.localClaudeMdPath = localClaudeMdPath;
 exports.checkWritePermission = checkWritePermission;
 exports.checkReadPermission = checkReadPermission;

@@ -52,7 +52,7 @@ const fileLock_js_1 = require("../fileLock.js");
 const crypto = __importStar(require("crypto"));
 const isOutside = (rel) => rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel);
 function manifestRelPath(confined, claudeRoot, projectRoot) {
-    const relFromClaude = path.relative(claudeRoot, confined);
+    const relFromClaude = path.relative((0, permissions_js_1.realClaudeRoot)(claudeRoot), confined);
     if (!isOutside(relFromClaude))
         return relFromClaude;
     if (projectRoot) {
