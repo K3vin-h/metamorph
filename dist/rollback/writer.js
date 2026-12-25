@@ -228,6 +228,9 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
         if (!(0, hookErrors_js_1.isNodeError)(err, "ENOENT")) {
             return { ok: false, error: `Cannot read current file ${confined}; aborting without changes: ${err instanceof Error ? err.message : err}` };
         }
+        if (fs.lstatSync(confined, { throwIfNoEntry: false })?.isSymbolicLink()) {
+            return { ok: false, error: `${confined} is a link that leads nowhere; nothing was written.` };
+        }
         existed = false;
     }
     if (opts.expectedSha !== undefined) {
@@ -305,11 +308,11 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
         (0, hookErrors_js_1.logHookError)(pluginRoot, "write-manifest", err);
         // Make ok:false truthful: undo the target write
         const reason = err instanceof Error ? err.message : err;
-        const recover = backupPath ? ` Restore manually from backup ${backupPath}.` : " It is a new file; delete it manually.";
+        const left = "the file changed since, so it was left as it is";
         // Only our own bytes are taken back: a save made since is the user's
         const keep = () => {
             if (!readNow()?.equals(Buffer.from(proposedContent, "utf8")))
-                throw new Error("the file changed since, so it was left as it is");
+                throw new Error(left);
         };
         try {
             if (existed)
@@ -320,10 +323,12 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
             }
         }
         catch (undoErr) {
-            return {
-                ok: false,
-                error: `File ${confined} was written but the manifest update failed (${reason}) and the automatic undo failed (${undoErr}).` + recover,
-            };
+            // A file changed since is the user's: never advise deleting it or restoring over it
+            const next = undoErr.message === left
+                ? `; ${left}.` + (backupPath ? ` The version from before metamorph's change is in backup ${backupPath}.` : "")
+                : ` and the automatic undo failed (${undoErr}).` +
+                    (backupPath ? ` Restore manually from backup ${backupPath}.` : " It is a new file; delete it manually.");
+            return { ok: false, error: `File ${confined} was written but the manifest update failed (${reason})${next}` };
         }
         removeBackup(backupPath);
         return { ok: false, error: `Manifest update failed (${reason}); the write to ${confined} was undone.` };
