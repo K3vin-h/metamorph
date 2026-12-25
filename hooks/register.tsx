@@ -214,6 +214,7 @@ export const register: Register = on => {
         )}
         {!drawing && <Text>Drawing...</Text>}
         {drawing?.error !== undefined && <Text color="error">The chip program failed: {drawing.error}</Text>}
+        {compact && <Text dimColor>A larger window shows the chip.</Text>}
         {compact && (
           <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
             {labels.map(blockButton)}

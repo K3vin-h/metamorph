@@ -446,6 +446,7 @@ test("a pane too low or too narrow for the chip draws the buttons and the senten
     expect(keys).toEqual([...NAMES.map(n => `block-${n.toLowerCase()}`), "layout", "mode", "terminal", "close"]);
     expect(await ui.find({ type: "Text", text: /made-up data/ })).toBeDefined();
     expect(await ui.find({ type: "Text", text: /^TOOLS: / })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: "A larger window shows the chip." })).toBeDefined();
     await ui.unmount();
   }
 });
@@ -474,6 +475,7 @@ test("the chip is drawn from the first height it fits", async ($, on) => {
   await low.unmount();
   const tall = await sizedPane($, clock, { scroll: { offset: 0, bodyRows: 27 } });
   expect(await tall.find({ type: "Raster" })).toBeDefined();
+  expect(await tall.find({ type: "Text", text: "A larger window shows the chip." })).toBeUndefined();
   await tall.unmount();
 });
 
