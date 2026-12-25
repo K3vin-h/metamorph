@@ -6,6 +6,8 @@ A **transcript** is the session log your tool keeps, one event per line. A **glo
 
 ## Session trace
 
+In this development version `trace` is switched off; this section says how it works when it is on.
+
 `node dist/index.js trace <session-id | path>` is a command you run yourself. It reads one Claude Code session log and shows its **full content** in a web page: prompts, replies, tool inputs and results, and the context sent to the model.
 
 While the page is open, `trace` reads the log again whenever it changes, and the privacy settings with it, so a deny rule you add applies from the next change on. Each time, the log must still be inside `projects` in Claude Code's folder (`~/.claude`, or `CLAUDE_CONFIG_DIR`). If either can't be read, you set `read.transcripts` to `off`, or the `config.jsonc` in use is removed (its deny rules are not replaced by the plugin's copy or the defaults), `trace` keeps showing the last good version and tries again, at most once a minute once the failures go on. The terminal gets one line with an error code, never log text or a path. A log that takes over 4 seconds to read twice in a row is no longer followed; from then on a new deny rule applies only after you run the command again.
@@ -17,7 +19,7 @@ While the page is open, `trace` reads the log again whenever it changes, and the
 
 - **Writes nothing.** Everything stays in memory and is gone when the command stops.
 - **Settings are read strictly.** They come from `config.jsonc` in the data folder, or the plugin's copy if the data folder has none. If neither exists, the defaults apply. The command stops and names the file if the file can't be read (including a broken link), is not valid JSON, has a wrong `read.transcripts` value, or has a `read.denyGlobs` that is not a list of up to 100 patterns of 1 to 256 characters. The privacy settings check nothing else.
-- **Network.** The server listens on `127.0.0.1` only. The Host name must be `localhost` or `127.0.0.1`. Session data needs the per-run token; the page's own three files do not. If you open it through an SSH tunnel, the content travels to your laptop through that tunnel.
+- **Network.** The server listens on `127.0.0.1` only. The Host name must be `localhost` or `127.0.0.1`. Session data needs the per-run token; the page's own files do not. If you open it through an SSH tunnel, the content travels to your laptop through that tunnel.
 
 ## What is withheld
 
@@ -83,7 +85,7 @@ A stricter filter for the coming version 2 screens (`dist/trace/safeText.js`) ha
 
 ## Secret patterns
 
-Even when reading is allowed, metamorph scrubs secrets from text it shows or logs. `scrubSecrets` (in `dist/security.js`) finds secret-shaped strings and replaces them with `[REDACTED]`. It matches patterns including:
+Even when reading is allowed, metamorph scrubs secrets from the trace page and from its error log. It does **not** scrub the diff that `improve-review` prints and saves in `suggestions/<id>.diff`: that shows your file's text as it is. `scrubSecrets` (in `dist/security.js`) finds secret-shaped strings and replaces them with `[REDACTED]`. It matches patterns including:
 
 - API keys and tokens (`sk`, `api_key`, `token`, `secret`, `bearer`, etc.)
 - `.env`-style `NAME=value` lines (also when prefixed by a diff `+` or `-`)
@@ -101,4 +103,4 @@ Scrubbing is best-effort pattern matching, not a guarantee.
 
 ## What leaves your machine
 
-`trace` listens on your machine's loopback address only, and sends content to the browser that has its token. Your settings, backups and approval history are plain files on your machine. Data saved by version 1 stays in the data folder, and you can delete it by hand.
+`trace` listens on your machine's loopback address only, and sends content to the browser that has its token. Your settings, backups and suggestions are plain files on your machine. Data saved by version 1 stays in the data folder, and you can delete it by hand.

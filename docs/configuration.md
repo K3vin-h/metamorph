@@ -53,7 +53,7 @@ No slash command calls these yet. Run them as `node <plugin folder>/dist/index.j
 
 | Command | Purpose |
 |---------|---------|
-| `trace <session-id \| path> [--port N]` | Open one Claude Code session in a local page ([Session Trace](session-trace.md)) |
+| `trace <session-id \| path> [--port N]` | Open one Claude Code session in a local page ([Session Trace](session-trace.md)). Switched off in this version |
 | `paths` | Print resolved plugin, data and host roots as JSON |
 | `improve-review <id>` | Apply the patch in memory, build and store the diff |
 | `improve-approve <id>` / `improve-reject <id>` / `improve-list` | Suggestion lifecycle, one suggestion at a time |

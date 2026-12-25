@@ -4,6 +4,8 @@ How metamorph is structured. Version 2 is in development: the parts below are th
 
 ## Session trace (zero tokens)
 
+In this development version `trace` is switched off.
+
 `node dist/index.js trace` shows one session on demand. `dist/trace/` reads one Claude Code log, rebuilds what each model request contained from the log's request records, keeps the result in memory, and serves it to a web page on `127.0.0.1`. It uses only Node's standard library. It runs before the data migration and without the error log, so it writes nothing.
 
 | File | Purpose |

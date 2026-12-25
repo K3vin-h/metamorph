@@ -2,7 +2,7 @@
 
 See what your Claude Code agents did, understand it, then improve them.
 
-**Version 2 is in development on this branch.** Version 1 stays on `main`.
+**Version 2 is in development and not published yet.** Version 1 stays on `main`.
 
 You need Node.js 18 or newer. There are no dependencies to install and nothing to build. macOS and Linux are supported; Windows is not. It reads Claude Code sessions only. The `/metamorph` pane needs Claude Code 2.1.337 or newer.
 
@@ -10,7 +10,7 @@ You need Node.js 18 or newer. There are no dependencies to install and nothing t
 
 **Session trace is switched off in this development version until the text filter has passed its tests; the `main` branch still has it.** The rest of this section describes it for when it is on again.
 
-Clone this branch and run it from that folder:
+Version 2 is not published yet, so this `git clone` will not work until it is. Then clone the branch and run `trace` from that folder:
 
 ```bash
 git clone -b v2 https://github.com/K3vin-h/metamorph.git && cd metamorph
@@ -47,38 +47,42 @@ More on the page, its labels and its limits: [docs/session-trace.md](docs/sessio
 
 None of these work yet. `/metamorph` opens a prototype pane filled with made-up data, and version 1's commands and session hooks are removed.
 
-The mod is checked by hand with `claude plugin validate .` and `claude plugin test .`, because the CI machines have no Claude Code.
+The plugin module (`hooks/register.tsx`) is checked by hand with `claude plugin validate .` and `claude plugin test .`, because the CI machines have no Claude Code.
 
 ## Kept from version 1
 
-Your settings and backups are still read. You can restore a file version 1 edited, or finish a suggestion it left behind, from a terminal:
+Your settings and backups in the data folder (`~/.claude/plugins/data/metamorph-metamorph`) are still read. Older builds of version 1 could keep them elsewhere. If yours did, [bring them over](docs/plugin-runtime.md#data-left-in-an-older-versions-folder) **before you run any command below**, or your deny rules will not apply.
+
+You can restore a file version 1 edited, or finish a suggestion it left behind, from a terminal:
 
 ```bash
 cd <your project>
-node <metamorph folder>/dist/index.js rollback-list
-node <metamorph folder>/dist/index.js rollback-file <path>
-node <metamorph folder>/dist/index.js improve-list
+CLAUDE_PLUGIN_DATA=~/.claude/plugins/data/metamorph-metamorph node <metamorph folder>/dist/index.js rollback-list
+CLAUDE_PLUGIN_DATA=~/.claude/plugins/data/metamorph-metamorph node <metamorph folder>/dist/index.js rollback-file <path>
+CLAUDE_PLUGIN_DATA=~/.claude/plugins/data/metamorph-metamorph node <metamorph folder>/dist/index.js improve-list
 ```
 
-Run them from your project folder: that is how metamorph knows which project you mean. Give the full path to `dist/index.js` in the plugin folder; `improve-list` prints its own commands that way.
+Run them from your project folder: that is how metamorph knows which project you mean. `<metamorph folder>` is your clone or the installed plugin folder. Keep `CLAUDE_PLUGIN_DATA=…` in front: without it a clone looks for backups in its own folder. `improve-list` prints further commands without it, so add it to those too.
 
-From a clone, set `CLAUDE_PLUGIN_DATA` as above. **Rollback does not overwrite a file that changed since metamorph wrote it**: it refuses and names the backup, so you can copy what you want by hand (a save made in the very instant of replacing the file can still be lost). `rollback-list` marks such files `DIVERGED`. All commands: [docs/configuration.md](docs/configuration.md#commands).
+**Rollback does not overwrite a file that changed since metamorph wrote it**: it refuses and names the backup, so you can copy what you want by hand (a save made in the very instant of replacing the file can still be lost). `rollback-list` marks such files `DIVERGED`. All commands: [docs/configuration.md](docs/configuration.md#commands).
 
 ## Privacy and safety
 
 - **Local scripts.** Everything runs on your machine, with no telemetry and no network calls of its own. No model is called.
-- **Scrubbing is best effort.** Some secrets can get through onto the trace page. `read.denyGlobs` keeps matching files off the page, but a session log can still quote them elsewhere.
+- **Hiding secrets is best effort.** Some can get through onto the trace page. Your deny list (`read.denyGlobs` in `config.jsonc`) hides matching files, but not always: some commands (`cat .*`) and copies of a file slip through, and a session log can quote a file elsewhere.
 - **Nothing is edited without your approval.**
 
 Details: [privacy model](docs/privacy-model.md), [security review and known limits](docs/security-review.md), [reporting a vulnerability](SECURITY.md).
 
 ## Troubleshooting
 
+The first two messages come from `trace`, which is switched off in this version.
+
 | Problem | What to do |
 |---------|------------|
 | `Port 4870 is in use` | Add `--port 4871` |
 | `Transcript reading is off` | Set `read.transcripts` to `redacted` in the file named in the message |
-| A command fails with no message | Read `data/hook-errors.log` in the [data folder](docs/configuration.md#data-files) |
+| A command fails and you need more than its message | Commands other than `trace` write `data/hook-errors.log`. Read it in the [data folder](docs/configuration.md#data-files) |
 
 ## Development
 
@@ -95,7 +99,7 @@ npm run validate   # plugin manifest check
 - [Session Trace](docs/session-trace.md): the page, labels, suggestions, limits
 - [Configuration](docs/configuration.md): settings, data files, commands
 - [Architecture](docs/architecture.md): structure and data flow
-- [Privacy model](docs/privacy-model.md): what is shown, scrubbed and withheld
+- [Privacy model](docs/privacy-model.md): what is shown, hidden and withheld
 - [Plugin runtime](docs/plugin-runtime.md): packaging and data persistence
 - [Security review](docs/security-review.md): threat model and controls
 - [Proposal contract](docs/proposal-contract.md): the patch format

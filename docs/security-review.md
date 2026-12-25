@@ -4,6 +4,8 @@ The threats a tool like metamorph must guard against, and exactly how it defends
 
 A security review is warranted because metamorph (1) reads logs that may contain secrets, (2) can write to your agent and skill files (and restore a `CLAUDE.md` that version 1 changed), and (3) with `trace`, serves full session content to a browser. Anything that reads sensitive data or writes files deserves scrutiny.
 
+In this development version `trace` is switched off; what is said about it below applies when it is on.
+
 ## Threats and controls
 
 | Threat | Control | Location |
@@ -40,7 +42,7 @@ A symlink is a file that acts as a shortcut to somewhere else. Without care, a p
 
 Even for a path inside the allowed folders, metamorph checks whether *that specific file* may be written, returning a clear reason on refusal:
 
-- `metamorph never edits CLAUDE.md` — the file is a `CLAUDE.md` or `CLAUDE.local.md` (any folder, any letter case), or the file that such a link leads to. No setting changes this.
+- `metamorph never edits CLAUDE.md` — the file is a `CLAUDE.md` or `CLAUDE.local.md` (any folder, any letter case), or the file that such a link leads to. No setting turns this off, but not every link is recognised (see [Known limits](#known-limits)).
 - `path-traversal` — the path still contains a `..` trick.
 - `outside-root` — the file isn't under `~/.claude`, for example an agent that is a link into a dotfiles repo.
 - `category-disabled` — edits are turned off for that category (`agents` or `skills`) in your settings.

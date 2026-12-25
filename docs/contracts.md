@@ -1,5 +1,8 @@
 # metamorph v2 contracts
 
+**Much of this is not built yet.** For example, `dist/trace/agents.js`, `digest.js`, `overview.js` and `/api/overview` do
+not exist. `trace` does not follow Claude Code's permission rules or `trace.exclude` yet.
+
 **Status now:** of the parts below, the limits (`dist/trace/limits.js`) and the text filter (`dist/trace/safeText.js`)
 exist; the filter has not passed its attack test. The other signatures are targets for later packages. `trace` uses
 neither the limits nor the filter yet.
@@ -209,8 +212,8 @@ The picture, the text version and the SVG all use this table.
 - The ten-part context view needs a step and stays in the existing trace view. 2E connects it.
 - Drawing code takes an `Overview` as its argument. In Wave 1 only tests and development scripts read
   `tests/fixtures/overview.json`, which is not in the package. 1C's drawing program takes it with `--overview <file>`.
-  1D draws the SVG for the web; 1C draws PNG and characters only. The web page asks for `/api/overview`; until 2E adds it,
-  a 404 leaves today's page as it is. The existing step list stays, from `/api/trace`.
+  1D draws the SVG for the web; 1C draws PNG and characters only. The web page asks for `/api/overview`, which does not exist yet (2E adds it);
+  the 404 leaves today's page as it is. The existing step list stays, from `/api/trace`.
 
 
 ## Excluded agents: copied text
@@ -438,7 +441,7 @@ Two coders never edit the same file. A package that needs another's file asks th
 | Package | Owns |
 |---|---|
 | Wave 0 | `docs/contracts.md`, `dist/trace/{limits,limitSources,rules,excludeConfig}.js`, `dist/frontmatterGuard.js`, the filter: `dist/trace/{safeText,learned,pieces,textForms,removals,commonWords,keyShape,passwordShape,sensitive,loginFiles}.js` and `dist/trace/secret{Calls,Compounds,Forms,Kept,Labels,Layout,Lookups,Names,Shapes4,Stated,Values,Window,Words}.js`, their tests, the shared test data (`tests/_agentsFixture.js`, `tests/_agentsCopies.js`, `tests/_secrets.js`, `tests/fixtures/overview.json`, `scripts/make-big-session.mjs`) |
-| 1A Agents | `dist/trace/{agents,findSession}.js`, `tests/traceAgents.test.js` |
+| 1A Agents | `dist/trace/findSession.js`; `dist/trace/agents.js` and `tests/traceAgents.test.js` (not written yet) |
 | 1B Digest | `dist/trace/{digest,logFacts,copies,readSession,steps,trace,privacy}.js`, their tests |
 | 1C Chip and pane | `dist/chip/*`, `hooks/register.tsx`, `hooks/pane/*`, `types/*`, their tests |
 | 1D Web look | `dist/trace/public/*`, the `STATIC` file list in `dist/trace/server.js`, `tests/traceUi.test.js` |
