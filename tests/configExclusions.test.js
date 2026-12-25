@@ -96,3 +96,34 @@ test("C3: a config behind a link that leads nowhere is not taken for no config",
     for (const args of [["config-write", "{}"], ["config-set", "warmupSessions", "7"]])
         assert.equal(run(w, ...args).status, 1, "the plugin's config is lost");
 }));
+
+test("config-write keeps trace.names false when the payload leaves it out", () => {
+    for (const payload of [{}, { warmupSessions: 7 }, { trace: { exclude: { agents: ["Plan"] } } }, { trace: { exclude: NONE } }]) {
+        world((w) => {
+            inherited(w, { trace: { names: false, exclude: EXCLUDE } });
+            const r = run(w, "config-write", JSON.stringify(payload));
+            assert.equal(r.status, 0, r.stderr);
+            assert.equal(saved(w).trace.names, false, JSON.stringify(payload));
+            assert.deepEqual(saved(w).trace.exclude, { ...EXCLUDE, ...payload.trace?.exclude });
+        });
+    }
+});
+
+test("config-write takes trace.names from the payload, and a list it leaves out stays", () => world((w) => {
+    w.write("data/config.jsonc", { trace: { names: false, exclude: EXCLUDE } });
+    assert.equal(run(w, "config-write", '{"trace":{"names":true}}').status, 0);
+    assert.deepEqual(saved(w).trace, { exclude: EXCLUDE, names: true });
+}));
+
+test("a config that can't be read keeps names off when a full payload replaces it", () => world((w) => {
+    w.write("data/config.jsonc", '{"trace":{"names":false},}');
+    assert.equal(run(w, "config-write", JSON.stringify({ trace: { exclude: NONE } })).status, 0);
+    assert.equal(saved(w).trace.names, false);
+}));
+
+test("a full payload replaces a config with a bad list and keeps its trace.names false", () => world((w) => {
+    w.write("data/config.jsonc", { trace: { names: false, exclude: { agents: "x" } } });
+    const r = run(w, "config-write", JSON.stringify({ trace: { exclude: NONE } }));
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(saved(w).trace.names, false);
+}));

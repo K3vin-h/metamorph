@@ -73,7 +73,7 @@ const DEFAULTS = {
         minScore: 30,
         minInvocations: 1,
     },
-    trace: { exclude: { agents: [], projects: [], sessions: [] } },
+    trace: { exclude: { agents: [], projects: [], sessions: [] }, names: true },
 };
 exports.DEFAULTS = DEFAULTS;
 function stripJsoncComments(text) {
@@ -204,6 +204,7 @@ function mergeWithDefaults(raw) {
                 projects: excludeList(exclude?.projects),
                 sessions: excludeList(exclude?.sessions),
             },
+            names: r.trace?.names !== false,
         },
     };
 }
@@ -312,16 +313,33 @@ function readConfigInUse(dataRoot, pluginRoot, outcome, isSaving = true) {
     }
     return { config: {} };
 }
-// config-write replaces the file. A payload that leaves out an exclusion list must not show again what the user hid.
+// config-write replaces the file. A payload that leaves out an exclusion list or trace.names must not show again what
+// the user hid.
 function keepExclusions(dataRoot, pluginRoot, payload) {
     const given = payload.trace?.exclude ?? {};
-    if (Object.keys(EXCLUDES).every((key) => given[key] !== undefined)) {
+    const isComplete = Object.keys(EXCLUDES).every((key) => given[key] !== undefined);
+    if (isComplete && payload.trace.names !== undefined) {
         return payload;
     }
     const outcome = "Nothing was written; fix the file, or give all three exclusion lists (agents, projects, sessions) in the payload.";
-    const { config: { trace }, source } = readConfigInUse(dataRoot, pluginRoot, outcome);
-    assertRulesSurviveMerge({ trace }, source, outcome);
-    return { ...payload, trace: { exclude: { ...trace?.exclude, ...given } } };
+    // Stays false when the old value can't be read
+    let names = false;
+    let trace;
+    try {
+        const { config, source } = readConfigInUse(dataRoot, pluginRoot, outcome);
+        trace = config.trace;
+        names = trace?.names !== false;
+        if (!isComplete) {
+            assertRulesSurviveMerge({ trace }, source, outcome);
+        }
+    }
+    catch (err) {
+        // A payload with all three lists is how a broken file is replaced
+        if (!isComplete) {
+            throw err;
+        }
+    }
+    return { ...payload, trace: { names, ...payload.trace, exclude: { ...trace?.exclude, ...given } } };
 }
 // Every rule must be readable. isSaving: the file is about to be written back, so it must not be a link.
 function readConfigForUpdate(dataRoot, pluginRoot, isSaving = true) {
