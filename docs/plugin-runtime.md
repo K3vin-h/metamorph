@@ -10,7 +10,7 @@ metamorph is a Claude Code plugin. `.claude-plugin/plugin.json` (with `marketpla
 
 ### Plugin root and data root
 
-Inside `dist/index.js` the plugin root is the first non-empty of `CLAUDE_PLUGIN_ROOT`, `PLUGIN_ROOT`, `CURSOR_PLUGIN_ROOT`, `CODEX_PLUGIN_ROOT`, falling back to the parent of `dist/`. The `paths` subcommand prints the resolved roots as JSON.
+Inside `dist/index.js` the plugin root is `CLAUDE_PLUGIN_ROOT`, or the parent of `dist/` when it is unset or empty. The `paths` subcommand prints the resolved roots as JSON.
 
 The data root is resolved by `resolveDataRoot` (below).
 
@@ -20,7 +20,7 @@ Every plugin faces the same problem: updating to a new version replaces the prog
 
 metamorph stores your data in a separate, stable folder that updates don't touch. The logic is in `dist/runtime.js`:
 
-- **`resolveDataRoot`** decides where the data folder is. It uses the first set of `CLAUDE_PLUGIN_DATA`, `PLUGIN_DATA`, `CURSOR_PLUGIN_DATA`, `CODEX_PLUGIN_DATA`; otherwise it derives it from the install path, translating the throwaway install location `plugins/cache/{publisher}/{name}/{version}/` into the permanent home `plugins/data/{publisher}-{name}/`. Outside a `cache` layout (for example a local checkout) the plugin folder itself is the data root.
+- **`resolveDataRoot`** decides where the data folder is. It uses `CLAUDE_PLUGIN_DATA` when set; otherwise it derives it from the install path, translating the throwaway install location `plugins/cache/{publisher}/{name}/{version}/` into the permanent home `plugins/data/{publisher}-{name}/`. Outside a `cache` layout (for example a local checkout) the plugin folder itself is the data root.
 - **`ensurePersistentData`** runs at startup (for every command except `trace`, which writes nothing and also skips the error log). The first time, it copies settings and history from the plugin's own folder into the permanent folder — only files not already present (`copyPathIfMissing`), so it never overwrites newer data — and then writes a `.migrated` marker. With the marker present it does nothing, so a file you delete is not copied back. It never reads a neighbouring folder, so nothing is imported from another version or clone.
 
 `trace` uses the same data folder to find `config.jsonc`, and falls back to the plugin folder's copy, then to the defaults. It does not pick up settings left in an older version's folder either.

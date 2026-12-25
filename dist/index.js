@@ -39,12 +39,9 @@ const hookErrors_js_1 = require("./hookErrors.js");
 const limits_js_1 = require("./trace/limits.js");
 const utils_js_1 = require("./utils.js");
 // Root lookup order:
-// CLAUDE_PLUGIN_ROOT, PLUGIN_ROOT, CURSOR_PLUGIN_ROOT, CODEX_PLUGIN_ROOT, then this file's parent dir.
+// CLAUDE_PLUGIN_ROOT, then this file's parent dir.
 // `||` so an empty value falls through
 const PLUGIN_ROOT = process.env.CLAUDE_PLUGIN_ROOT ||
-    process.env.PLUGIN_ROOT ||
-    process.env.CURSOR_PLUGIN_ROOT ||
-    process.env.CODEX_PLUGIN_ROOT ||
     path.dirname(__dirname);
 const CLAUDE_ROOT = (0, limits_js_1.configRoot)();
 const DATA_ROOT = (0, runtime_js_1.resolveDataRoot)(PLUGIN_ROOT);

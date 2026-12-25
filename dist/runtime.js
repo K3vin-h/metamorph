@@ -57,10 +57,8 @@ function copyPathIfMissing(src, dest) {
     fs.copyFileSync(src, dest);
 }
 function resolveDataRoot(pluginRoot) {
-    const explicit = process.env.CLAUDE_PLUGIN_DATA
-        ?? process.env.PLUGIN_DATA
-        ?? process.env.CURSOR_PLUGIN_DATA
-        ?? process.env.CODEX_PLUGIN_DATA;
+    // Claude Code's name only: a project's settings can set env, and another name would replace the user's settings.
+    const explicit = process.env.CLAUDE_PLUGIN_DATA;
     if (explicit) return explicit;
     // Auto-discover: plugins/cache/{publisher}/{name}/{version}/ → plugins/data/{publisher}-{name}/
     const parts = path.resolve(pluginRoot).split(path.sep);

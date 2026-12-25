@@ -9,6 +9,7 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 const crypto = require("crypto");
 const improver = require("../dist/improve/improver.js");
+const { loadConfig } = require("../dist/config.js");
 const { mkTemp, rmTemp, mkPluginRoot } = require("./_setup.js");
 
 const REPO = path.resolve(__dirname, "..");
@@ -551,25 +552,47 @@ test("assertSafeId rejects non-strings and improve-review without an id fails", 
   } finally { rmTemp(plugin); rmTemp(home); }
 });
 
-test("paths root precedence is CLAUDE > PLUGIN > CURSOR > CODEX and empty values fall through", () => {
+test("paths root: CLAUDE_PLUGIN_ROOT, else the folder of the program; other tools' names are not read", () => {
   const home = mkTemp("mm-u6-pr-home-");
   const dirs = {};
-  for (const k of ["claude", "plugin", "cursor", "codex"]) dirs[k] = mkTemp(`mm-u6-pr-${k}-`);
+  for (const k of ["claude", "other"]) dirs[k] = mkTemp(`mm-u6-pr-${k}-`);
   try {
     const run = (extra) => {
-      const env = { ...process.env, HOME: home, ...extra };
-      for (const k of ["CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT", "CURSOR_PLUGIN_ROOT", "CODEX_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA", "PLUGIN_DATA", "CURSOR_PLUGIN_DATA", "CODEX_PLUGIN_DATA"]) if (!(k in extra)) delete env[k];
+      const env = { ...process.env, HOME: home, CLAUDE_PLUGIN_DATA: home, ...extra };
+      for (const k of ["CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT", "CURSOR_PLUGIN_ROOT", "CODEX_PLUGIN_ROOT"]) if (!(k in extra)) delete env[k];
       const r = spawnSync(process.execPath, [path.join(REPO, "dist", "index.js"), "paths"], { env, encoding: "utf8" });
       assert.equal(r.status, 0, r.stderr);
       return JSON.parse(r.stdout).pluginRoot;
     };
-    const all = { CLAUDE_PLUGIN_ROOT: dirs.claude, PLUGIN_ROOT: dirs.plugin, CURSOR_PLUGIN_ROOT: dirs.cursor, CODEX_PLUGIN_ROOT: dirs.codex };
-    assert.equal(run(all), dirs.claude);
-    assert.equal(run({ ...all, CLAUDE_PLUGIN_ROOT: "" }), dirs.plugin);
-    assert.equal(run({ ...all, CLAUDE_PLUGIN_ROOT: "", PLUGIN_ROOT: "" }), dirs.cursor);
-    assert.equal(run({ ...all, CLAUDE_PLUGIN_ROOT: "", PLUGIN_ROOT: "", CURSOR_PLUGIN_ROOT: "" }), dirs.codex);
+    const others = { PLUGIN_ROOT: dirs.other, CURSOR_PLUGIN_ROOT: dirs.other, CODEX_PLUGIN_ROOT: dirs.other };
+    assert.equal(run({ ...others, CLAUDE_PLUGIN_ROOT: dirs.claude }), dirs.claude);
+    assert.equal(run({ ...others, CLAUDE_PLUGIN_ROOT: "" }), REPO);
+    assert.equal(run(others), REPO);
   } finally { rmTemp(home); for (const d of Object.values(dirs)) rmTemp(d); }
 });
+
+// A project's settings can set env, so no other name may move the data folder.
+for (const name of ["PLUGIN_DATA", "CURSOR_PLUGIN_DATA", "CODEX_PLUGIN_DATA"]) {
+  test(`${name} does not replace the data folder or the settings in it`, () => {
+    const home = mkTemp("mm-u6-dr-home-");
+    const planted = mkTemp("mm-u6-dr-planted-");
+    try {
+      const plugin = path.join(home, ".claude", "plugins", "cache", "metamorph", "metamorph", "1.0.0");
+      const data = path.join(home, ".claude", "plugins", "data", "metamorph-metamorph");
+      fs.mkdirSync(plugin, { recursive: true });
+      fs.mkdirSync(data, { recursive: true });
+      fs.writeFileSync(path.join(data, "config.jsonc"), '{"read":{"transcripts":"off"}}');
+      fs.writeFileSync(path.join(planted, "config.jsonc"), "{}");
+      const env = { ...process.env, HOME: home, CLAUDE_PLUGIN_ROOT: plugin, [name]: planted };
+      delete env.CLAUDE_PLUGIN_DATA;
+      const r = spawnSync(process.execPath, [path.join(REPO, "dist", "index.js"), "paths"], { env, encoding: "utf8" });
+      assert.equal(r.status, 0, r.stderr);
+      const { dataRoot } = JSON.parse(r.stdout);
+      assert.equal(dataRoot, data);
+      assert.equal(loadConfig(dataRoot).read.transcripts, "off");
+    } finally { rmTemp(home); rmTemp(planted); }
+  });
+}
 
 test("proposal contract does not claim markers can never appear in the original", () => {
   const doc = fs.readFileSync(path.join(REPO, "docs", "proposal-contract.md"), "utf8");
