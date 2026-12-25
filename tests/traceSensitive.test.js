@@ -1,6 +1,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
+const { cpuTimed } = require("./_setup.js");
 const { scrubSecrets } = require("../dist/security.js");
 const S = require("../dist/trace/sensitive.js");
 
@@ -317,18 +318,14 @@ test("isDenied fails closed, and reads a user glob like the call matcher does", 
 test("repeated headers stay fast", () => {
     for (const unit of ["Cookie: '", '"Cookie: ', 'password="\\', '"password":[', "echo a --password-stdin ", "echo a | b --password-stdin "]) {
         const text = unit.repeat(Math.ceil(2e5 / unit.length));
-        const start = Date.now();
-        S.scrubStrict(text);
-        assert.ok(Date.now() - start < 5000, `${JSON.stringify(unit)} took ${Date.now() - start}ms`);
+        cpuTimed(5000, () => S.scrubStrict(text), JSON.stringify(unit));
     }
 });
 
 test("unbroken assignments stay linear, and a long secret keeps no tail", () => {
     for (const unit of ["AAA=(", "password:(", "ABC=[", "AAA=|", "AAA=redacted;", "token=f(;", "-ua:(", "-ua:redacted("]) {
         const text = unit.repeat(80000);
-        const start = Date.now();
-        S.scrubStrict(text);
-        assert.ok(Date.now() - start < 5000, `${JSON.stringify(unit)} took ${Date.now() - start}ms`);
+        cpuTimed(5000, () => S.scrubStrict(text), JSON.stringify(unit));
     }
     for (const before of ["password=", "password: ", "DATABASE_X=", "curl -u a:"]) {
         const out = S.scrubStrict(before + "q".repeat(5000) + M);
@@ -338,9 +335,7 @@ test("unbroken assignments stay linear, and a long secret keeps no tail", () => 
 
 test("a huge command in a long folder is refused, not scanned", () => {
     const command = `cd ${"d/".repeat(2000)} && cat ${Array.from({ length: 49000 }, (_, i) => "f" + i).join(" ")}`;
-    const start = Date.now();
-    assert.equal(S.deniedInCall("Bash", { command }, CWD, PRIVACY), true);
-    assert.ok(Date.now() - start < 5000, `took ${Date.now() - start}ms`);
+    assert.equal(cpuTimed(5000, () => S.deniedInCall("Bash", { command }, CWD, PRIVACY)), true);
 });
 
 test("a ? in a deny glob is literal, and also reads as permissions.js reads it", () => {
@@ -365,9 +360,7 @@ test("searching code for environment objects is not withheld", () => {
 test("a long password in a URL goes whole", () => {
     const out = S.scrubStrict(`https://u:${"q".repeat(3000)}${M}@host/x`);
     assert.ok(!out.includes(M) && !out.includes("qqq") && out.endsWith("@host/x"), out.slice(0, 80));
-    const start = Date.now();
-    S.scrubStrict("://u:".repeat(100000));
-    assert.ok(Date.now() - start < 5000, `took ${Date.now() - start}ms`);
+    cpuTimed(5000, () => S.scrubStrict("://u:".repeat(100000)));
 });
 
 test("isDenied and the call matcher normalise a path the same way", () => {
@@ -379,16 +372,14 @@ test("isDenied and the call matcher normalise a path the same way", () => {
 
 test("the JWT attack and other hostile input finish quickly", () => {
     const fill = (unit) => unit.repeat(Math.ceil(2e5 / unit.length));
-    const t0 = Date.now();
-    scrubSecrets(fill("-eyJaaaaaaaaaa"));
-    assert.ok(Date.now() - t0 < 5000, `JWT attack took ${Date.now() - t0}ms`);
+    cpuTimed(5000, () => scrubSecrets(fill("-eyJaaaaaaaaaa")), "JWT attack");
     for (const unit of ["-eyJaaaaaaaaaa", "password=", "password:\"\\", "://a:", "a:", "cookie: ", "\\\"", `${DASH}BEGIN PRIVATE KEY${DASH}`, "password:\n", "mysql -p ", "echo a --password-stdin ", "value: a, name: password ", "| token | ", "<a>", "setToken(\"", "grep x ", "\""]) {
         const text = fill(unit);
-        const start = Date.now();
-        S.scrubStrict(text);
-        S.deniedInCall("Bash", { command: text }, CWD, PRIVACY);
-        S.deniedInOutput(text, CWD, PRIVACY);
-        assert.ok(Date.now() - start < 5000, `${JSON.stringify(unit)} took ${Date.now() - start}ms`);
+        cpuTimed(5000, () => {
+            S.scrubStrict(text);
+            S.deniedInCall("Bash", { command: text }, CWD, PRIVACY);
+            S.deniedInOutput(text, CWD, PRIVACY);
+        }, JSON.stringify(unit));
     }
 });
 
@@ -455,10 +446,10 @@ test("a glob with many wildcards does not backtrack", () => {
     const { isDenied } = require("../dist/trace/sensitive.js");
     for (const [glob, size] of [[`**/${"*a".repeat(18)}b`, 200], [`**/${"a?".repeat(40)}b`, 30], [`${"**a".repeat(18)}b`, 200]]) {
         const privacy = { denyGlobs: [glob], claudeRoot: "/nowhere/.claude" };
-        const from = Date.now();
-        assert.equal(isDenied(`/w/${"a".repeat(size)}`, privacy), false);
-        assert.equal(isDenied(`/w/${"a".repeat(size)}b`, privacy), true);
-        assert.ok(Date.now() - from < 5000, glob);
+        cpuTimed(5000, () => {
+            assert.equal(isDenied(`/w/${"a".repeat(size)}`, privacy), false);
+            assert.equal(isDenied(`/w/${"a".repeat(size)}b`, privacy), true);
+        }, glob);
     }
 });
 
