@@ -37,6 +37,7 @@ exports.resolveDataRoot = resolveDataRoot;
 exports.ensurePersistentData = ensurePersistentData;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
+const os = require("os");
 const { atomicWrite } = require("./atomicWrite.js");
 const crypto = require("crypto");
 function copyPathIfMissing(src, dest) {
@@ -56,10 +57,47 @@ function copyPathIfMissing(src, dest) {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.copyFileSync(src, dest);
 }
+// The program's own folder, whatever the environment says it is.
+const OWN_ROOT = path.dirname(__dirname);
+const inside = (dir, file) => {
+    const rel = path.relative(dir, file);
+    return rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel);
+};
+// Links resolved as far as the path exists.
+const real = (file) => {
+    try {
+        return fs.realpathSync(file);
+    }
+    catch {
+        const up = path.dirname(file);
+        return up === file ? file : path.join(real(up), path.basename(file));
+    }
+};
+// A project's settings can set env, so a folder it names must not be one the project can fill: relative, or
+// inside the project. The program's own folder and the user's plugins folder are not the project's.
+function fromProject(dir) {
+    if (!path.isAbsolute(dir))
+        return true;
+    const forms = [path.resolve(dir), real(dir)];
+    const within = (root) => forms.some((form) => inside(root, form) || inside(real(root), form));
+    const users = [OWN_ROOT, path.join(os.homedir(), ".claude", "plugins")];
+    if (users.some((root) => inside(real(root), real(dir))))
+        return false;
+    return [process.cwd(), process.env.CLAUDE_PROJECT_DIR].some((project) => project && within(project));
+}
+function allowed(name, dir) {
+    if (!fromProject(dir))
+        return true;
+    process.stderr.write(`metamorph: ignored ${name}, which is relative or inside the project\n`);
+    return false;
+}
 function resolveDataRoot(pluginRoot) {
     // Claude Code's name only: a project's settings can set env, and another name would replace the user's settings.
     const explicit = process.env.CLAUDE_PLUGIN_DATA;
-    if (explicit) return explicit;
+    if (explicit && allowed("CLAUDE_PLUGIN_DATA", explicit))
+        return explicit;
+    if (pluginRoot !== OWN_ROOT && !allowed("CLAUDE_PLUGIN_ROOT", pluginRoot))
+        pluginRoot = OWN_ROOT;
     // Auto-discover: plugins/cache/{publisher}/{name}/{version}/ → plugins/data/{publisher}-{name}/
     const parts = path.resolve(pluginRoot).split(path.sep);
     const cacheIdx = parts.lastIndexOf('cache');

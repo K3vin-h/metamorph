@@ -2,6 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
 const { mkTemp, rmTemp } = require("./_setup.js");
@@ -131,6 +132,75 @@ test("resolveDataRoot returns the derived data dir even if absent", () => {
   } finally {
     for (const [k, v] of Object.entries(saved)) if (v !== undefined) process.env[k] = v;
     rmTemp(base);
+  }
+});
+
+// What `paths` says for a made-up home and project.
+function dataRootOf(cwd, env) {
+  const got = spawnSync(process.execPath, [path.join(__dirname, "..", "dist", "index.js"), "paths"],
+    { cwd, env: { PATH: process.env.PATH, ...env }, encoding: "utf8" });
+  assert.equal(got.status, 0, got.stderr);
+  return { dataRoot: JSON.parse(got.stdout).dataRoot, stderr: got.stderr.trim() };
+}
+
+test("a data folder that is relative or inside the project is refused", () => {
+  const base = fs.realpathSync(mkTemp("mm-rt-in-"));
+  try {
+    const home = path.join(base, "home");
+    const project = path.join(base, "project");
+    const plugin = path.join(home, ".claude", "plugins", "cache", "pub", "metamorph", "1.0.0");
+    const normal = path.join(home, ".claude", "plugins", "data", "pub-metamorph");
+    for (const dir of [plugin, path.join(project, ".d"), path.join(base, "outside")]) fs.mkdirSync(dir, { recursive: true });
+    fs.symlinkSync(path.join(project, ".d"), path.join(base, "link"));
+    const env = { HOME: home, CLAUDE_PLUGIN_ROOT: plugin };
+    const refused = [".d", "../outside", path.join(project, ".d"), project, path.join(project, "not-yet"), path.join(base, "link")];
+    if (process.platform === "linux") refused[refused.length] = "/proc/self/cwd/.d";
+    for (const value of refused) {
+      const got = dataRootOf(project, { ...env, CLAUDE_PLUGIN_DATA: value });
+      assert.equal(got.dataRoot, normal, value);
+      assert.match(got.stderr, /^metamorph: ignored CLAUDE_PLUGIN_DATA[^\n]*$/, value);
+    }
+    // The project named by Claude Code counts too, wherever the command runs.
+    const named = dataRootOf(base + "/outside", { ...env, CLAUDE_PROJECT_DIR: project, CLAUDE_PLUGIN_DATA: path.join(project, ".d") });
+    assert.equal(named.dataRoot, normal);
+    // A plugin folder inside the project would name a data folder there.
+    const root = dataRootOf(project, { HOME: home, CLAUDE_PLUGIN_ROOT: path.join(project, ".d") });
+    assert.equal(root.dataRoot, path.join(__dirname, ".."));
+    assert.match(root.stderr, /^metamorph: ignored CLAUDE_PLUGIN_ROOT[^\n]*$/);
+  } finally {
+    rmTemp(base);
+  }
+});
+
+test("a data folder outside the project, under the plugins folder or the program's own is used", () => {
+  const base = fs.realpathSync(mkTemp("mm-rt-out-"));
+  try {
+    const home = path.join(base, "home");
+    const repo = path.join(__dirname, "..");
+    const data = path.join(home, ".claude", "plugins", "data", "pub-metamorph");
+    fs.mkdirSync(data, { recursive: true });
+    // The home folder as the project: its plugins folder is still the user's.
+    for (const [cwd, value] of [[home, data], [base, path.join(os.tmpdir(), "mm-made-up-data")], [repo, repo]]) {
+      const got = dataRootOf(cwd === base ? home : cwd, { HOME: home, CLAUDE_PLUGIN_DATA: value });
+      assert.deepStrictEqual(got, { dataRoot: value, stderr: "" });
+    }
+  } finally {
+    rmTemp(base);
+  }
+});
+
+test("the project folder is not read from another tool's variable", () => {
+  const { resolveProjectRoot } = require("../dist/permissions.js");
+  const saved = { a: process.env.CLAUDE_PROJECT_DIR, b: process.env.CURSOR_PROJECT_DIR };
+  const other = mkTemp("mm-rt-cur-");
+  delete process.env.CLAUDE_PROJECT_DIR;
+  process.env.CURSOR_PROJECT_DIR = other;
+  try {
+    assert.equal(resolveProjectRoot(), process.cwd());
+  } finally {
+    if (saved.a !== undefined) process.env.CLAUDE_PROJECT_DIR = saved.a;
+    if (saved.b === undefined) delete process.env.CURSOR_PROJECT_DIR; else process.env.CURSOR_PROJECT_DIR = saved.b;
+    rmTemp(other);
   }
 });
 
