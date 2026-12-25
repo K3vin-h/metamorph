@@ -300,6 +300,16 @@ test("the program's error line reaches the pane without control characters, and 
   await ui.unmount();
 });
 
+test("the cut of a long error line does not split a character", async ($, on) => {
+  const { clock } = world(on, { child: 1, stderr: "x".repeat(199) + "\u{1F600}tail\n" });
+  await run($);
+  const ui = await mounted($, clock);
+  await clock.advance(1);
+
+  expect((await ui.find({ type: "Text", text: /failed/ }))?.text).toBe("The chip program failed: " + "x".repeat(199) + "\u{1F600}");
+  await ui.unmount();
+});
+
 test("New terminal over SSH shows the command and stays open", async ($, on) => {
   const { seen, clock } = world(on, { platform: "macos", env: { SSH_TTY: "/dev/ttys0" } });
   await run($);
