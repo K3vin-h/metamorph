@@ -71,12 +71,9 @@ test("config: cursorRoot/codexRoot outside the home dir are dropped", () => {
 test("ensurePersistentData migrates once; deleted files do not return", () => {
   const base = mkTemp("mm-rt-");
   try {
-    const old = path.join(base, "plugins", "cache", "pub", "metamorph", "1.0.0");
     const cur = path.join(base, "plugins", "cache", "pub", "metamorph", "1.0.1");
-    fs.mkdirSync(path.join(old, "suggestions"), { recursive: true });
-    fs.mkdirSync(cur, { recursive: true });
-    fs.writeFileSync(path.join(old, "package.json"), '{"name":"metamorph"}');
-    fs.writeFileSync(path.join(old, "suggestions", "s.json"), "{}");
+    fs.mkdirSync(path.join(cur, "suggestions"), { recursive: true });
+    fs.writeFileSync(path.join(cur, "suggestions", "s.json"), "{}");
     const data = path.join(base, "data");
     ensurePersistentData(cur, data);
     const copied = path.join(data, "suggestions", "s.json");
@@ -84,6 +81,37 @@ test("ensurePersistentData migrates once; deleted files do not return", () => {
     fs.rmSync(copied);
     ensurePersistentData(cur, data);
     assert.ok(!fs.existsSync(copied));
+  } finally {
+    rmTemp(base);
+  }
+});
+
+// A neighbour may be an older version, a second clone or anything that calls itself metamorph.
+test("ensurePersistentData imports nothing from a neighbouring folder", () => {
+  const base = mkTemp("mm-rt-");
+  try {
+    const parent = path.join(base, "plugins", "cache", "pub", "metamorph");
+    const cur = path.join(parent, "1.0.1");
+    fs.mkdirSync(cur, { recursive: true });
+    for (const name of ["1.0.0", "metamorph-old"]) {
+      const dir = path.join(parent, name);
+      for (const [file, text] of [
+        ["package.json", '{"name":"metamorph"}'],
+        [".claude-plugin/plugin.json", '{"name":"metamorph"}'],
+        ["config.jsonc", "{}"],
+        ["data/analysis.json", "{}"],
+        ["suggestions/s.json", "{}"],
+        ["backups/a.metamorph-bak", "OLD"],
+        ["backups/manifest.json", JSON.stringify({ entries: { a: { originalPath: "/a", runId: "r",
+          backupPath: path.join(dir, "backups", "a.metamorph-bak") } } })],
+      ]) {
+        fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+        fs.writeFileSync(path.join(dir, file), text);
+      }
+    }
+    const data = path.join(base, "data");
+    ensurePersistentData(cur, data);
+    assert.deepStrictEqual(fs.readdirSync(data), [".migrated"]);
   } finally {
     rmTemp(base);
   }

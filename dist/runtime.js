@@ -56,56 +56,6 @@ function copyPathIfMissing(src, dest) {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.copyFileSync(src, dest);
 }
-function readManifestName(manifestPath) {
-    try {
-        if (!fs.existsSync(manifestPath))
-            return null;
-        const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-        return typeof manifest.name === "string" ? manifest.name : null;
-    }
-    catch {
-        return null;
-    }
-}
-function isMetamorphPluginDir(dir) {
-    try {
-        for (const manifestDir of [".claude-plugin", ".cursor-plugin", ".codex-plugin"]) {
-            const name = readManifestName(path.join(dir, manifestDir, "plugin.json"));
-            if (name === "metamorph")
-                return true;
-        }
-        const pkgPath = path.join(dir, "package.json");
-        if (fs.existsSync(pkgPath)) {
-            const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
-            if (pkg.name === "metamorph")
-                return true;
-        }
-        return (fs.existsSync(path.join(dir, "dist", "index.js")) &&
-            fs.existsSync(path.join(dir, "hooks", "hooks.json")));
-    }
-    catch {
-        return false;
-    }
-}
-function runtimeCandidates(pluginRoot) {
-    const candidates = [];
-    const parent = path.dirname(pluginRoot);
-    try {
-        const siblings = fs
-            .readdirSync(parent, { withFileTypes: true })
-            .filter((entry) => entry.isDirectory())
-            .map((entry) => path.join(parent, entry.name))
-            .filter((dir) => dir !== pluginRoot)
-            .filter(isMetamorphPluginDir)
-            .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
-        candidates.push(...siblings);
-    }
-    catch {
-        // Ignore; local plugin development may not have versioned cache siblings.
-    }
-    candidates.push(pluginRoot);
-    return candidates;
-}
 function resolveDataRoot(pluginRoot) {
     const explicit = process.env.CLAUDE_PLUGIN_DATA
         ?? process.env.PLUGIN_DATA
@@ -158,24 +108,15 @@ function rebaseEntry(entry, oldBackups, newBackups) {
         return entry; // source unreadable or copy failed: fail closed
     }
 }
-// Merge every candidate's manifest (each version dir ships an empty one, so "first wins" loses history).
-// Existing data-root entries win; otherwise the newest timestamp per key (missing = oldest) wins.
-function mergeManifests(dataRoot, existing, candidates) {
+// Adds the plugin folder's manifest entries to the data folder's; an existing data-root entry wins.
+function mergeManifest(dataRoot, existing, pluginRoot) {
+    const oldBackups = path.join(pluginRoot, "backups");
     const newBackups = path.join(dataRoot, "backups");
     const merged = { ...existing };
-    const ts = (e) => Date.parse(e.timestamp) || 0;
-    const fromCandidates = {};
-    for (const candidate of candidates) {
-        const oldBackups = path.join(candidate, "backups");
-        for (const [key, e] of Object.entries(readEntries(path.join(oldBackups, "manifest.json")))) {
-            if (!isValidEntry(e) || Object.hasOwn(existing, key))
-                continue;
-            const entry = rebaseEntry(e, oldBackups, newBackups);
-            if (!fromCandidates[key] || ts(entry) > ts(fromCandidates[key]))
-                fromCandidates[key] = entry;
-        }
+    for (const [key, e] of Object.entries(readEntries(path.join(oldBackups, "manifest.json")))) {
+        if (isValidEntry(e) && !Object.hasOwn(existing, key))
+            merged[key] = rebaseEntry(e, oldBackups, newBackups);
     }
-    Object.assign(merged, fromCandidates);
     if (Object.keys(merged).length > 0)
         atomicWrite(path.join(newBackups, "manifest.json"), JSON.stringify({ entries: merged }, null, 2), { mode: 0o600 });
 }
@@ -183,20 +124,16 @@ function ensurePersistentData(pluginRoot, dataRoot) {
     fs.mkdirSync(dataRoot, { recursive: true });
     if (path.resolve(pluginRoot) === path.resolve(dataRoot))
         return;
-    // One-time migration from sibling version dirs; the marker stops deleted files resurrecting
+    // One-time copy from the plugin's own folder, never from a neighbouring one; the marker stops
+    // deleted files resurrecting.
     const marker = path.join(dataRoot, ".migrated");
     if (fs.existsSync(marker))
         return;
     const existingEntries = readEntries(path.join(dataRoot, "backups", "manifest.json"));
-    const candidates = runtimeCandidates(pluginRoot);
-    for (const candidate of candidates) {
-        copyPathIfMissing(path.join(candidate, "config.jsonc"), path.join(dataRoot, "config.jsonc"));
-        copyPathIfMissing(path.join(candidate, "data"), path.join(dataRoot, "data"));
-        copyPathIfMissing(path.join(candidate, "suggestions"), path.join(dataRoot, "suggestions"));
-        copyPathIfMissing(path.join(candidate, "backups"), path.join(dataRoot, "backups"));
-        // report.md is always generated from analysis.json — never copy a stale bundle copy
-    }
-    mergeManifests(dataRoot, existingEntries, candidates);
+    // report.md is always generated from analysis.json — never copy a stale bundle copy
+    for (const name of ["config.jsonc", "data", "suggestions", "backups"])
+        copyPathIfMissing(path.join(pluginRoot, name), path.join(dataRoot, name));
+    mergeManifest(dataRoot, existingEntries, pluginRoot);
     fs.writeFileSync(marker, new Date().toISOString(), "utf8");
 }
 //# sourceMappingURL=runtime.js.map

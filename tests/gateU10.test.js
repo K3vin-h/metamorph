@@ -72,39 +72,6 @@ test("rollbackFile refuses an entry whose run or backup changed since it was sel
   }
 }));
 
-// ---- M1: migration merges every candidate manifest -----------------------------------------
-test("migration keeps real history from an older version dir when a newer one ships an empty manifest", withHome(async (home) => {
-  const project = setupAgent("ORIG\n");
-  const base = mkTemp("mm-u10mig-");
-  try {
-    const parent = path.join(base, "cache", "pub", "metamorph");
-    const roots = ["1.0.0", "1.1.0", "1.2.0"].map((v) => path.join(parent, v));
-    for (const r of roots) {
-      fs.mkdirSync(path.join(r, ".claude-plugin"), { recursive: true });
-      fs.writeFileSync(path.join(r, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "metamorph" }));
-    }
-    fs.writeFileSync(path.join(roots[0], "config.jsonc"), JSON.stringify(CLAUDEMD_CFG));
-    assert.ok((await writeWithBackup(project.target, "NEW\n", "run-m", CLAUDEMD_CFG, roots[0])).ok);
-    fs.mkdirSync(path.join(roots[1], "backups"), { recursive: true });
-    fs.writeFileSync(path.join(roots[1], "backups", "manifest.json"), JSON.stringify({ entries: {} }));
-    const later = new Date(Date.now() + 60000);
-    fs.utimesSync(roots[1], later, later);
-    const dataRoot = path.join(base, "data", "pub-metamorph");
-    ensurePersistentData(roots[2], dataRoot);
-    const entries = Object.values(readManifest(dataRoot).entries);
-    assert.equal(entries.length, 1);
-    assert.ok(entries[0].backupPath.startsWith(path.join(dataRoot, "backups")));
-    fs.rmSync(roots[0], { recursive: true, force: true });
-    fs.writeFileSync(path.join(dataRoot, "config.jsonc"), JSON.stringify(CLAUDEMD_CFG));
-    const r = await rollbackFile(dataRoot, Object.keys(readManifest(dataRoot).entries)[0]);
-    assert.ok(r.ok, r.error);
-    assert.equal(fs.readFileSync(project.target, "utf8"), "ORIG\n");
-  } finally {
-    rmTemp(base);
-    project.restore();
-  }
-}));
-
 // ---- deny globs fail closed everywhere -----------------------------------------------------
 const ROOT = "/Users/me/.claude";
 const DENY = ["**/.env*", "**/credentials*", "agents/private*"];
@@ -167,41 +134,29 @@ test("validate-manifests does not contain an empty catch", () => {
   assert.equal(/catch\s*\{\s*(\/\/[^\n]*\n\s*)?\}/.test(src), false);
 });
 
-// ---- M2: migration never repoints an entry at another version's same-named backup -----------
-test("migration keeps each entry's own bytes when two version dirs share an old-format backup name", withHome(async (home) => {
+// ---- M2: migration never repoints an entry at another file's same-named backup ------------
+test("migration keeps an entry's own bytes when the data folder already has a backup of that name", withHome(async (home) => {
   const base = mkTemp("mm-u10m2-");
   try {
-    const parent = path.join(base, "cache", "pub", "metamorph");
-    const [oldDir, midDir, cur] = ["1.0.0", "1.1.0", "1.2.0"].map((v) => path.join(parent, v));
-    for (const r of [oldDir, midDir, cur]) {
-      fs.mkdirSync(path.join(r, ".claude-plugin"), { recursive: true });
-      fs.writeFileSync(path.join(r, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "metamorph" }));
-    }
+    const cur = path.join(base, "cache", "pub", "metamorph", "1.2.0");
+    const dataRoot = path.join(base, "data", "pub-metamorph");
     const target = path.join(home, ".claude", "CLAUDE.md");
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, "CURRENT\n");
-    const mk = (dir, bytes, ts, run) => {
-      const bak = path.join(dir, "backups", "CLAUDE.md.metamorph-bak");
-      fs.mkdirSync(path.dirname(bak), { recursive: true });
-      fs.writeFileSync(bak, bytes);
-      fs.writeFileSync(path.join(dir, "backups", "manifest.json"), JSON.stringify({ entries: {
-        "CLAUDE.md": { originalPath: target, backupPath: bak, runId: run, timestamp: ts, writtenChecksum: require("../dist/security.js").sha256("CURRENT\n"), existed: true },
-      } }));
-    };
-    mk(oldDir, "NEWER-BYTES\n", "2026-02-01T00:00:00Z", "run-new");
-    mk(midDir, "OLDER-BYTES\n", "2026-01-01T00:00:00Z", "run-old");
-    const later = new Date(Date.now() + 60000);
-    fs.utimesSync(midDir, later, later);
-    const dataRoot = path.join(base, "data", "pub-metamorph");
+    for (const [dir, bytes] of [[cur, "OWN-BYTES\n"], [dataRoot, "OTHER-BYTES\n"]]) {
+      fs.mkdirSync(path.join(dir, "backups"), { recursive: true });
+      fs.writeFileSync(path.join(dir, "backups", "CLAUDE.md.metamorph-bak"), bytes);
+    }
+    fs.writeFileSync(path.join(cur, "backups", "manifest.json"), JSON.stringify({ entries: {
+      "CLAUDE.md": { originalPath: target, backupPath: path.join(cur, "backups", "CLAUDE.md.metamorph-bak"), runId: "run-own",
+        timestamp: "2026-01-01T00:00:00Z", writtenChecksum: require("../dist/security.js").sha256("CURRENT\n"), existed: true },
+    } }));
     ensurePersistentData(cur, dataRoot);
-    const all = [];
-    const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).forEach((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : all.push(path.join(d, e.name))));
-    walk(path.join(dataRoot, "backups"));
-    assert.ok(all.some((f) => f.endsWith(".metamorph-bak") && fs.readFileSync(f, "utf8") === "OLDER-BYTES\n"), "other dir's backup was lost");
+    assert.equal(fs.readFileSync(path.join(dataRoot, "backups", "CLAUDE.md.metamorph-bak"), "utf8"), "OTHER-BYTES\n");
     fs.writeFileSync(path.join(dataRoot, "config.jsonc"), JSON.stringify(CLAUDEMD_CFG));
     const r = await rollbackFile(dataRoot, "CLAUDE.md");
     assert.ok(r.ok, r.error);
-    assert.equal(fs.readFileSync(target, "utf8"), "NEWER-BYTES\n");
+    assert.equal(fs.readFileSync(target, "utf8"), "OWN-BYTES\n");
   } finally {
     rmTemp(base);
   }

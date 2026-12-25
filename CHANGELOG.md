@@ -24,6 +24,7 @@ Going back to version 1 after deleting these files loses its history.
 
 ### Changed
 
+- **Settings, suggestions and backups are no longer imported from neighbouring folders**, such as an older version's folder. If an old build left them there, see [docs/plugin-runtime.md](docs/plugin-runtime.md#data-left-in-an-older-versions-folder): until you bring them over, the defaults apply and those backups are not listed.
 - Writes go to agent and skill files only. CLAUDE.md, settings, hooks, `rules` files and what hooks run are never written, under any name.
 - A write asks your Claude Code `Edit` and `Read` deny and ask rules, and cannot change frontmatter that grants or limits power, or the `name` of an existing file.
 - `improve-review` and `improve-approve` refuse a `config.jsonc` they cannot read for certain, instead of falling back to the defaults.

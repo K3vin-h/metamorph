@@ -88,22 +88,18 @@ test("a held manifest lock makes writeWithBackup and rollbackFile return ok:fals
 });
 
 // ---- 2: migration rebases backup paths -----------------------------------------------------
-test("migrated manifest entries are rebased and rollback works after the old version dir is removed", async () => {
+test("migrated manifest entries are rebased and rollback works after the plugin folder is removed", async () => {
   const project = setupAgent("ORIG\n");
   const base = mkTemp("mm-u9mig-");
   try {
     const parent = path.join(base, "cache", "pub", "metamorph");
     const oldRoot = path.join(parent, "1.0.0");
-    const newRoot = path.join(parent, "1.1.0");
-    for (const r of [oldRoot, newRoot]) {
-      fs.mkdirSync(path.join(r, ".claude-plugin"), { recursive: true });
-      fs.writeFileSync(path.join(r, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "metamorph" }));
-    }
+    fs.mkdirSync(oldRoot, { recursive: true });
     fs.writeFileSync(path.join(oldRoot, "config.jsonc"), JSON.stringify(CLAUDEMD_CFG));
     const w = await writeWithBackup(project.target, "NEW\n", "run-m", CLAUDEMD_CFG, oldRoot);
     assert.ok(w.ok, w.error);
     const dataRoot = path.join(base, "data", "pub-metamorph");
-    ensurePersistentData(newRoot, dataRoot);
+    ensurePersistentData(oldRoot, dataRoot);
     const [entry] = Object.values(readManifest(dataRoot).entries);
     assert.ok(entry.backupPath.startsWith(path.join(dataRoot, "backups")), entry.backupPath);
     fs.rmSync(oldRoot, { recursive: true, force: true });

@@ -34,7 +34,7 @@ Other keys from version 1 (`warmupSessions`, `flagThreshold`, `maxSuggestionsPer
 
 ## Data files
 
-The data folder is `CLAUDE_PLUGIN_DATA`, for an installed Claude Code plugin typically `~/.claude/plugins/data/metamorph-metamorph/`. In a git clone with no such variable set, it is the clone itself. How it is chosen and migrated: [plugin-runtime.md](plugin-runtime.md#data-persistence-across-updates).
+The data folder is `CLAUDE_PLUGIN_DATA`, for an installed Claude Code plugin typically `~/.claude/plugins/data/metamorph-metamorph/`. In a git clone with no such variable set, it is the clone itself. How it is chosen and filled: [plugin-runtime.md](plugin-runtime.md#data-persistence-across-updates).
 
 | Path | Purpose |
 |------|---------|
