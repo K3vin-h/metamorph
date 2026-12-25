@@ -81,13 +81,13 @@ function rollbackList(pluginRoot) {
         }
         // The nearest part of the path that exists decides the root, so a deleted folder is not "outside"
         let existing = entry.originalPath;
-        while (isGone(existing) && existing !== path.dirname(existing))
+        while (!fs.existsSync(existing) && existing !== path.dirname(existing))
             existing = path.dirname(existing);
         let currentChecksum = "";
         let problem = (0, security_js_1.confinePath)(existing, listRoots) ? null : "OUTSIDE CURRENT ROOTS";
         if (!problem) {
             try {
-                currentChecksum = (0, security_js_1.sha256)(fs.readFileSync(entry.originalPath, "utf8"));
+                currentChecksum = (0, security_js_1.sha256)(fs.readFileSync(entry.originalPath));
             }
             catch {
                 problem = isGone(entry.originalPath) ? "ORIGINAL MISSING" : "ORIGINAL UNREADABLE";
@@ -158,6 +158,10 @@ function rollbackFileLocked(pluginRoot, filePath, expect) {
     if (!confinedTarget) {
         return { ok: false, error: `Restore rejected: target path is outside allowed roots: ${entry.originalPath}` };
     }
+    // originalPath was recorded resolved: if it now resolves elsewhere, a link was put in the way
+    if (confinedTarget !== entry.originalPath) {
+        return { ok: false, error: `Not restored: ${relPath}. ${entry.originalPath} is now a link to ${confinedTarget}, not the place metamorph wrote. Nothing was changed. Copy what you want by hand: ${entry.backupPath}` };
+    }
     const perm = (0, permissions_js_1.checkWritePermission)(confinedTarget, config, claudeRoot, projectRoot);
     if (!perm.allowed) {
         return { ok: false, error: `Restore rejected: write permission denied (${perm.reason}) for ${relPath}` };
@@ -177,8 +181,12 @@ function rollbackFileLocked(pluginRoot, filePath, expect) {
         return { ok: false, error: `Cannot read the backup ${confinedBackup}: ${err instanceof Error ? err.message : err}` };
     }
     // The saved checksum settles whether the backup is intact; older records only have the fence count
-    if (entry.backupChecksum !== undefined) {
-        if ((0, security_js_1.sha256)(backupBytes) !== entry.backupChecksum) {
+    const checksum = entry.backupChecksum ?? null;
+    if (checksum !== null) {
+        if (!/^[0-9a-f]{64}$/.test(typeof checksum === "string" ? checksum : "")) {
+            return { ok: false, error: `Not restored: ${relPath}. The backup cannot be verified: its saved checksum is unreadable. Nothing was changed. If it is what you want, copy it by hand: ${confinedBackup}` };
+        }
+        if ((0, security_js_1.sha256)(backupBytes) !== checksum) {
             return { ok: false, error: `Not restored: ${relPath}. The backup file appears corrupted: it does not match the checksum saved with it. Nothing was changed: ${confinedBackup}` };
         }
     }

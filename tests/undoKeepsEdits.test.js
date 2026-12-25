@@ -298,7 +298,7 @@ for (const command of Object.keys(COMMANDS)) {
     });
   }
 
-  for (const [name, checksum] of [["an altered backup", hash(OLD)], ["a checksum that is not a string", null]]) {
+  for (const [name, checksum] of [["an altered backup", hash(OLD)]]) {
     test(`${command}: ${name} is refused`, (t) => {
       const home = withChecksum(t, OLD, checksum);
       fs.writeFileSync(home.backups()[0], OLD + "altered\n");
@@ -358,4 +358,104 @@ test("rollback-list: missing, unreadable and outside the current roots are told 
     assert.ok(r.stdout.includes(`[${label.trim()}`), `${label}: ${r.stdout}`);
     assert.doesNotMatch(r.stdout, /ORIGINAL NOT FOUND/);
   }
+});
+
+// The checksum is over the raw bytes: what decodes to the same text is still another backup
+const bytes = (text, ...extra) => Buffer.concat([Buffer.from(text), Buffer.from(extra)]);
+for (const [name, before, altered] of [
+  ["FF changed to FE", bytes(OLD, 0xff), bytes(OLD, 0xfe)],
+  ["a byte order mark added", Buffer.from(OLD), Buffer.from("\uFEFF" + OLD)],
+  ["emptied", Buffer.from(OLD), Buffer.alloc(0)],
+  ["text in a backup that was empty", Buffer.alloc(0), Buffer.from("x")],
+]) {
+  test(`rollback-file: a backup with ${name} is refused`, (t) => {
+    const home = withChecksum(t, before, hash(before));
+    fs.writeFileSync(home.backups()[0], altered);
+    assertKept(home, "rollback-file", Buffer.from(NEW));
+  });
+}
+
+test("a checksum of the wrong shape refuses the entry as unverifiable", (t) => {
+  for (const checksum of [42, {}, [], "", false, 0, "garbage"]) {
+    const home = withChecksum(t, OLD, checksum);
+    assertKept(home, "rollback-file", Buffer.from(NEW));
+    assert.match(home.run("rollback-file", "agents/a.md").stderr, /cannot be verified/, JSON.stringify(checksum));
+  }
+});
+
+test("a null checksum counts as an older record", (t) => {
+  const home = withChecksum(t, OLD, null);
+  const r = home.run("rollback-file", "agents/a.md");
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(fs.readFileSync(home.file, "utf8"), OLD);
+});
+
+for (const command of Object.keys(COMMANDS)) {
+  test(`${command}: a file that equals an altered backup is not reported as restored`, (t) => {
+    const home = withChecksum(t, OLD, hash(OLD));
+    fs.writeFileSync(home.backups()[0], "altered\n");
+    fs.writeFileSync(home.file, "altered\n");
+    assertKept(home, command, Buffer.from("altered\n"));
+  });
+
+  for (const [name, swap] of [
+    ["the file", (home) => [home.file, path.join(home.home, ".claude", "other.md")]],
+    ["its folder", (home) => [path.dirname(home.file), path.join(home.home, ".claude", "other")]],
+  ]) {
+    test(`${command}: ${name} replaced by a link to another place is refused`, (t) => {
+      const home = setup(t);
+      const [from, to] = swap(home);
+      fs.renameSync(from, to);
+      fs.symlinkSync(to, from);
+      assertKept(home, command, Buffer.from(NEW));
+      assert.ok(fs.lstatSync(from).isSymbolicLink());
+    });
+  }
+
+  // The restore itself needs permissions.js to accept a linked home (SHI-11); here: no false refusal
+  test(`${command}: a home reached through a link is not taken for a new link`, (t) => {
+    const home = setup(t);
+    const link = path.join(home.home, "linked-home");
+    fs.symlinkSync(home.home, link);
+    const r = spawnSync(process.execPath, [path.join(DIST, "index.js"), command, COMMANDS[command]], {
+      cwd: path.join(home.home, "proj"), encoding: "utf8", timeout: 20000,
+      env: { PATH: process.env.PATH, HOME: link, METAMORPH_DATA: home.data, CLAUDE_PLUGIN_DATA: home.data },
+    });
+    assert.doesNotMatch(r.stdout + r.stderr, /now a link/);
+    assert.match(r.stdout + r.stderr, /Restored|OK  |permission denied/);
+  });
+}
+
+test("rollback-list: an unreadable folder higher up is not outside the roots",
+  { skip: process.getuid?.() === 0 && "root reads everything" }, (t) => {
+    const home = setup(t);
+    const root = path.join(home.home, ".claude");
+    fs.chmodSync(root, 0);
+    const r = home.run("rollback-list");
+    fs.chmodSync(root, 0o700);
+    assert.match(r.stdout, /\[ORIGINAL UNREADABLE\]/);
+  });
+
+test("rollback-list: a raw byte where U+FFFD was written is not clean", (t) => {
+  const home = setup(t, OLD, NEW + "\uFFFD");
+  fs.writeFileSync(home.file, bytes(NEW, 0xff));
+  assert.match(home.run("rollback-list").stdout, /DIVERGED/);
+});
+
+test("rollback-run: an altered backup does not stop the good one", (t) => {
+  const home = setup(t);
+  const second = path.join(path.dirname(home.file), "b.md");
+  fs.writeFileSync(second, OLD);
+  home.write(second, NEW);
+  const manifest = JSON.parse(fs.readFileSync(home.manifestPath, "utf8"));
+  const [bad] = Object.values(manifest.entries).filter((e) => e.originalPath.endsWith("a.md"));
+  for (const entry of Object.values(manifest.entries)) entry.backupChecksum = hash(OLD);
+  fs.writeFileSync(home.manifestPath, JSON.stringify(manifest));
+  fs.writeFileSync(bad.backupPath, "altered\n");
+  const r = home.run("rollback-run", "r1");
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.equal(fs.readFileSync(second, "utf8"), OLD);
+  assert.equal(fs.readFileSync(home.file, "utf8"), NEW);
+  assert.match(r.stdout, /OK .*b\.md/);
+  assert.ok(r.stdout.includes(bad.backupPath), r.stdout);
 });
