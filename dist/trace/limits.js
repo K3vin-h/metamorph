@@ -13,7 +13,8 @@ const { configRoot, isAbsent, isFolderText, managedFiles, readJson, readSettings
 const MANAGED_DIR = process.platform === "darwin" ? "/Library/Application Support/ClaudeCode" : "/etc/claude-code";
 const PROFILE = "com.anthropic.claudecode.plist";
 const MAX_FOLDERS = 500; // that rules can start from, and sources they can come from
-const MAX_PAIRS = 10000; // of such a folder and a rule about files
+const MAX_PAIRS = 50000; // of such a folder and a different rule about files that starts in every folder
+const MAX_SETTINGS_BYTES = 1e7; // of all settings files together
 const MAX_RULE_TEXT = 200000; // characters, in all rules about files together
 const MAX_WALK = 1e8; // characters read while following the folders and rules, under a second
 // A WSL session can inherit the policy of the Windows host (wslInheritsWindowsSettings).
@@ -216,7 +217,14 @@ function loadLimits({ dataRoot, pluginRoot, folders, sessionId, live, isCurrent 
     const fileRules = (rules) => rules.map((r) => ({ given: r, ...parseRule(r.rule) })).filter((r) => r.reads || r.edits);
     const added = known.flatMap((l) => l.directories ?? []).map((d) => d.path);
     let evidence = true;
+    let bytes = 0;
     const addFile = (file, slash, kind) => {
+        bytes += fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0;
+        if (bytes > MAX_SETTINGS_BYTES) {
+            why.add("many");
+            evidence = false;
+            return;
+        }
         const settings = readSettings(file);
         if (settings === undefined)
             return;
@@ -265,8 +273,11 @@ function loadLimits({ dataRoot, pluginRoot, folders, sessionId, live, isCurrent 
         ...added.map(expand).flatMap((d) => path.isAbsolute(d) ? [d] : places.map((p) => `${p}/${d}`))])];
     // Every rule is followed from every folder, so thousands of both would take minutes.
     const allRules = sources.flatMap((s) => s.rules);
-    if (inside.length > MAX_FOLDERS || sources.length > MAX_FOLDERS || inside.length * allRules.length > MAX_PAIRS
-        || allRules.reduce((sum, r) => sum + r.given.rule.length, 0) > MAX_RULE_TEXT) {
+    // The same rule from the file, the live list and the saved one counts once; "/x", "//x" and "~/x" start in one place.
+    const different = [...new Map(allRules.map((r) => [r.given.rule, r])).values()];
+    const pairs = different.reduce((sum, r) => sum + (r.pattern && !/^[!~/]/.test(r.pattern) ? inside.length : 1), 0);
+    if (inside.length > MAX_FOLDERS || sources.length > MAX_FOLDERS || pairs > MAX_PAIRS
+        || different.reduce((sum, r) => sum + r.given.rule.length, 0) > MAX_RULE_TEXT) {
         why.add("many");
         inside.length = 0;
         sources.length = 0;

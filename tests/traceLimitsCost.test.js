@@ -3,7 +3,8 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
-const { deny, live, reads, world } = require("./_limitsWorld.js");
+const { ID, deny, live, reads, world } = require("./_limitsWorld.js");
+const { saveLiveRules } = require("../dist/trace/limits.js");
 
 // Processor time, so that a busy machine does not matter.
 const quick = (what, run) => {
@@ -111,3 +112,43 @@ for (const [what, lead] of [["from their folders", ""], ["from above them", "../
         assert.match(limits.notices[0], /more extra folders and rules/);
     }));
 }
+
+const ordinary = (i) => [`dir${i}/**`, `*.k${i}`, `/a/b${i}/*.txt`, `~/x${i}/**`, `//opt/y${i}/*`][i % 5];
+
+test("cost: 500 ordinary rules, known three times, and 20 extra folders stay readable", () => world((w) => {
+    for (let i = 0; i < 2000; i++)
+        fs.mkdirSync(w.at("repo", `part${i % 40}`, `f${i}`), { recursive: true });
+    const rules = Array.from({ length: 500 }, (_, i) => `Read(${ordinary(i)})`);
+    w.write("repo/.claude/settings.json", { permissions: { deny: rules,
+        additionalDirectories: Array.from({ length: 20 }, (_, i) => `/srv/e${i}`) } });
+    const given = live(...rules.map((rule) => ["deny", rule, "project"]));
+    saveLiveRules(w.at("data"), ID, given);
+    const limits = quick("load", () => w.load({ live: given }));
+    assert.equal(limits.contents, true, limits.notices.join());
+    assert.equal(quick("a path", () => limits.withholds(w.at("repo/part1/f1/a.js"))), false);
+    assert.equal(limits.withholds(w.at("repo/dir0/a.js")), true);
+}));
+
+// As many as the cap on pairs lets through.
+for (const [what, rule] of [["names", (i) => `n${i}/m`], ["names above the folders", (i) => `../n${i}`], ["long names", (i) => `${"d/".repeat(400)}x${i}`]]) {
+    test(`cost: rules with ${what} from many folders, just under the cap, are quick`, () => world((w) => {
+        w.write("repo/.claude/settings.json", { permissions: {
+            deny: Array.from({ length: 100 }, (_, i) => `Read(${rule(i)})`),
+            additionalDirectories: Array.from({ length: 495 }, (_, i) => w.at(`repo/e${i}`)) } });
+        const limits = quick("load", () => w.load());
+        quick("a path", () => limits.withholds(w.at("repo/src/a.js")));
+        quick("a relative path", () => limits.withholds("src/a.js"));
+    }));
+}
+
+test("cost: more settings text than can be read quickly closes everything", () => world((w) => {
+    const big = JSON.stringify({ env: { PAD: "x".repeat(4e6) } });
+    w.write("repo/.claude/settings.json", big);
+    w.write("repo/.claude/settings.local.json", big);
+    assert.equal(w.load().contents, true);
+    w.write("home/.claude/settings.json", big);
+    const limits = w.load();
+    assert.equal(limits.contents, false);
+    assert.equal(limits.mayOpenLog(w.at("home/.claude/projects/p/a.jsonl")), false);
+    assert.match(limits.notices[0], /more extra folders and rules/);
+}));

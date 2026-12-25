@@ -283,7 +283,8 @@ Limits = {
   checkout or the live rules are missing, logs stay open and `contents` is false: file contents and tool results are
   withheld, and a notice says why. `evidence` is false when a settings file can't be used.
   Settings behind a link that leads nowhere count as unusable, not as absent. More than 500 folders, 500 rule sources or
-  10,000 folder and rule pairs also close every log, as do rules of more than 200,000 characters together and folders
+  50,000 pairs of a folder and a rule that starts in every folder also close every log (an identical rule counts
+  once). So do settings files of more than 10,000,000 bytes together, rules of more than 200,000 characters together, and folders
   and rules that take too long to follow. A path that takes too many comparisons counts as covered.
 - **WSL:** `wslInheritsWindowsSettings` lets Claude Code take the Windows host's policy. metamorph does not read it: when
   `/mnt/c/Program Files/ClaudeCode` holds managed settings and no live rules are known, everything is closed. A policy
