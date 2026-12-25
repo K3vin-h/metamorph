@@ -136,7 +136,8 @@ export const register: Register = on => {
   // A character the pane has no use for would go to the chat input, and the rest
   // of the typing with it. Named keys, chords, Tab and Esc are left alone.
   on("ui.key", { component: "Pane", requestId: PANE }, ($, e, next) => {
-    const typed = e.key.length === 1 || e.key === "space";
+    // Named keys are ASCII words, so anything else is typed, however long.
+    const typed = e.key.length === 1 || e.key === "space" || /[^\x00-\x7f]/.test(e.key);
     if (!typed || e.ctrl || e.meta || KEYS.includes(e.key)) return next(e);
     // Layout 2 has no room for digit hotkeys, so the digits are read here.
     const block = BLOCKS[Number(e.key) - 1];
@@ -157,7 +158,8 @@ export const register: Register = on => {
     const room = e.props.bodyColumns - (v.layout === 3 ? SIDE : 0);
     const tall = e.props.scroll.bodyRows - AROUND;
     // A short inline pane, under the chat in a small terminal, holds no chip.
-    const compact = e.props.bodyColumns < MIN_COLUMNS || tall < Math.round((MIN_COLUMNS * cellWidth) / cellHeight);
+    // room, not the whole body: labels beside must not be left to wrap under the chip.
+    const compact = room < MIN_COLUMNS || tall < Math.round((MIN_COLUMNS * cellWidth) / cellHeight);
     const columns = Math.max(MIN_COLUMNS, Math.min(72, room, Math.floor((tall * cellHeight) / cellWidth)));
     const rows = Math.max(8, Math.round((columns * cellWidth) / cellHeight));
     const scale = Math.min(1, 768 / Math.max(columns * cellWidth, rows * cellHeight));

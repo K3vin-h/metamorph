@@ -385,7 +385,8 @@ test("digits select a block and are taken, whatever the layout draws", async () 
 test("keys that mean nothing here stay out of the chat, the others go on", async () => {
   const { press, block } = keyHook();
 
-  for (const key of ["a", "Z", "8", "0", "/", "?", " ", "space"]) expect([key, await press(key)]).toEqual([key, false]);
+  // Typed, though longer than one unit: an emoji, and a letter with a combining accent.
+  for (const key of ["a", "Z", "8", "0", "/", "?", " ", "space", "\u{1F600}", "e\u0301"]) expect([key, await press(key)]).toEqual([key, false]);
   for (const key of ["l", "p", "n", "c", "tab", "escape", "return", "up", "down", "backspace"]) {
     expect([key, await press(key)]).toEqual([key, true]);
   }
@@ -411,6 +412,21 @@ test("a pane too low or too narrow for the chip draws the buttons and the senten
     const keys = (await ui.findAll({ type: "Button" })).map((b: any) => b.key);
     expect(keys).toEqual([...NAMES.map(n => `block-${n.toLowerCase()}`), "layout", "mode", "terminal", "close"]);
     expect(await ui.find({ type: "Text", text: /made-up data/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /^TOOLS: / })).toBeDefined();
+    await ui.unmount();
+  }
+});
+
+test("labels beside a chip with no room left for it are drawn without the chip", async ($, on) => {
+  const { clock } = world(on);
+  await run($);
+  const first = await mounted($, clock);
+  await first.press({ key: "layout" });
+  await first.press({ key: "layout" });
+  await first.unmount();
+  for (const [bodyColumns, chip] of [[36, false], [51, false], [52, true]] as const) {
+    const ui = await sizedPane($, clock, { bodyColumns });
+    expect([bodyColumns, (await ui.find({ type: "Raster" })) !== undefined]).toEqual([bodyColumns, chip]);
     expect(await ui.find({ type: "Text", text: /^TOOLS: / })).toBeDefined();
     await ui.unmount();
   }
