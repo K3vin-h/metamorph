@@ -300,6 +300,16 @@ test("the program's error line reaches the pane without control characters, and 
   await ui.unmount();
 });
 
+test("white space in the error line becomes one space", async ($, on) => {
+  const { clock } = world(on, { child: 1, stderr: "one\ttwo\rthree\u2028four\n" });
+  await run($);
+  const ui = await mounted($, clock);
+  await clock.advance(1);
+
+  expect((await ui.find({ type: "Text", text: /failed/ }))?.text).toBe("The chip program failed: one two three four");
+  await ui.unmount();
+});
+
 test("the cut of a long error line does not split a character", async ($, on) => {
   const { clock } = world(on, { child: 1, stderr: "x".repeat(199) + "\u{1F600}tail\n" });
   await run($);

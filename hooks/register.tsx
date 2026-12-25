@@ -39,7 +39,8 @@ type Size = { columns: number; rows: number; pixels: string; block: string };
 // Text from another program: no escape sequences and no control or invisible characters, which Text refuses, and cut.
 const ESCAPES = /(\x1b\]|\x9d)[^\x07\x1b\x9c]*(\x07|\x9c|\x1b\\)?|(\x1b\[|\x9b)[0-?]*[ -\/]*[@-~]|\x1b[ -\/]*[0-~]/g;
 // Cut by character: half of a pair is refused too.
-const plain = (text: string) => Array.from(text.replace(ESCAPES, "").replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "")).slice(0, 200).join("");
+const plain = (text: string) =>
+  Array.from(text.replace(ESCAPES, "").replace(/(?!\s)\p{C}/gu, "").replace(/\s+/g, " ")).slice(0, 200).join("");
 
 async function script($: EngineInterface) {
   const env = await $.process.hookEnv();
