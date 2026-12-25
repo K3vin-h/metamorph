@@ -185,8 +185,12 @@ export const register: Register = on => {
     const asText = Raster !== undefined && v.mode === "chars";
     const spot = (label: Label) => (asText ? label : label.picture);
 
-    // Picture chosen where the terminal is not one known to show pictures.
-    const noPicture = e.surface === "terminal" && v.mode === "picture" && (await terminal($)).first === "chars";
+    // iTerm2 shows pictures only from 3.5 and in fullscreen; elsewhere, only where picture was chosen by hand.
+    let hint = "";
+    if (e.surface === "terminal" && v.mode === "picture") {
+      if ((await $.env.get("TERM_PROGRAM")) === "iTerm.app") hint = "iTerm2 shows one only from 3.5 and in fullscreen.";
+      else if ((await terminal($)).first === "chars") hint = "This terminal can't show one.";
+    }
 
     const pick = (block: string) => () => update($, view, now => ({ ...now, block }));
     const blockButton = (label: Label, n: number) => (
@@ -246,7 +250,7 @@ export const register: Register = on => {
             {v.layout === 3 && <Box flexDirection="column">{labels.map(blockButton)}</Box>}
           </Box>
         )}
-        {!compact && noPicture && <Text>No picture? This terminal can't show one. Press p to go back.</Text>}
+        {!compact && hint !== "" && <Text>No picture? {hint} Press p to go back.</Text>}
         {chosen && (
           <Text>
             <Text bold>{chosen.name}: {String(chosen.number)}</Text> {chosen.sentence}

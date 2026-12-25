@@ -496,3 +496,16 @@ test("a picture where none can be shown says how to go back", async ($, on) => {
   expect(await kitty.find({ type: "Text", text: HINT })).toBeUndefined();
   await kitty.unmount();
 });
+
+test("iTerm2 shows pictures only in some setups, so its pane says how to go back", async ($, on) => {
+  const { clock } = world(on, { env: { TERM: "xterm-256color", TERM_PROGRAM: "iTerm.app" } });
+  const HINT = "No picture? iTerm2 shows one only from 3.5 and in fullscreen. Press p to go back.";
+  await run($);
+  const ui = await mounted($, clock);
+
+  expect(await ui.find({ type: "Image" })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: HINT })).toBeDefined();
+  await ui.press({ key: "mode" });
+  expect(await ui.find({ type: "Text", text: HINT })).toBeUndefined();
+  await ui.unmount();
+});
