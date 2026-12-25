@@ -309,6 +309,9 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
         if (!(0, hookErrors_js_1.isNodeError)(err, "ENOENT")) {
             return { ok: false, error: `Cannot read current file ${confined}; aborting without changes: ${err instanceof Error ? err.message : err}` };
         }
+        if (fs.lstatSync(confined, { throwIfNoEntry: false })?.isSymbolicLink()) {
+            return { ok: false, error: `${confined} is a link that leads nowhere; nothing was written.` };
+        }
         existed = false;
     }
     if (opts.expectedSha !== undefined) {
@@ -356,6 +359,20 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
         runId,
         timestamp: new Date().toISOString(),
         writtenChecksum: (0, security_js_1.sha256)(proposedContent),
+        backupChecksum: existed ? (0, security_js_1.sha256)(currentBytes) : null,
+    };
+    // The bytes on disk now; null when nothing is there, undefined for a link or anything but a file
+    const readNow = () => {
+        try {
+            if (!fs.lstatSync(confined).isFile())
+                return undefined;
+            return fs.readFileSync(confined);
+        }
+        catch (err) {
+            if (!(0, hookErrors_js_1.isNodeError)(err, "ENOENT"))
+                throw err;
+            return null;
+        }
     };
     // Again, right before the write: waiting for the lock and writing the backup took time
     const changed = "The file changed while metamorph was waiting, so nothing was written";
@@ -369,14 +386,7 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
     }
     // shortcut: a save between this re-read and the rename is still lost; closing that needs a lock editors honor
     const beforeRename = () => {
-        let now = null;
-        try {
-            now = fs.readFileSync(confined);
-        }
-        catch (err) {
-            if (!(0, hookErrors_js_1.isNodeError)(err, "ENOENT"))
-                throw err;
-        }
+        const now = readNow();
         if (existed ? !now?.equals(currentBytes) : now !== null)
             throw new Error(changed);
     };
@@ -397,22 +407,11 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
         (0, hookErrors_js_1.logHookError)(pluginRoot, "write-manifest", err);
         // Make ok:false truthful: undo the target write
         const reason = err instanceof Error ? err.message : err;
-        const recover = backupPath ? ` Restore manually from backup ${backupPath}.` : " It is a new file; delete it manually.";
+        const left = "the file changed since, so it was left as it is";
         // Only our own bytes are taken back: a save made since is the user's
-        const changedSince = () => {
-            let now = null;
-            try {
-                now = fs.readFileSync(confined);
-            }
-            catch (readErr) {
-                if (!(0, hookErrors_js_1.isNodeError)(readErr, "ENOENT"))
-                    throw readErr;
-            }
-            return !now?.equals(Buffer.from(proposedContent, "utf8"));
-        };
         const keep = () => {
-            if (changedSince())
-                throw new Error("the file changed since, so it was left as it is");
+            if (!readNow()?.equals(Buffer.from(proposedContent, "utf8")))
+                throw new Error(left);
         };
         try {
             if (existed)
@@ -423,10 +422,12 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
             }
         }
         catch (undoErr) {
-            return {
-                ok: false,
-                error: `File ${confined} was written but the manifest update failed (${reason}) and the automatic undo failed (${undoErr}).` + recover,
-            };
+            // A file changed since is the user's: never advise deleting it or restoring over it
+            const next = undoErr.message === left
+                ? `; ${left}.` + (backupPath ? ` The version from before metamorph's change is in backup ${backupPath}.` : "")
+                : ` and the automatic undo failed (${undoErr}).` +
+                    (backupPath ? ` Restore manually from backup ${backupPath}.` : " It is a new file; delete it manually.");
+            return { ok: false, error: `File ${confined} was written but the manifest update failed (${reason})${next}` };
         }
         removeBackup(backupPath);
         return { ok: false, error: `Manifest update failed (${reason}); the write to ${confined} was undone.` };
