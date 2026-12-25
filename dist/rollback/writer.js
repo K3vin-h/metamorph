@@ -40,37 +40,112 @@ exports.writeWithBackup = writeWithBackup;
 exports.validateContent = validateContent;
 exports.withManifestLock = withManifestLock;
 exports.confineBackup = confineBackup;
+exports.owningRoot = owningRoot;
+exports.belongs = belongs;
+exports.editRefusal = editRefusal;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
-const os = __importStar(require("os"));
 const security_js_1 = require("../security.js");
 const permissions_js_1 = require("../permissions.js");
 const utils_js_1 = require("../utils.js");
 const hookErrors_js_1 = require("../hookErrors.js");
 const atomicWrite_js_1 = require("../atomicWrite.js");
 const fileLock_js_1 = require("../fileLock.js");
+const limits_js_1 = require("../trace/limits.js");
+const frontmatterGuard_js_1 = require("../frontmatterGuard.js");
 const crypto = __importStar(require("crypto"));
 const isOutside = (rel) => rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel);
+const realDir = (dir) => {
+    try {
+        return fs.realpathSync(dir);
+    }
+    catch {
+        return dir;
+    }
+};
+// v1 kept everything here, whatever CLAUDE_CONFIG_DIR says now
+const v1Root = () => (0, limits_js_1.configRoot)({});
+// The config folder a path belongs to, the deepest if nested. By the path's text, so a link cannot move it to the other one.
+function owningRoot(recordedPath) {
+    let best = (0, limits_js_1.configRoot)();
+    let depth = 0;
+    for (const resolve of [(d) => d, realDir]) {
+        for (const root of [(0, limits_js_1.configRoot)(), v1Root()]) {
+            const dir = resolve(root);
+            if (dir.length > depth && !isOutside(path.relative(dir, recordedPath))) {
+                best = root;
+                depth = dir.length;
+            }
+        }
+    }
+    return best;
+}
+const shortHash = (text) => (0, security_js_1.sha256)(text).slice(0, 12);
+// ~/.claude keeps v1's plain keys; another config folder's are namespaced like a project's
 function manifestRelPath(confined, claudeRoot, projectRoot) {
-    const relFromClaude = path.relative(claudeRoot, confined);
+    const canonicalClaude = realDir(claudeRoot);
+    const relFromClaude = path.relative(canonicalClaude, confined);
     if (!isOutside(relFromClaude))
-        return relFromClaude;
+        return canonicalClaude === realDir(v1Root()) ? relFromClaude : path.join(`config-${shortHash(canonicalClaude)}`, relFromClaude);
     if (projectRoot) {
         // Canonical root for BOTH the hash and the relative path (confined is already a realpath)
-        let canonical = projectRoot;
-        try {
-            canonical = fs.realpathSync(projectRoot);
-        }
-        catch { /* use as given */ }
+        const canonical = realDir(projectRoot);
         const relFromProject = path.relative(canonical, confined);
         if (!isOutside(relFromProject)) {
             // Namespace by project so two projects' ".claude/CLAUDE.md" never share a key/backup
-            const hash = (0, security_js_1.sha256)(canonical).slice(0, 12);
-            return path.join(`project-${hash}`, relFromProject);
+            return path.join(`project-${shortHash(canonical)}`, relFromProject);
         }
     }
     return confined;
 }
+// Do an entry's key, file and backup name belong together? Every key form any version has written is accepted:
+// relative to ~/.claude or a project, "config-<hash>/", "project-<hash>/", the full path, each maybe under "file-<hash>/".
+function belongs(pluginRoot, key, entry) {
+    const file = entry.originalPath;
+    if (entry.backupPath !== null) {
+        const backups = path.join(pluginRoot, "backups");
+        const found = confineBackup(pluginRoot, entry.backupPath);
+        const name = found ? path.relative(realDir(backups), found) : path.relative(backups, entry.backupPath);
+        // A unique write adds ".<time>-<hex>", and each migration adds one more
+        if (name.replace(/(\.\d+-[0-9a-f]{8})*\.metamorph-bak$/, "") !== path.join(".", key))
+            return false;
+    }
+    let core = key;
+    const held = `file-${shortHash(file)}${path.sep}`;
+    while (core.startsWith(held))
+        core = core.slice(held.length);
+    if (path.isAbsolute(core))
+        return core === file;
+    const hashed = /^(?:config|project)-([0-9a-f]{12})[\\/](.+)$/.exec(core);
+    const rest = hashed ? hashed[2] : core;
+    if (!file.endsWith(path.sep + rest))
+        return false;
+    const folder = file.slice(0, -(rest.length + 1));
+    if (hashed)
+        return shortHash(folder) === hashed[1];
+    const project = (0, permissions_js_1.resolveProjectRoot)();
+    return [v1Root(), ...(project ? [project] : [])].some((dir) => folder === dir || folder === realDir(dir));
+}
+// Why Claude Code's own permission rules stop a new write to these paths, or null. Undo does not ask.
+// A file under ~/.claude also has that folder's rules when CLAUDE_CONFIG_DIR points elsewhere.
+function editRefusal(pluginRoot, files) {
+    try {
+        const folders = [(0, permissions_js_1.resolveProjectRoot)() ?? process.cwd()];
+        for (const root of [undefined, owningRoot(files[files.length - 1])]) {
+            const limits = (0, limits_js_1.loadLimits)({ dataRoot: pluginRoot, pluginRoot, folders, editsOnly: true, root });
+            if (!limits.contents)
+                return UNCLEAR_RULES;
+            if (!files.every((file) => limits.mayEdit(file)))
+                return "Your Claude Code permission rules deny or ask before this edit, so metamorph does not make it";
+        }
+        return null;
+    }
+    catch {
+        // unreadable is the same as unclear
+        return UNCLEAR_RULES;
+    }
+}
+const UNCLEAR_RULES = "Your Claude Code permission rules can't be read for certain, so metamorph changes nothing";
 const manifestPath = (pluginRoot) => path.join(pluginRoot, "backups", "manifest.json");
 function isValidManifest(m) {
     if (!m || typeof m !== "object" || Array.isArray(m))
@@ -173,15 +248,16 @@ function validateContent(content) {
     return { ok: true };
 }
 // opts.expectedSha: sha256 of the raw bytes the caller verified; a different file on disk aborts the write
+// opts.v1Root: the target was recorded under ~/.claude before CLAUDE_CONFIG_DIR pointed elsewhere
 async function writeWithBackup(targetPath, proposedContent, runId, config, pluginRoot, opts = {}) {
-    const claudeRoot = path.join(os.homedir(), ".claude");
+    const claudeRoot = opts.v1Root ? v1Root() : (0, limits_js_1.configRoot)();
     const projectRoot = (0, permissions_js_1.resolveProjectRoot)();
     const allowedRoots = [claudeRoot];
     if (projectRoot)
         allowedRoots.push(projectRoot);
     const confined = (0, security_js_1.confinePath)(targetPath, allowedRoots);
     if (!confined) {
-        return { ok: false, error: `Path rejected: ${targetPath} is outside allowed roots or uses path traversal` };
+        return { ok: false, error: `Path rejected: ${targetPath} is outside allowed roots or uses path traversal (${permissions_js_1.LINKED_OUT})` };
     }
     const perm = (0, permissions_js_1.checkWritePermission)(confined, config, claudeRoot, projectRoot);
     if (!perm.allowed) {
@@ -205,12 +281,17 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
         };
     }
     const manifest = loaded.manifest;
-    const relPath = manifestRelPath(confined, claudeRoot, projectRoot);
+    let relPath = manifestRelPath(confined, claudeRoot, projectRoot);
+    // A key belongs to one file. One held by another file, or by a record that does not add up, keeps its entry
+    // and backup; this file gets its own.
+    const isOwn = (key, e) => e.originalPath === confined && belongs(pluginRoot, key, e);
+    while (manifest.entries[relPath] && !isOwn(relPath, manifest.entries[relPath]))
+        relPath = path.join(`file-${shortHash(confined)}`, relPath);
     // After an upgrade the same file may sit under an old-format key; adopt and migrate it
     let legacyKey = null;
     let existingEntry = manifest.entries[relPath];
     if (!existingEntry) {
-        const hit = Object.entries(manifest.entries).find(([, e]) => e.originalPath === confined);
+        const hit = Object.entries(manifest.entries).find(([key, e]) => isOwn(key, e));
         if (hit) {
             legacyKey = hit[0];
             existingEntry = hit[1];
@@ -233,7 +314,7 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
     if (opts.expectedSha !== undefined) {
         const actual = existed ? crypto.createHash("sha256").update(currentBytes).digest("hex") : null;
         if (actual !== opts.expectedSha) {
-            return { ok: false, error: `Target changed since it was verified; refusing to write ${confined}. Re-run prepare.` };
+            return { ok: false, error: `Target changed since it was verified; refusing to write ${confined}; ${require("../utils.js").NO_NEW}` };
         }
     }
     if (existingEntry && existed) {
@@ -245,6 +326,15 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
     }
     if (existed && (0, security_js_1.sha256)(currentContent) === (0, security_js_1.sha256)(proposedContent)) {
         return { ok: true, message: `Unchanged: ${relPath}` };
+    }
+    const refusal = (0, frontmatterGuard_js_1.frontmatterRefusal)(currentContent, proposedContent);
+    if (refusal) {
+        return { ok: false, error: `${refusal}: ${confined}` };
+    }
+    // Last before the change. Both names: a rule may be about the link that was given.
+    const byRules = editRefusal(pluginRoot, [targetPath, confined]);
+    if (byRules) {
+        return { ok: false, error: `${byRules}: ${confined}` };
     }
     let backupPath = null;
     if (existed) {
@@ -267,6 +357,15 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
         timestamp: new Date().toISOString(),
         writtenChecksum: (0, security_js_1.sha256)(proposedContent),
     };
+    // Again, right before the write: waiting for the lock and writing the backup took time
+    const late = (0, security_js_1.confinePath)(targetPath, allowedRoots) !== confined
+        || !(0, permissions_js_1.checkWritePermission)(confined, config, claudeRoot, projectRoot).allowed
+        ? "The file changed while metamorph was waiting, so nothing was written"
+        : editRefusal(pluginRoot, [targetPath, confined]);
+    if (late) {
+        removeBackup(backupPath);
+        return { ok: false, error: `${late}: ${confined}` };
+    }
     try {
         (0, atomicWrite_js_1.atomicWrite)(confined, proposedContent);
     }
@@ -301,7 +400,7 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
         return { ok: false, error: `Manifest update failed (${reason}); the write to ${confined} was undone.` };
     }
     // Manifest is durable: the superseded backups are no longer referenced
-    if (existingEntry && existingEntry.backupPath !== backupPath) {
+    if (existingEntry?.backupPath && existingEntry.backupPath !== backupPath) {
         const old = confineBackup(pluginRoot, existingEntry.backupPath);
         const stillUsed = Object.values(manifest.entries).some((e) => e.backupPath && confineBackup(pluginRoot, e.backupPath) === old);
         if (!stillUsed)
@@ -320,6 +419,5 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
         }
         catch { /* ignore */ }
     }
-    return { ok: true, message: `Written: ${relPath}` };
 }
 //# sourceMappingURL=writer.js.map

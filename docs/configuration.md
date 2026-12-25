@@ -1,49 +1,36 @@
 # Configuration
 
-Settings, data files and the commands behind the slash commands.
+Settings, data files and commands.
 
 ## Changing settings
 
-- `/metamorph-setup` runs the wizard. It covers read scope, transcript privacy, write targets, warm-up, flag threshold and deny-read globs. `--reset` restores defaults first.
-- `/metamorph-config show` prints the settings, and `/metamorph-config set key=value` changes one:
+The file is `config.jsonc` in the data folder. Edit it, or from a shell:
 
-```text
-/metamorph-config set warmupSessions=3
-/metamorph-config set flagThreshold=50
-/metamorph-config set read.transcripts=full
-/metamorph-config set read.mistakeTracking=false
-/metamorph-config set write.targets.claudeMd=true
+```bash
+node dist/index.js config-set read.transcripts off
+node dist/index.js config-set write.targets.skills false
 ```
 
-- `write.targets.claudeMd=true` allows both global and project CLAUDE.md. For only one, write `"global"` or `"local"` in `config.jsonc`.
-- For a list (`read.denyGlobs`, `write.allow`, `write.deny`), edit `config.jsonc`. The wizard can also change `read.denyGlobs`. The runtime command `config-set` refuses lists and groups (such as `read` or `write.targets`) and leaves the file unchanged. It also refuses, and changes nothing, when `config.jsonc` exists but cannot be read, is not valid JSON (comments are allowed, trailing commas are not) or is not a JSON object, or when `read`, `write` or `write.targets` is not an object, a rule list is not a list of at most 100 strings of 1 to 256 characters, one of the `true`/`false` settings under `read` or `write.targets` is something else, or `read.transcripts` is not `full`, `redacted` or `off`; fix the file first. `config-set` also refuses a key that is not a setting and a value it would otherwise replace, such as `warmupSessions=999` or `read.transcripts=Off`.
-- `config-write <json>` replaces the whole file, even a broken one, which is how `--reset` repairs it. It refuses, and writes nothing, when the payload is not a JSON object, or a group, rule list, `true`/`false` setting under `read` or `write.targets`, or `read.transcripts` is malformed in it. Other invalid values, such as `warmupSessions: 999`, are still clamped or replaced by the default.
+- For a list (`read.denyGlobs`, `write.allow`, `write.deny`, `trace.exclude.*`), edit `config.jsonc`. The runtime command `config-set` refuses lists and groups (such as `read` or `write.targets`) and leaves the file unchanged. It also refuses, and changes nothing, when `config.jsonc` exists but cannot be read, is not valid JSON (comments are allowed, trailing commas are not) or is not a JSON object, or when `read`, `write` or `write.targets` is not an object, a rule list is not a list of at most 100 strings of 1 to 256 characters, `trace` holds anything but `exclude` with the lists `agents`, `projects` and `sessions`, one of those lists has more than 200 entries or an entry that could never match (`agents`: any non-blank name or ID; `projects`: a full folder path starting with `/` or `~/`, without `*`; `sessions`: a session ID or its first 8 or more characters, hex digits and hyphens only), one of the `true`/`false` settings under `read` or `write.targets` is something else, or `read.transcripts` is not `full`, `redacted` or `off`; fix the file first. `improve-review` and `improve-approve` refuse such a file too (a linked one is fine for them); rollback still works with it, within the built-in limits. `config-set` also refuses a key that is not a setting and a value it would otherwise replace, such as `warmupSessions=999` or `read.transcripts=Off`.
+- `config-write <json>` replaces the whole file. It keeps the exclusion lists the payload leaves out, from the data folder's config or else the plugin's. If that config can't be read, it refuses unless the payload has all three lists. Without a config in the data folder, `config-set` starts from the plugin's. `config-write` also refuses, and writes nothing, when the payload is not a JSON object, or a group, rule list, exclusion list, `true`/`false` setting under `read` or `write.targets`, or `read.transcripts` is malformed in it. Other invalid values, such as `warmupSessions: 999`, are still clamped or replaced by the default.
 
-The file is `config.jsonc` in the data folder. It may contain comments when you write it by hand; saving through metamorph removes them. It may be a symlink for reading, but `config-set`, `config-write` and the wizard refuse to save while it is one: edit the file it points to, or replace the link with a regular file. Changes take effect on the next hook run.
+The file is `config.jsonc` in the data folder. It may contain comments when you write it by hand; saving through metamorph removes them. It may be a symlink for reading, but `config-set` and `config-write` refuse to save while it is one: edit the file it points to, or replace the link with a regular file. Changes take effect on the next command.
 
 ## Settings
 
 | Setting | Values | Default | Controls |
 |---------|--------|---------|----------|
 | `mode` | `suggest` only | Cannot auto-apply | Metamorph only suggests |
-| `warmupSessions` | 1-50 | 5 | Sessions before the report shows `ready` |
-| `flagThreshold` | 0-100 | 40 | Score below which a used target is `underused` |
-| `maxSuggestionsPerRun` | 1-20 | 3 | Targets per `/metamorph` run |
-| `read.scope` | `global`, `project`, `both` | `both` | Which config is read: global, project or both |
 | `read.transcripts` | `full`, `redacted`, `off` | `redacted` | Transcript privacy |
-| `read.mistakeTracking` | `true`, `false` | `true` | Keep short mistake and correction events |
-| `read.denyGlobs` | up to 100 globs of up to 256 characters | `projects/**/secrets*`, `**/*.env*`, `**/.env`, `**/credentials*` | Files left out of scans and scores, and withheld by `trace`. Not checked when you improve a CLAUDE.md file |
-| `read.trackCursor` | `true`, `false` | `true` | Include Cursor sessions |
-| `read.trackCodex` | `true`, `false` | `true` | Include Codex sessions |
-| `read.cursorRoot`, `read.codexRoot` | a folder inside your home | `~/.cursor`, `~/.codex` | Cursor and Codex folders |
-| `improve.skipNeverInvoked` | `true`, `false` | `true` | Leave unused targets out of recommendations |
-| `improve.minScore` | 0-100 | 30 | Lowest score recommended |
-| `improve.minInvocations` | 0-100 | 1 | Fewest uses recommended |
+| `read.denyGlobs` | up to 100 globs of up to 256 characters | `projects/**/secrets*`, `**/*.env*`, `**/.env`, `**/credentials*` | Files withheld by `trace` |
+| `trace.exclude.agents`, `.projects`, `.sessions` | up to 200 entries each, in the forms given above | empty | Agent types or IDs, project folders, and session IDs (8 or more characters) to hide. Saved, but the trace page does not apply them yet |
 | `write.targets.agents` | `true`, `false` | `true` | Allow edits to agents |
 | `write.targets.skills` | `true`, `false` | `true` | Allow edits to skills |
-| `write.targets.claudeMd` | `false`, `global`, `local`, `both` (`true` means `both`) | `false` | Allow edits to CLAUDE.md |
-| `write.allow` | path globs, relative to `~/.claude` | `agents/*`, `skills/*/SKILL.md` | Paths that agent and skill edits are limited to. Does not apply to CLAUDE.md |
-| `write.deny` | path globs | `[]` | Paths under `~/.claude` that are never edited. Does not cover a project's CLAUDE.md |
+| `write.targets.claudeMd` | `false`, `global`, `local`, `both`, `true` | `false` | Nothing. Kept so a version 1 file still loads and saves; metamorph never edits CLAUDE.md |
+| `write.allow` | path globs, relative to `~/.claude` | `agents/*`, `skills/*/SKILL.md` | Paths that agent and skill edits are limited to |
+| `write.deny` | path globs | `[]` | Paths under `~/.claude` that are never edited, or restored by rollback |
+
+Other keys from version 1 (`warmupSessions`, `flagThreshold`, `maxSuggestionsPerRun`, the rest of `read`, `style`, `trackers`, `improve`) still load, so an old file keeps working. Nothing uses them now.
 
 ## Data files
 
@@ -52,43 +39,23 @@ The data folder is `CLAUDE_PLUGIN_DATA`, for an installed Claude Code plugin typ
 | Path | Purpose |
 |------|---------|
 | `config.jsonc` | Settings |
-| `report.md` | Text report |
-| `data/analysis.json` | Scores and flags |
-| `data/profile.json` | Session cache |
-| `data/feedback.log` | User feedback entries (last 200) |
+| `data/analysis.json` | Written by version 1; `improve-review` and `improve-approve` find a suggestion's target in it |
 | `data/hook-errors.log` | Error log |
-| `data/style-profile.json` | Style patterns for suggested edits |
-| `data/mistake-feedback.jsonl` | Mistake and rejection events |
-| `data/improve-context-*.json`, `data/patch-*.json` | Prepared context and model-written patches |
+| `data/patch-*.json` | Model-written patches |
 | `suggestions/` | Pending records and reviewed diffs |
 | `backups/` | Pre-edit file copies and `manifest.json` |
 
-metamorph reads configured agent, skill, CLAUDE.md and transcript paths. It writes to agent, skill and CLAUDE.md paths only after approval and only where settings allow.
+metamorph writes to agent (`.md`) and skill (`SKILL.md`) files only, after approval and only where settings allow. It never edits CLAUDE.md, settings or hook files, whatever the settings say. The one exception is rollback, which puts back a CLAUDE.md that version 1 changed.
 
-## Runtime commands
+## Commands
 
-The slash commands call these. From a shell:
-
-```bash
-node "${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:-${CURSOR_PLUGIN_ROOT:-$CODEX_PLUGIN_ROOT}}}/dist/index.js" <command>
-```
-
-Outside a plugin host those variables are unset. Run `node <plugin folder>/dist/index.js <command>` from your project folder, because commands that touch project files use the current folder as the project.
+No slash command calls these yet. Run them as `node <plugin folder>/dist/index.js <command>` from your project folder, because commands that touch project files use the current folder as the project. Claude Code's own folder is `CLAUDE_CONFIG_DIR` when that is an absolute path, else `~/.claude`.
 
 | Command | Purpose |
 |---------|---------|
-| `session-start` / `session-end` | Run hooks manually |
 | `trace <session-id \| path> [--port N]` | Open one Claude Code session in a local page ([Session Trace](session-trace.md)) |
-| `report-refresh` / `report-print` | Regenerate or print `report.md` |
-| `improve-stats` / `improve-targets` / `improve-targets-actionable` / `improve-status` | Improve-flow output |
 | `paths` | Print resolved plugin, data and host roots as JSON |
-| `prepare-improve-batch [--force] <ids...>` | Build context files for selected targets; `--force` includes skipped ones |
-| `prepare-improve <id> [runId]` | Prepare one target |
 | `improve-review <id>` | Apply the patch in memory, build and store the diff |
 | `improve-approve <id>` / `improve-reject <id>` / `improve-list` | Suggestion lifecycle, one suggestion at a time |
 | `config-set <key> <value>` / `config-write <json>` | Config updates |
-| `feedback-add <text>` / `feedback-list` / `feedback-clear` | Feedback log |
 | `rollback-list` / `rollback-file <path>` / `rollback-run <runId>` | Backup restore |
-| `setup-cursor` / `setup-codex` | Link the plugin into Cursor or Codex |
-
-The patch-writing subagent is `agents/metamorph-diff.md`.

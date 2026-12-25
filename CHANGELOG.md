@@ -4,75 +4,43 @@ All notable changes to this project are documented here, following [Keep a Chang
 
 ## [Unreleased]
 
-### Known follow-ups
-
-- Manifests migrated by an older release may still hold absolute paths into old version dirs (rollback fails closed); `hook-errors.log` written under `~/.claude` by the history parser; CI actions pinned by tag; non-atomic hook-error log truncation; wall-clock thresholds in timing tests.
+Version 2, in development. Today it does one thing, Session Trace, and keeps enough of version 1 to restore or finish what it left behind. There are no slash commands and no session hooks. The plugin module (`hooks/register.tsx`) is a placeholder with made-up data.
 
 ### Added
 
-- Session Trace: `node dist/index.js trace <session-id | path> [--port N]` opens one Claude Code session in a local web page, with the trace, step details, the context the agent could see at each step, and skill marks (available, loaded, used). It shows full content under `read.transcripts` `redacted` and `full`, refuses under `off`, stores nothing, and withholds content tied to credential files or `read.denyGlobs` matches. See [docs/privacy-model.md](docs/privacy-model.md#session-trace).
-- Session Trace "What to improve": what is always loaded, and up to five kinds of suggestions (a tool denied more than once, repeated tool failure, context summaries, unused tool definitions, mostly unused skill list) with the steps behind them. It only suggests. It reads the saved `data/profile.json` read-only to note use in other sessions. Deferred tool definitions count only once a tool reference loads them, and a failed or denied Skill call does not count as use.
-- Session Trace follows a session that is still running: new steps appear while the page is open. If a refresh fails, the last good version stays and it tries again.
-- `paths` subcommand prints the resolved plugin, data, and host roots as JSON; slash commands use it instead of re-deriving roots in shell.
-- `improve-review` step: the improver builds the diff itself from a model-written JSON patch ([docs/proposal-contract.md](docs/proposal-contract.md)).
-- File lock (`dist/fileLock.js`) and `atomicWrite` (`dist/atomicWrite.js`) for the profile cache, session counter, backups, manifest, and target writes.
-- Fingerprinted session cache that records the privacy mode, deny-glob hash, mistake-tracking setting, and schema version.
-- CI matrix (Node 18 and 20 on Ubuntu and macOS), manifest version validation, `LICENSE`, `SECURITY.md`, and a `files` whitelist in `package.json`.
-- Proposal contract, `paths` usage, and shared agent rules in the docs.
+- Session Trace: `node dist/index.js trace <session-id | path> [--port N]` opens one Claude Code session in a local web page, with the trace, step details, the context the agent could see at each step, and skill marks (available, loaded, used). It follows a running session. It refuses under `read.transcripts: "off"`, shows full content under `redacted` and `full`, stores nothing, and withholds content tied to credential files or `read.denyGlobs` matches. See [docs/privacy-model.md](docs/privacy-model.md#session-trace).
+- Session Trace "What to improve": what is always loaded, and suggestions with the steps behind them. It only suggests.
+- A filter for log text (`dist/trace/safeText.js`), for the coming screens. It has not passed its attack test, so it is not connected to real logs yet. See [docs/contracts.md](docs/contracts.md#known-limits-of-the-filter).
 
 ### Changed
 
-- README shortened to a quick start; Session Trace and configuration reference moved to [docs/session-trace.md](docs/session-trace.md) and [docs/configuration.md](docs/configuration.md).
-- **`write.targets.claudeMd` now defaults to off** (and a config that fails to load falls back to the safest config). Enable it explicitly to edit `CLAUDE.md`.
-- **Improve is patch-based with hash-bound approval.** A patch of exact `old`/`new` edits is reviewed, and approval is refused if the target or patch changed since review.
-- **Scores can shift.** Tool score is now declared tools that were used, over declared tools; unknown (unparseable) declared tools are excluded and the weights renormalized; skills have no tool evidence, so their tool and section components are excluded.
-- **Dead-section findings are always low confidence**, and the improver only selects `dead-section` (full mode) sections.
-- **Codex `apply_patch` events with relative, denied, unparseable, or outside-root targets are dropped** from analysis, so that activity is no longer scored.
-- **Cursor and Codex targets are shown in reports but improve refuses to write them** (write roots are `~/.claude` and the project directory).
-- The cache is cleared and rebuilt when the privacy mode, deny globs, or mistake tracking change, and derived files are purged. History is kept when a transcript disappears (500 most recent sessions).
-- Plugin root lookup order is `CLAUDE_PLUGIN_ROOT`, `PLUGIN_ROOT`, `CURSOR_PLUGIN_ROOT`, `CODEX_PLUGIN_ROOT`; an empty value falls through.
-- Data migration into the persistent data folder runs once (`.migrated` marker).
-- `cursorRoot` and `codexRoot` are only honored inside the home directory.
-- Config, `analysis.json`, `report.md`, style profile, Codex marketplace and improver files are written with `atomicWrite` instead of plain writes or a fixed `.tmp` name.
-- `hooks/hooks.json` now falls back through `CURSOR_PLUGIN_ROOT` and `CODEX_PLUGIN_ROOT` too, matching `dist/index.js` and the slash commands.
-- Docs no longer mention a TypeScript source; `dist/` is the hand-maintained source.
+- Writes go to agent and skill files only. CLAUDE.md, settings, hooks, `rules` files and what hooks run are never written, under any name.
+- A write asks your Claude Code `Edit` and `Read` deny and ask rules, and cannot change frontmatter that grants or limits power, or the `name` of an existing file.
+- `improve-review` and `improve-approve` refuse a `config.jsonc` they cannot read for certain, instead of falling back to the defaults.
+- **Rollback no longer overwrites a file that changed since metamorph wrote it.** It refuses, keeps the backup and prints where it is.
+- A failed `rollback-file` or `rollback-run`, or a command without its argument, exits 1 and says why.
+- `improve-list` prints commands with the full path, to run from your project folder.
+- `paths` prints the plugin, data and Claude roots and the suggestions folder. It no longer prints Cursor, Codex or report paths.
+- `write.targets.claudeMd` still loads and saves, and does nothing.
+
+### Removed
+
+- All `/metamorph` slash commands, the diff agent and the SessionStart and SessionEnd hooks.
+- Transcript analysis, scoring, the report, mistake tracking and feedback, and the style guide.
+- Making new suggestions (`prepare-improve` and the other `improve-*` commands except `review`, `approve`, `reject` and `list`). Pending ones can still be finished.
+- Cursor and Codex support: plugin manifests, setup, log reading and the Codex skill.
 
 ### Fixed
 
-- Session Trace withholds a token split by `__` or `:` in hook names, `<command-name>` tags, types, denial kinds and API error values, and more split forms in tool and skill names (a stray `_` beside the separator, a token holding `__`).
-- Session Trace hides a skill list that quotes a denied file however its content is nested, and lists no shell-command paths for a withheld step.
-- Session Trace no longer scrubs a call's title again for every error, denial or context part of that call, and bounds the name checks per session, so a crafted log cannot stall it that way.
-- `rollback-file` accepts only an exact manifest key or exact path; a same-named file's backup is never restored (same-name keys are shown as hints), and the CLI prints the real result message.
-- `rollback-run` verifies each entry's run and backup under the lock, so a concurrent write cannot swap the entry between selection and restore.
-- Migration merges every version dir's backup manifest (a newer empty one no longer hides real history) and rebases backup paths.
-- Deny globs use one fail-closed check (`isReadDenied`) for file reads, patch targets and agent/skill definitions: names containing `..` are denied and case is folded on macOS/Windows.
-- A superseded backup is only deleted when no other manifest entry references it.
-- Improve context drops correction text unless the current config is `read.transcripts: "full"` with mistake tracking on.
-- `redacted` mode stores only allowlisted extensions; `off` mode stores no agent call mappings.
-- Cache, analysis, report, improve context and suggestion files are written 0600; a cache with a malformed `fingerprints`/`privacy` is rebuilt; a failed lock-owner write no longer leaves an empty lock.
-- `validate-manifests` reports an error instead of swallowing a failure in its version/path checks.
+- Rollback restores a byte-exact backup even when it has an odd number of code fences.
+- `rollback-file` accepts only an exact record key or path, and a record whose key, file and backup disagree is refused.
+- A backup still restores after the Claude folder moved and left a link.
+- Backups are byte-exact and unique per write, and the backup manifest is locked, validated and set aside when corrupt.
 
-- Backups are byte-exact and unique per write; project-local manifest keys are namespaced by project root hash.
-- Manifest read-modify-write (write, rollback) is serialised with a cross-process lock (`backups/.manifest.lock`); a held lock returns an error and writes nothing.
-- Migrated backup manifests are rewritten to point at the permanent data folder; an entry whose backup is missing still fails closed, and a restore never deletes a backup another entry references.
-- `redacted` mode records file extensions only from a strict `.ext` shape and only from path-like tokens of a shell command, never arbitrary text (a command with a token no longer leaks fragments).
-- `improve-list` shows suggestions left by the previous release (`.diff` without a record) as legacy; they can be rejected, and approve tells you to re-run prepare.
-- A change to the privacy settings now also discards pending suggestions and patch/proposal copies derived from the old data (they can be regenerated).
-- Backup manifest is validated and quarantined when corrupt, and the write is refused rather than losing rollback history.
-- The write path checks ids strictly and aborts if the target no longer matches the expected hash.
-- `confinePath` rejects `..` only as a whole path segment.
-- Setup no longer deletes a real directory or overwrites a malformed Codex marketplace.
-- Hook error log is scrubbed and rotated, and stdin is read with a bound.
-- YAML tool lists are parsed, and unknown tools are told apart from none declared.
-- Importing `dist/index.js` has no side effects.
+### Known follow-ups
 
-### Security
-
-- Nested tool inputs are scrubbed recursively with a depth and size cap, and values under sensitive keys are redacted.
-- Deny globs now apply to skill-path reads and Codex `apply_patch` targets.
-- `scrubSecrets` handles unprefixed and truncated PEM private keys (in linear time) and diff-prefixed `KEY=VALUE` lines.
-- Hidden, bidi, and tag characters are rejected in patch text and escaped in diffs.
-- `scrubSecrets` redacts private keys inside `KEY="..."` values and more vendor tokens (GitHub fine-grained, GitLab, Slack app and webhook, Stripe, npm, Hugging Face, Google OAuth, SendGrid, Linear, Supabase), no longer slows down on repeated JWT-like text, and leaves names such as `skill-creator-for-big-projects` alone. Data already stored in `full` mode is not scrubbed again, so `data/profile.json` from an earlier version may hold private key text. To remove it, delete that file (history for sessions whose transcripts are gone is lost too), and replace any key that was exposed.
+- Known limits are listed in [docs/security-review.md](docs/security-review.md#known-limits).
+- CI actions are pinned by tag.
 
 ## [1.2.8]
 

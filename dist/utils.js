@@ -1,6 +1,11 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.SAFE_ID_RE = void 0;
+const path = require("path");
+// How an error ends when a suggestion can only be rejected.
+exports.NO_NEW = "new suggestions are not available in this version.";
+// The full path: these commands are run from the project folder, not the plugin's.
+exports.CLI = `node "${path.join(__dirname, "index.js")}"`;
 exports.parseFrontmatter = parseFrontmatter;
 exports.assertSafeId = assertSafeId;
 exports.splitList = splitList;

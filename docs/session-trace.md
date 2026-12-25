@@ -8,7 +8,7 @@
 node dist/index.js trace <session-id | path> [--port N]
 ```
 
-Give it a session ID, or the path to a `.jsonl` log under `~/.claude/projects` (`CLAUDE_CONFIG_DIR` is not followed). The first 8 or more characters of an ID are enough; if several sessions match, they are listed. It reads the log, starts a server on your machine (port 4870 unless you pass `--port`), and prints:
+Give it a session ID, or the path to a `.jsonl` log under `~/.claude/projects` (under `CLAUDE_CONFIG_DIR` instead when that is set to an absolute path). The first 8 or more characters of an ID are enough; if several sessions match, they are listed. It reads the log, starts a server on your machine (port 4870 unless you pass `--port`), and prints:
 
 ```text
 Trace ready: http://127.0.0.1:4870/#token=<long random code>
@@ -18,7 +18,7 @@ The link stops working when this command stops. Ctrl+C to stop
 
 The token is new on each run. Ctrl+C prints `Server stopped.`
 
-Run it from the installed plugin folder (`~/.claude/plugins/cache/metamorph/metamorph/<version>/`) so that it reads your saved settings. Run from a copy elsewhere, such as a git clone, it reads that folder's `config.jsonc` instead, unless `CLAUDE_PLUGIN_DATA` points to your data folder.
+A git clone reads its own `config.jsonc`, unless `CLAUDE_PLUGIN_DATA` points to your data folder.
 
 **From a laptop:** run the printed `ssh` command there, with `<this-machine>` replaced by the name you use to SSH in. Leave it open and open the URL. A reload needs the printed URL again.
 
@@ -42,7 +42,7 @@ There are five. They only suggest: nothing is edited or turned off.
 | Tools were sent but never called | Unused tool definitions are 20% or more of the context, over 10 or more requests |
 | Skill list is large and mostly unused | The list is 15% or more of the context and 20 or more listed skills were not used |
 
-"Not used" means not by the main agent in this session; another session may need it. A deferred tool definition counts only once it was loaded. If metamorph has saved history, an unused tool or skill that other sessions used is marked with how many. Saved history leaves out file tools used outside `~/.claude`, so for those the count is too low.
+"Not used" means not by the main agent in this session; another session may need it. A deferred tool definition counts only once it was loaded. No history of other sessions is saved yet, so the list says so.
 
 ## Labels and skill marks
 

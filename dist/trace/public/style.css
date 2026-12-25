@@ -108,16 +108,15 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 3
 .floor::after { right: -5px; }
 
 /* Shared etched borders: a 1px gap over the line colour. */
-.floor { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); grid-template-rows: 72px 92px 86px 72px;
-  gap: 1px; background: var(--line); border: 1px solid var(--line); }
+.floor { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); grid-template-rows: minmax(72px, auto) minmax(92px, auto)
+  minmax(86px, auto) minmax(72px, auto); gap: 1px; background: var(--line); border: 1px solid var(--line); }
 .block { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden;
   padding: 4px 7px; background: var(--die); border: 0; border-radius: 0; line-height: 15px; font-size: 11px; }
 .block:hover { box-shadow: inset 0 0 0 1px var(--text); }
 .block[aria-current] { box-shadow: inset 0 0 0 2px var(--accent); }
 .block > span { position: relative; flex: none; max-width: 100%; overflow: hidden; }
-[data-kind="skills"] > span { text-overflow: ellipsis; white-space: nowrap; }
-[data-kind="skills"] > .tokens { white-space: normal; }
-[data-kind="skills"] > .counts { white-space: normal; font-size: 12px; font-weight: 600; }
+[data-kind="skills"] > [title] { text-overflow: ellipsis; white-space: nowrap; }
+[data-kind="skills"] > .counts { font-size: 12px; font-weight: 600; }
 /* Inset, so the die colour separates the fill from the etched line. */
 .block > .fill { position: absolute; left: 2px; right: 2px; bottom: 2px; max-width: none; background: var(--fill); }
 .block > .name { align-self: stretch; text-transform: uppercase; letter-spacing: .06em; font-weight: 600;
@@ -138,6 +137,8 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 3
 [data-kind="unknown"] { grid-area: 4 / 10 / 5 / 13; }
 /* A narrow chip gives the small blocks equal thirds. */
 @container (max-width: 500px) {
+  .block { padding: 4px 3px; }
+  .block > .name { font-size: 10px; letter-spacing: 0; overflow-wrap: anywhere; }
   [data-kind="results"] { grid-area: 3 / 1 / 4 / 5; }
   [data-kind="files"] { grid-area: 3 / 5 / 4 / 9; }
   [data-kind="instructions"] { grid-area: 1 / 1 / 2 / 5; }

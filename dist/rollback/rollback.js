@@ -38,17 +38,13 @@ exports.rollbackFile = rollbackFile;
 exports.rollbackRun = rollbackRun;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
-const os = __importStar(require("os"));
 const security_js_1 = require("../security.js");
 const permissions_js_1 = require("../permissions.js");
 const writer_js_1 = require("./writer.js");
 const config_js_1 = require("../config.js");
+const limits_js_1 = require("../trace/limits.js");
 const hookErrors_js_1 = require("../hookErrors.js");
 const atomicWrite_js_1 = require("../atomicWrite.js");
-function validateBackupContent(content) {
-    const fenceMatches = content.match(/^```/gm) ?? [];
-    return fenceMatches.length % 2 === 0;
-}
 const confineBackup = writer_js_1.confineBackup;
 const CORRUPT_MSG = "Backup manifest is corrupt or unreadable; see the hook error log. A preserved copy may exist as manifest.json.corrupt-*.";
 function rollbackList(pluginRoot) {
@@ -56,10 +52,7 @@ function rollbackList(pluginRoot) {
     if (loaded.corrupt)
         return CORRUPT_MSG;
     const manifest = loaded.manifest;
-    const listRoots = [path.join(os.homedir(), ".claude")];
     const listProject = (0, permissions_js_1.resolveProjectRoot)();
-    if (listProject)
-        listRoots.push(listProject);
     const entries = Object.entries(manifest.entries);
     if (entries.length === 0)
         return "No backups available.";
@@ -69,11 +62,14 @@ function rollbackList(pluginRoot) {
             lines.push(`  ${relPath} [NEW FILE — no prior version to restore] · Run: ${entry.runId}`);
             continue;
         }
+        const listRoots = [(0, writer_js_1.owningRoot)(entry.originalPath), ...(listProject ? [listProject] : [])];
         const confinedOriginal = (0, security_js_1.confinePath)(entry.originalPath, listRoots);
         let currentChecksum = "";
+        if (!confinedOriginal) {
+            lines.push(`  ${relPath} [OUTSIDE THIS PROJECT AND THE CLAUDE FOLDER — run from its project folder] — Run ID: ${entry.runId} @ ${entry.timestamp}`);
+            continue;
+        }
         try {
-            if (!confinedOriginal)
-                throw new Error("outside roots");
             const currentContent = fs.readFileSync(confinedOriginal, "utf8");
             currentChecksum = (0, security_js_1.sha256)(currentContent);
         }
@@ -83,7 +79,7 @@ function rollbackList(pluginRoot) {
         }
         const status = currentChecksum === entry.writtenChecksum
             ? "clean (no manual edits)"
-            : "DIVERGED (manual edits detected since metamorph write)";
+            : "DIVERGED (changed since metamorph wrote it; rollback will not overwrite it)";
         lines.push(`  ${relPath}`);
         lines.push(`    Run: ${entry.runId} · ${entry.timestamp}`);
         lines.push(`    Status: ${status}`);
@@ -94,20 +90,29 @@ function rollbackList(pluginRoot) {
 async function rollbackFile(pluginRoot, filePath, expect) {
     return (0, writer_js_1.withManifestLock)(pluginRoot, () => rollbackFileLocked(pluginRoot, filePath, expect));
 }
+// A config that can't be read for certain leaves only the built-in confinement: roots, agent and skill files.
+function undoConfig(pluginRoot) {
+    try {
+        return (0, config_js_1.readConfigForUpdate)(pluginRoot, pluginRoot, false);
+    }
+    catch {
+        const kept = (0, config_js_1.loadConfig)(pluginRoot);
+        return { ...kept, write: { ...kept.write, allow: [] } };
+    }
+}
 function rollbackFileLocked(pluginRoot, filePath, expect) {
-    const claudeRoot = path.join(os.homedir(), ".claude");
     const loaded = (0, writer_js_1.loadManifest)(pluginRoot);
     if (loaded.corrupt) {
         return { ok: false, error: "Backup manifest is corrupt or unreadable; refusing to restore. See the hook error log." };
     }
     const manifest = loaded.manifest;
-    const config = (0, config_js_1.loadConfig)(pluginRoot);
+    const config = undoConfig(pluginRoot);
     let relPath = filePath;
     // A relative input is resolved against the project root first, so another project's bare key cannot shadow it
     const relativeFirst = !path.isAbsolute(filePath) && (0, permissions_js_1.resolveProjectRoot)() !== null;
     let entry = relativeFirst ? undefined : manifest.entries[relPath];
     if (!entry) {
-        const roots = [claudeRoot, ...((0, permissions_js_1.resolveProjectRoot)() ? [(0, permissions_js_1.resolveProjectRoot)()] : [])];
+        const roots = [(0, limits_js_1.configRoot)(), (0, limits_js_1.configRoot)({}), ...((0, permissions_js_1.resolveProjectRoot)() ? [(0, permissions_js_1.resolveProjectRoot)()] : [])];
         // A relative path is tried against the project root, then confined; the match must be exact
         const projectRoot0 = (0, permissions_js_1.resolveProjectRoot)();
         const asAbs = projectRoot0 && !path.isAbsolute(filePath) ? path.resolve(projectRoot0, filePath) : filePath;
@@ -135,14 +140,22 @@ function rollbackFileLocked(pluginRoot, filePath, expect) {
         return { ok: false, error: `No backup for ${relPath} — metamorph created this file; delete it manually if needed.` };
     }
     const projectRoot = (0, permissions_js_1.resolveProjectRoot)();
+    // The entry's own config folder only: a link into the other one stays rejected
+    const claudeRoot = (0, writer_js_1.owningRoot)(entry.originalPath);
     const allowedRoots = [claudeRoot];
     if (projectRoot)
         allowedRoots.push(projectRoot);
     const confinedTarget = (0, security_js_1.confinePath)(entry.originalPath, allowedRoots);
     if (!confinedTarget) {
-        return { ok: false, error: `Restore rejected: target path is outside allowed roots: ${entry.originalPath}` };
+        return { ok: false, error: `Restore rejected: the file is outside this project and the Claude folder (run this from its project folder): ${entry.originalPath}` };
     }
-    const perm = (0, permissions_js_1.checkWritePermission)(confinedTarget, config, claudeRoot, projectRoot);
+    // The config folder itself may have moved and left a link: the same place in it is still this file
+    const inRoot = path.relative(claudeRoot, entry.originalPath);
+    const isMoved = !inRoot.startsWith("..") && confinedTarget === path.join(fs.realpathSync(claudeRoot), inRoot);
+    if (confinedTarget !== entry.originalPath && !isMoved) {
+        return { ok: false, error: `Restore rejected: ${entry.originalPath} now leads to another file: ${confinedTarget}` };
+    }
+    const perm = (0, permissions_js_1.checkWritePermission)(confinedTarget, config, claudeRoot, projectRoot, true);
     if (!perm.allowed) {
         return { ok: false, error: `Restore rejected: write permission denied (${perm.reason}) for ${relPath}` };
     }
@@ -153,23 +166,22 @@ function rollbackFileLocked(pluginRoot, filePath, expect) {
     if (!fs.existsSync(confinedBackup)) {
         return { ok: false, error: `Backup file not found: ${entry.backupPath}. It may have been deleted externally.` };
     }
-    const backupBytes = fs.readFileSync(confinedBackup);
-    const backupContent = backupBytes.toString("utf8");
-    if (!validateBackupContent(backupContent)) {
-        return { ok: false, error: `Backup file appears corrupted. Cannot restore safely.` };
+    if (!(0, writer_js_1.belongs)(pluginRoot, relPath, entry)) {
+        return { ok: false, error: `Restore rejected: the name, file and backup of this record do not belong together. The backup is kept: ${entry.backupPath}` };
     }
+    const backupBytes = fs.readFileSync(confinedBackup);
+    // Undo never overwrites anything but the exact bytes metamorph wrote: the rest is the user's
+    let currentBytes = null;
     try {
-        const currentContent = fs.readFileSync(confinedTarget, "utf8");
-        const currentChecksum = (0, security_js_1.sha256)(currentContent);
-        if (currentChecksum !== entry.writtenChecksum) {
-            console.warn(`[metamorph] Warning: ${relPath} has manual edits since metamorph's last write. ` +
-                `Restoring backup will overwrite your manual changes.`);
-        }
+        currentBytes = fs.readFileSync(confinedTarget);
     }
     catch (err) {
         if (!(0, hookErrors_js_1.isNodeError)(err, "ENOENT")) {
             return { ok: false, error: `Cannot read current file before restore: ${err instanceof Error ? err.message : err}` };
         }
+    }
+    if (currentBytes === null || (0, security_js_1.sha256)(currentBytes) !== entry.writtenChecksum) {
+        return { ok: false, error: `Not restored: ${relPath} changed since metamorph wrote it, or its record can't tell. The backup is kept, so you can copy what you want from it by hand: ${confinedBackup}` };
     }
     try {
         (0, atomicWrite_js_1.atomicWrite)(confinedTarget, backupBytes);
@@ -194,19 +206,28 @@ function rollbackFileLocked(pluginRoot, filePath, expect) {
     }
     return { ok: true, message: `Restored: ${relPath} from backup (run ${entry.runId})` };
 }
-async function rollbackRun(pluginRoot, runId) {
+// status.failed is set when something that should have been restored was not
+async function rollbackRun(pluginRoot, runId, status = {}) {
     const loaded = (0, writer_js_1.loadManifest)(pluginRoot);
-    if (loaded.corrupt)
+    if (loaded.corrupt) {
+        status.failed = true;
         return CORRUPT_MSG;
+    }
     const manifest = loaded.manifest;
     const lines = [`Rollback for run: ${runId}`, ""];
     const runEntries = Object.entries(manifest.entries).filter(([, e]) => e.runId === runId);
     if (runEntries.length === 0) {
+        status.failed = true;
         return `No backups found for run: ${runId}`;
     }
     for (const [relPath, entry] of runEntries) {
-        const confinedBackup = entry.backupPath ? confineBackup(pluginRoot, entry.backupPath) : null;
+        if (!entry.backupPath) {
+            lines.push(`  SKIP ${relPath} — new file, nothing to restore`);
+            continue;
+        }
+        const confinedBackup = confineBackup(pluginRoot, entry.backupPath);
         if (!confinedBackup || !fs.existsSync(confinedBackup)) {
+            status.failed = true;
             lines.push(`  SKIP ${relPath} — backup not found (may have been superseded)`);
             continue;
         }
@@ -215,6 +236,7 @@ async function rollbackRun(pluginRoot, runId) {
             lines.push(`  OK   ${relPath} — restored`);
         }
         else {
+            status.failed = true;
             lines.push(`  FAIL ${relPath} — ${result.error}`);
         }
     }

@@ -11,10 +11,7 @@ const JSON_FILES = [
   "package.json",
   ".claude-plugin/plugin.json",
   ".claude-plugin/marketplace.json",
-  ".codex-plugin/plugin.json",
-  ".cursor-plugin/plugin.json",
   "hooks/hooks.json",
-  "hooks/cursor-hooks.json",
 ];
 
 // Mirror of dist/config.js#stripJsoncComments — keep config.jsonc validatable without importing internals.
@@ -56,22 +53,13 @@ try {
     "package.json": readJson("package.json").version,
     ".claude-plugin/plugin.json": readJson(".claude-plugin/plugin.json").version,
     ".claude-plugin/marketplace.json": readJson(".claude-plugin/marketplace.json").plugins?.[0]?.version,
-    ".codex-plugin/plugin.json": readJson(".codex-plugin/plugin.json").version,
-    ".cursor-plugin/plugin.json": readJson(".cursor-plugin/plugin.json").version,
   };
   if (new Set(Object.values(versions)).size !== 1) {
     errors.push(`version mismatch: ${JSON.stringify(versions)}`);
   }
-  const refs = [
-    [".codex-plugin/plugin.json", ["skills", "hooks"]],
-    [".cursor-plugin/plugin.json", ["commands", "hooks"]],
-  ];
-  for (const [rel, keys] of refs) {
-    const manifest = readJson(rel);
-    for (const key of keys) {
-      if (typeof manifest[key] === "string" && !existsSync(join(ROOT, manifest[key]))) {
-        errors.push(`${rel}: "${key}" points to missing path ${manifest[key]}`);
-      }
+  for (const module of readJson("hooks/hooks.json").modules ?? []) {
+    if (!existsSync(join(ROOT, "hooks", module))) {
+      errors.push(`hooks/hooks.json: "modules" points to missing path ${module}`);
     }
   }
   for (const plugin of readJson(".claude-plugin/marketplace.json").plugins ?? []) {

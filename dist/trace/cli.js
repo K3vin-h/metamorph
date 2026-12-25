@@ -1,7 +1,7 @@
 "use strict";
 const fs = require("fs");
 const path = require("path");
-const { findSession, TraceError } = require("./findSession.js");
+const { findSession, TraceError, USAGE } = require("./findSession.js");
 const { loadPrivacy } = require("./privacy.js");
 const { buildTrace } = require("./trace.js");
 const { loadHistory } = require("./history.js");
@@ -10,7 +10,6 @@ const { startServer } = require("./server.js");
 const { scrubSecrets } = require("../security.js");
 
 const DEFAULT_PORT = 4870;
-const USAGE = "Usage: node dist/index.js trace <session-id | path> [--port N]";
 const SHORT_ID = /^[0-9a-f][0-9a-f-]{0,6}$/i;
 // Everything but the newline that separates the lines of a match list.
 const CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g;

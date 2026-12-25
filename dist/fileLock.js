@@ -136,7 +136,7 @@ function release(lockPath, nonce) {
 // Cross-process mutex. Do not call withLock concurrently within one process: acquisition blocks (Atomics.wait).
 // Acquisition is synchronous (Atomics.wait); fn may be sync or async.
 // Throws an error with code "ELOCKTIMEOUT" when the lock cannot be taken in time.
-// ponytail: a tiny window remains between the last staleness re-check and unlink; fine for session-end hooks.
+// ponytail: a tiny window remains between the last staleness re-check and unlink; fine for one user's commands.
 function withLock(lockPath, fn, { timeoutMs = 10000, staleMs = 60000 } = {}) {
     const nonce = acquire(lockPath, timeoutMs, staleMs);
     let result;
