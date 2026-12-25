@@ -241,7 +241,11 @@ function checkWritePermission(resolvedPath, config, claudeRoot, projectRoot = re
     const oldClaudeMd = restore && [path.join(claudeRoot, "CLAUDE.md"), ...(projectRoot ? [localClaudeMdPath(projectRoot)] : [])]
         .some((p) => path.resolve(p) === path.resolve(resolvedPath));
     if (oldClaudeMd) {
-        if (!rel.startsWith("..") && config.write.deny.some((denyGlob) => matchGlob(denyGlob, rel))) {
+        // Deny rules also name the project's file by its path in the project; it is usually outside ~/.claude
+        const isLocal = projectRoot && path.resolve(resolvedPath) === path.resolve(localClaudeMdPath(projectRoot))
+            && path.resolve(resolvedPath) !== path.join(claudeRoot, "CLAUDE.md");
+        if (config.write.deny.some((denyGlob) => (!rel.startsWith("..") && matchGlob(denyGlob, rel))
+            || (isLocal && matchGlob(denyGlob, ".claude/CLAUDE.md")))) {
             return { allowed: false, reason: "deny-glob" };
         }
         return { allowed: true, reason: "ok" };

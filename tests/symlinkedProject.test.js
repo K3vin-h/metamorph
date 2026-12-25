@@ -300,3 +300,38 @@ for (const swapped of ["file", "folder"]) {
       assert.equal(read(victim), AFTER);
     }));
 }
+
+// ---- write.deny covers the project's CLAUDE.md, which version 2 can only restore ----
+
+const saveDeny = (fx, deny) => fs.writeFileSync(path.join(fx.pluginRoot, "config.jsonc"),
+  JSON.stringify({ ...CLAUDEMD_CFG, write: { ...CLAUDEMD_CFG.write, deny } }));
+
+for (const [name, layout] of [["ordinary", {}], ["linked project", { linkProject: true }]]) {
+  for (const glob of ["**/CLAUDE.md", ".claude/CLAUDE.md", ".claude/**"]) {
+    test(`${name}: deny ${glob} refuses restore of the project file`, () => sandbox(layout, async (fx) => {
+      v1Local(fx);
+      saveDeny(fx, [glob]);
+      const restore = await rollbackFile(fx.pluginRoot, fx.local);
+      assert.equal(restore.ok, false);
+      assert.match(restore.error, /deny-glob/);
+      assert.equal(read(fx.local), AFTER);
+    }));
+  }
+}
+
+test("a bare CLAUDE.md deny rule still means the global file only", () => sandbox({}, async (fx) => {
+  v1Local(fx);
+  v1Global(fx);
+  saveDeny(fx, ["CLAUDE.md"]);
+  assert.equal((await rollbackFile(fx.pluginRoot, fx.local)).ok, true);
+  assert.match((await rollbackFile(fx.pluginRoot, fx.global)).error, /deny-glob/);
+}));
+
+test("an agent file linked to another agent file stays editable", () => sandbox({ linkHome: true }, async (fx) => {
+  const dest = path.join(fx.claudeRoot, "agents", "demo.md");
+  put(dest, BEFORE);
+  const link = path.join(fx.claudeRoot, "agents", "alias.md");
+  fs.symlinkSync(dest, link);
+  assert.equal((await write(fx, link)).ok, true);
+  assert.equal(read(dest), AFTER);
+}));
