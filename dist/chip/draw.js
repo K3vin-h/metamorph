@@ -3,7 +3,7 @@
 // Draws the chip of one agent from an overview file: characters on the terminal,
 // or a PNG into a new file.
 const fs = require("fs");
-const { cells, ansi } = require("./cells.js");
+const { cells, ansi, fits } = require("./cells.js");
 
 const USAGE = "usage: draw.js --overview <file> [--agent <id>] [--select <block>] [--width N] [--picture <out.png>]";
 const FLAGS = ["--overview", "--agent", "--select", "--width", "--picture"];
@@ -55,7 +55,9 @@ function show(scene, selected, asked, env, stdout) {
     // The whole chip stays on screen; a key below it is left out when it would scroll it away.
     // A plain list may scroll, so it gets every row it wants.
     const rows = stdout.isTTY && stdout.rows && columns >= 40 ? Math.max(1, stdout.rows - 1) : 64;
-    const grid = cells(scene, { columns, rows, selected });
+    // Too low for the chip and the row under it: the list, with every row it wants.
+    const plain = !fits(columns, rows);
+    const grid = cells(scene, { columns, rows: plain ? 64 : rows, selected, plain });
     while (grid.length > 1 && grid[grid.length - 1].every((c) => c.ch === " " && c.bg === null)) grid.pop();
     stdout.write(`${ansi(grid, { color: colors(env, stdout) })}\n`);
 }

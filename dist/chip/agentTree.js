@@ -19,6 +19,8 @@
         const seen = new Set();
         const entries = []; // every agent node with what hangs under it, parents before children
         const totals = new Map(); // node -> its warnings and those of everything under it
+        // With nothing known to warn about, one unknown number makes the sum unknown.
+        const sum = (numbers) => numbers.reduce((all, n) => all + (n || 0), 0) || (numbers.includes(null) ? null : 0);
         // Without recursion, so a long chain or circle of parents ends. Each pair is a node and the type it
         // groups by. Skips what is already placed.
         function place(list, depth) {
@@ -47,7 +49,7 @@
 
         // A closed group hides all that is under its members, so it counts their warnings too.
         function group(label, children) {
-            const warnings = children.reduce((sum, c) => sum + totals.get(c), 0);
+            const warnings = sum(children.map((c) => totals.get(c)));
             const node = { kind: "group", label, count: children.length, warnings, children };
             totals.set(node, warnings);
             return node;
@@ -76,7 +78,7 @@
             while (entries.length) {
                 const { node, under: pairs } = entries.pop();
                 node.children = grouped(pairs);
-                totals.set(node, node.children.reduce((sum, c) => sum + totals.get(c), node.warnings));
+                totals.set(node, sum([node.warnings, ...node.children.map((c) => totals.get(c))]));
             }
         }
 

@@ -23,7 +23,8 @@ const MAX_TEXT = 2000;
 // Code points a terminal draws two columns wide.
 const WIDE = /[\p{Emoji_Presentation}\u1100-\u115f\u2329\u232a\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua000-\ua4cf\ua960-\ua97f\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe19\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{16fe0}-\u{18dff}\u{1aff0}-\u{1b2ff}\u{1f200}-\u{1f2ff}\u{20000}-\u{3fffd}]/u;
 
-// Data text made safe to print: one line, and nothing that hides, reorders or moves.
+// Data text made safe to print: one line, and nothing that hides, reorders or moves. A pair of isolates around a
+// name stays (scene.js adds it, so that right-to-left letters cannot move a number); a lone one does not.
 // shortcut: combining marks are dropped, so some scripts lose vowel signs; measure them if that matters.
 function clean(value) {
     if (typeof value !== "string" && typeof value !== "number") return "";
@@ -32,11 +33,12 @@ function clean(value) {
         .normalize("NFC")
         .replace(/[\s\p{Zl}\p{Zp}]+/gu, " ")
         // Flag letters and skin tones join or not by terminal, so no count of them is right everywhere.
-        .replace(/[\p{C}\p{M}\p{Default_Ignorable_Code_Point}\p{Regional_Indicator}\p{Emoji_Modifier}\u1160-\u11ff\u2800]/gu, "")
+        .replace(/(?![\u2068\u2069])[\p{C}\p{M}\p{Default_Ignorable_Code_Point}\p{Regional_Indicator}\p{Emoji_Modifier}\u1160-\u11ff\u2800]/gu, "")
+        .replace(/(\u2068[^\u2068\u2069]*\u2069)|[\u2068\u2069]/g, (all, pair) => pair || "")
         .trim();
 }
 
-const size = (ch) => (WIDE.test(ch) ? 2 : 1);
+const size = (ch) => (ch === "\u2068" || ch === "\u2069" ? 0 : WIDE.test(ch) ? 2 : 1);
 const width = (text) => [...text].reduce((n, ch) => n + size(ch), 0);
 
 function cut(text, max) {
@@ -89,7 +91,7 @@ function read(scene) {
             failed: !note && marks.some((m) => m.tone === "failed" || m.broken),
         };
     });
-    const warnings = Number(s.warnings) || 0;
+    const warnings = s.warnings === null ? null : Number(s.warnings) || 0;
     return { label: clean(s.label) || "unknown", status: clean(s.status) || "unknown", access: clean(s.access), note, warnings, blocks };
 }
 
@@ -102,11 +104,19 @@ function canvas(columns, rows) {
     // The only way text gets onto the grid: cut at the limit, and a wide character takes two cells.
     const put = (x, y, text, fg = null, limit = columns) => {
         if (y < 0 || y >= rows) return;
+        let opening = ""; // an isolate takes no column, so it rides in a neighbour's cell
+        let last = null;
         for (const ch of text) {
             const n = size(ch);
+            if (!n) {
+                if (ch === "\u2068") opening = ch;
+                else if (last) last.ch += ch;
+                continue;
+            }
             if (x < 0 || x + n > Math.min(limit, columns)) return;
             const { bg } = grid[y][x];
-            grid[y][x] = { ch, fg, bg };
+            grid[y][x] = last = { ch: opening + ch, fg, bg };
+            opening = "";
             if (n === 2) grid[y][x + 1] = { ch: "", fg, bg };
             x += n;
         }
@@ -238,6 +248,9 @@ function note(area, words, rects, w, h) {
 
 // ---------------------------------------------------------------- words
 
+const warned = ({ warnings }) => warnings === null ? "warnings unknown"
+    : `! ${short(warnings)} warning${warnings === 1 ? "" : "s"}`;
+
 // The key beside or below the chip, and the whole drawing when there is no room
 // for one: [text, colour] per line. It stands on the terminal's own background,
 // which may be white, so only failures get a colour.
@@ -246,7 +259,7 @@ function words(scene, max, selected, keep = () => true) {
     const state = scene.access && scene.access !== "open" ? `${scene.status}, ${scene.access}` : scene.status;
     out.push([cut(state, max), null]);
     for (const line of scene.note ? wrap(scene.note, max, 3) : []) out.push([line, null]);
-    if (scene.warnings > 0) out.push([cut(`! ${short(scene.warnings)} warning${scene.warnings === 1 ? "" : "s"}`, max), INK.failed]);
+    if (scene.warnings !== 0) out.push([cut(warned(scene), max), INK.failed]);
     out.push(["", null]);
     for (const block of scene.blocks) {
         const chosen = block.id === selected;
@@ -263,9 +276,13 @@ function words(scene, max, selected, keep = () => true) {
     return out;
 }
 
+// Whether a window holds the chip, and below it at least the row that names the agent.
+const fits = (columns, rows) => columns >= MIN_CHIP && rows >= MIN_ROWS + (columns >= BESIDE ? 0 : 1);
+
 const whole = (value, max) => Math.max(1, Math.min(max, Math.floor(Number(value)) || 1));
 
-function cells(scene, { columns, rows, selected } = {}) {
+// plain: the list instead of the chip, whatever the size.
+function cells(scene, { columns, rows, selected, plain = false } = {}) {
     const wide = whole(columns, 500);
     const tall = whole(rows, 500);
     const area = canvas(wide, tall);
@@ -278,7 +295,7 @@ function cells(scene, { columns, rows, selected } = {}) {
         for (const keep of [some, () => false]) if (y + lines.length > tall) lines = words(data, max, selected, keep);
         lines.forEach(([text, fg], i) => area.put(x, y + i, text, fg));
     };
-    if (wide < MIN_CHIP || tall < MIN_ROWS) {
+    if (plain || wide < MIN_CHIP || tall < MIN_ROWS) {
         list(0, 0, wide);
         return area.grid;
     }
@@ -290,7 +307,12 @@ function cells(scene, { columns, rows, selected } = {}) {
     const h = Math.max(MIN_ROWS, Math.min(free, Math.round(w / 2)));
     chip(area, data, w, h, selected);
     if (beside) list(w + 2, 1, wide - w - 2);
-    else if (tall > h) list(1, tall > h + 3 ? h + 1 : h, wide - 1);
+    else if (tall >= h + 3) list(1, tall > h + 3 ? h + 1 : h, wide - 1);
+    else if (tall > h) {
+        // Too little for the key: who it is, its state and its warnings on one row.
+        const parts = [data.label, data.status, data.warnings !== 0 && warned(data)].filter(Boolean);
+        area.put(1, h, cut(parts.join(", "), wide - 1), data.warnings !== 0 ? INK.failed : null);
+    }
     return area.grid;
 }
 
@@ -327,4 +349,4 @@ function ansi(grid, { color = "none" } = {}) {
     }).join("\n");
 }
 
-module.exports = { cells, ansi };
+module.exports = { cells, ansi, fits };

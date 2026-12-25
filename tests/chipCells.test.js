@@ -317,3 +317,27 @@ test("every agent of every sample draws at every width, and nothing hidden gets 
         }
     }
 });
+
+test("isolates around a right-to-left name reach the terminal and take no column", () => {
+    const name = "\u05d0\u05d1\u05d2";
+    const data = sceneOf({ agents: [{ id: "main", access: "open", errors: [],
+        tools: [{ name, calls: 14, errors: 0, denials: 0 }] }] }, "main");
+    for (const columns of [30, 80]) {
+        const out = text(cells(data, { columns, rows: 60 }));
+        assert.ok(out.includes(`\u2068${name}\u2069`), `at ${columns}`);
+        for (const line of out.split("\n"))
+            assert.strictEqual(widthOf(line.replace(/[\u2068\u2069]/g, "")), columns);
+    }
+});
+
+test("unknown warnings are said", () => {
+    assert.match(text(draw(60, {}, scene({ warnings: null }))), /warnings unknown/);
+});
+
+test("where one row is left under the chip it holds the label, status and warnings", () => {
+    for (const rows of [19, 20]) {
+        const out = text(draw(60, { rows }));
+        assert.match(out, /┌ ?GOAL/);
+        assert.match(out, /main, running, ! 3 warnings/);
+    }
+});

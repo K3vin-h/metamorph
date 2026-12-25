@@ -307,15 +307,16 @@ test("huge counts end", () => {
 
 test("ids that differ only after 80 characters stay two agents", () => {
     const id = (end) => "a".repeat(120) + end;
-    const data = { agents: [{ id: id("x"), access: "open", steps: 1 }, { id: id("y"), access: "open", steps: 2 }],
+    const data = { agents: [{ id: id("x"), access: "open", steps: 1, errors: [] },
+        { id: id("y"), access: "open", steps: 2, errors: [] }],
         conflicts: [{ agents: [id("y"), id("y")] }], claims: [{ agentId: id("y"), verdict: "contradicted" }] };
     assert.strictEqual(blockOf(sceneOf(data, id("y")), "goal").number, 2);
     assert.deepStrictEqual([sceneOf(data, id("x")).warnings, sceneOf(data, id("y")).warnings], [0, 2]);
 });
 
 test("warnings of thousands of agents are counted once per overview", () => {
-    const agents = [{ id: "main", access: "open" },
-        ...Array.from({ length: 4000 }, (_, i) => ({ id: `a${i}`, parentId: "main", access: "open" }))];
+    const agents = [{ id: "main", access: "open", errors: [] },
+        ...Array.from({ length: 4000 }, (_, i) => ({ id: `a${i}`, parentId: "main", access: "open", errors: [] }))];
     const wide = { agents, claims: [], conflicts: agents.slice(1).map((a) => ({ agents: [a.id, "main"] })) };
     const shared = { agents: agents.slice(0, 1001), claims: [],
         conflicts: Array.from({ length: 200 }, () => ({ agents: agents.slice(1, 1001).map((a) => a.id) })) };
@@ -342,4 +343,55 @@ test("loads as a plain browser script, without require or module", () => {
         JSON.stringify([metamorphChip.sceneOf(o, "main"), metamorphChip.treeOf(o)])`, context);
     const { treeOf } = require("../dist/chip/agentTree.js");
     assert.strictEqual(got, JSON.stringify([sceneOf(overview, "main"), treeOf(overview)]));
+});
+
+const { agentsOf, labelOf, leftOut } = require("../dist/chip/scene.js");
+
+test("an id of blanks and combining marks still gives a label and a tree", () => {
+    const { treeOf } = require("../dist/chip/agentTree.js");
+    for (const raw of [" \u{1D165}\u{1D165}".repeat(80) + "x", " ".repeat(320) + "x"]) {
+        const data = { agents: [{ id: "main", access: "open" }, { id: raw, parentId: "main", access: "open" }] };
+        const [, sub] = agentsOf(data);
+        assert.ok(labelOf(sub));
+        assert.ok(sceneOf(data, sub.id));
+        assert.doesNotThrow(() => treeOf(data));
+    }
+});
+
+test("an unknown context has no scale", () => {
+    const context = blockOf(one({ context: { totalTokens: null } }), "context");
+    assert.deepStrictEqual([context.number, context.perMark, context.marks], [null, 1, []]);
+});
+
+test("errors that are not a list make the warnings unknown, never 0", () => {
+    const { treeOf } = require("../dist/chip/agentTree.js");
+    assert.strictEqual(one({ errors: null }).warnings, null);
+    const data = { agents: [{ id: "main", access: "open", errors: [] },
+        ...["x", "y", "z"].map((id) => ({ id, parentId: "main", access: "open", type: "t", status: "finished",
+            errors: id === "x" ? null : [] }))] };
+    const result = blockOf(sceneOf(data, "main"), "result");
+    assert.match(result.sentence, /1 with unknown warnings/);
+    assert.ok(result.marks[0].w < result.marks[1].w, "not drawn as clean");
+    const [main] = treeOf(data);
+    assert.strictEqual(main.children[0].warnings, null, "the group that hides it");
+});
+
+test("agents with a duplicate id are counted, and only the exact main is main", () => {
+    const data = { agents: [{ id: "ma\u200bin", access: "open", goal: "spoofed" },
+        { id: "main", access: "open", goal: "real" }, { id: "a", parentId: "main", access: "open" },
+        { id: "a\u200b", parentId: "main", access: "open" }, { id: "b", parentId: "ma\u200bin", access: "open" }],
+    claims: [{ agentId: "ma\u200bin", verdict: "contradicted" }] };
+    assert.deepStrictEqual(agentsOf(data).map((a) => [a.id, a.parentId]),
+        [["main", null], ["a", "main"], ["b", null]]);
+    assert.strictEqual(sceneOf(data, "main").blocks[0].sentence, "real");
+    assert.strictEqual(sceneOf(data, "main").warnings, null, "no errors list, and the claim is not main's");
+    assert.strictEqual(leftOut(data), 2);
+    assert.strictEqual(leftOut(overview), 0);
+});
+
+test("failed and denied calls are the top ticks of their column", () => {
+    const ticks = marks({ tools: [{ name: "Bash", calls: 5, errors: 1, denials: 1 }] }, "tools");
+    const tops = (tone) => ticks.filter((m) => m.tone === tone).map((m) => m.y);
+    assert.strictEqual(tops("failed").length, 2);
+    assert.ok(Math.max(...tops("failed")) < Math.min(...tops("line")));
 });

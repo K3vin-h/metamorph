@@ -123,3 +123,15 @@ test("the picture's name ends in .png, and a failed write leaves no file behind"
     assert.throws(() => main(["--overview", FILE, "--picture", mine], deps), /already exists/);
     assert.strictEqual(fs.readFileSync(mine, "utf8"), "mine");
 });
+
+test("a window too low for the chip and its label gets the plain list with every row", () => {
+    for (const [rows, columns] of [[8, 60], [14, 60], [19, 60], [17, 80]]) {
+        const { out } = run(["--overview", FILE], { tty: true, rows, columns, env: { NO_COLOR: "1" } });
+        assert.doesNotMatch(out, /┌/, `${columns}x${rows}`);
+        assert.match(out, /main\s+running[\s\S]*warning[\s\S]*GOAL[\s\S]*tokens in the last request[\s\S]*RESULT/);
+    }
+    const chip = run(["--overview", FILE], { tty: true, rows: 20, columns: 60, env: { NO_COLOR: "1" } }).out;
+    assert.match(chip, /┌ ?RESULT/);
+    assert.match(chip, /main, running/);
+    assert.ok(chip.trimEnd().split("\n").length <= 19);
+});

@@ -33,7 +33,11 @@
         const points = Array.from(clean);
         return points.length > max ? points.slice(0, max - 1).join("") + "…" : clean;
     }
-    const idOf = (value) => text(value, ID);
+    // Only the exact "main" is main: one that merely reads the same has no ID of its own.
+    const idOf = (value) => {
+        const id = text(value, ID);
+        return id === "main" && value !== "main" ? null : id;
+    };
 
     // One rule for long numbers, here and on the page: 1,234 reads 1.2k, and there is never a "1000k".
     function short(n) {
@@ -69,10 +73,14 @@
         return [...byId.values()];
     }
 
+    // Agents whose ID reads the same as another's; agentsOf keeps one of them.
+    const leftOut = (overview) => (list(overview?.agents) || []).filter((a) => text(a.id, ID) !== null).length
+        - agentsOf(overview).length;
+
     function labelOf(a) {
         if (a.id === "main")
             return "main";
-        const name = (accessOf(a) === "open" && (text(a.description) || text(a.type))) || text(a.id);
+        const name = (accessOf(a) === "open" && (text(a.description) || text(a.type))) || text(a.id) || a.id;
         // A subagent may not pass for main.
         const reads = name.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
         return reads === "main" ? `${name} (${a.id})` : name;
@@ -102,10 +110,12 @@
         return counts;
     }
 
+    // null: the errors are not known, so neither is the number.
     function warningsOf(overview, a) {
         if (accessOf(a) !== "open")
             return 0;
-        return (list(a.errors) || []).length + (namedIn(overview).get(a.id) || 0);
+        const errors = list(a.errors);
+        return errors && errors.length + (namedIn(overview).get(a.id) || 0);
     }
 
     const round = (n) => Math.round(n * 100) / 100;
@@ -187,7 +197,8 @@
         context(a) {
             const tokens = count(a.context?.totalTokens);
             const per = TOKENS_PER_LINE * Math.max(1, Math.ceil((tokens || 0) / TOKENS_PER_LINE / MAX_MARKS));
-            const drawn = run(tokens || 0, down, undefined, per);
+            // No scale for a number nobody knows.
+            const drawn = tokens === null ? undefined : run(tokens, down, undefined, per);
             return block(tokens, tokens === null ? null : "tokens in the last request", drawn);
         },
         skills(a) {
@@ -246,6 +257,7 @@
     function subagents(overview, parts) {
         const subs = agentsOf(overview).filter((s) => s.id !== "main");
         const warned = (s) => warningsOf(overview, s) > 0;
+        const unsure = (s) => warningsOf(overview, s) === null;
         const open = (s) => accessOf(s) === "open";
         const many = (test) => subs.filter(test).length;
         if (subs.length)
@@ -253,12 +265,14 @@
                 `${subs.length === 1 ? "has" : "have"} warnings`);
         const closed = many((s) => !open(s));
         const running = many((s) => open(s) && s.status === "running");
-        const rest = [closed && `${short(closed)} not opened`, running && `${short(running)} still running`]
+        const unknown = many(unsure);
+        const rest = [closed && `${short(closed)} not opened`, running && `${short(running)} still running`,
+            unknown && `${short(unknown)} with unknown warnings`]
             .filter(Boolean).join(", ");
         if (rest)
             parts.push(rest);
         const { marks, perMark } = worst(subs, (s) => warned(s) ? "failed" : "line", down);
-        const done = (s) => open(s) && s.status === "finished";
+        const done = (s) => open(s) && s.status === "finished" && !unsure(s);
         return { perMark, marks: marks.map((m, i) =>
             m.broken || subs.slice(i * perMark, (i + 1) * perMark).every(done) ? m : { ...m, w: m.w / 2 }) };
     }
@@ -282,7 +296,7 @@
         };
     }
 
-    const api = { sceneOf, agentsOf, accessOf, labelOf, warningsOf, text, short, NOTES };
+    const api = { sceneOf, agentsOf, idOf, leftOut, accessOf, labelOf, warningsOf, text, short, NOTES };
     if (typeof module === "object")
         module.exports = api;
     else
