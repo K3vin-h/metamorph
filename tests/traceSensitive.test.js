@@ -671,3 +671,27 @@ test("unclosed quotes after a label stay linear", () => {
     const { user, system } = process.cpuUsage(start);
     assert.ok((user + system) / 1000 < 1500);
 });
+
+test("a stated password keeps a final mark and its further words with digits", () => {
+    for (const input of ["the password is Zq7 Hunter9", "the password is Zq7Hunter9!", "the password is Zq7Hunter9?",
+        "the password is Zq7 Hunter9 Walrus3"])
+        assert.equal(S.scrubStrict(input), "the password is [REDACTED]", input);
+    assert.equal(S.scrubStrict("the password is Zq7Hunter9 on port 5432"), "the password is [REDACTED] on port 5432");
+    for (const text of ["the password is wrong!", "the password is at least 8 characters"])
+        assert.equal(S.scrubStrict(text), text);
+});
+
+test("a line below a label with a password-shaped word is hidden unless it is code", () => {
+    for (const line of [`${V} amber;`, `${V} (amber)`, `amber {${V}}`])
+        hidden(`password:\n${line}`, V);
+    for (const code of ["refresh();", "user2.login()", "const x1 = 5;", "x1 = load(y2);", "return user2.id;",
+        "await db2.connect(url);", "version: v2"])
+        assert.equal(S.scrubStrict(`password:\n${code}`), `password:\n${code}`);
+});
+
+test("a condition that compares a password stays readable", () => {
+    for (const text of ["if password is valid_password: login()", "if password is getPassword(user):",
+        "elif token is expected: pass", "while not password is ready_value: wait()"])
+        assert.equal(S.scrubStrict(text), text);
+    hidden("if asked, the password is Zq7Hunter9: keep it", "Zq7Hunter9");
+});

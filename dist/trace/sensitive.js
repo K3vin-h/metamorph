@@ -219,6 +219,9 @@ const SENTENCE = /^(?:the|a|an|see|then|and|or|after|before|now|press|make|do|op
 const CODE_LINE = /^[A-Za-z_$][\w$]{0,80}(?:\??\.[A-Za-z_$][\w$]{0,80}){0,20}\([^\n]{0,200}\);?$/;
 // every label ends in one of these, so most lines need no further look
 const LABEL_END = /[:>\]*_`"']/;
+// letters mixed with digits or symbols; and what marks a line as code or a setting all the same
+const MIXED = /^(?=[^A-Za-z]{0,80}[A-Za-z])(?=[^\d@#$%^&*~]{0,80}[\d@#$%^&*~])/;
+const STATEMENT = /^(?:const|let|var|return|if|for|while|await|import|export|from|new|throw|yield|assert)[ \t]|^[\w.-]{1,80}:[ \t]|[\w$\]]\(|(?:^|[ \t])[A-Za-z_$][\w$.\[\]]{0,80}[ \t]{0,4}[-+*\/]?=(?!=)|\{$/;
 const MAX_SKIP = 5;
 const MAX_BLOCK = 50;
 const MAX_WORDS = 6;
@@ -247,9 +250,13 @@ function loose(content, phrase) {
         const code = /:$/.test(word) || SENTENCE.test(word) || PLACEHOLDER.test(word) || REFERENCE.test(word) || TYPE_WORD.test(word);
         return code || word === "" ? null : value;
     }
+    if (!phrase || SENTENCE.test(value))
+        return null;
+    if (!STATEMENT.test(value) && value.split(/[ \t]+/).some((word) => MIXED.test(word)))
+        return value;
     // a digit outweighs the full stop of a sentence
-    return !phrase || value.split(/[ \t]+/, MAX_WORDS + 1).length > MAX_WORDS || (/[.:?]$/.test(value) && !/\d/.test(value))
-        || /:\s|[=(){};]/.test(value) || SENTENCE.test(value) ? null : value;
+    return value.split(/[ \t]+/, MAX_WORDS + 1).length > MAX_WORDS || (/[.:?]$/.test(value) && !/\d/.test(value))
+        || /:\s|[=(){};]/.test(value) ? null : value;
 }
 
 function sweepBelow(text) {
@@ -335,11 +342,16 @@ const STATED = /(?<![A-Za-z0-9])(password|passwd|passphrase|passcode|pwd|(?:api|
 // "use X as the password"
 const USE_AS = /(?<![\w-])(?:use|using|enter|type)[ \t]{1,4}(?:(["'`])([^"'`\n]{3,200})\1|([^\s"'`]{3,2000}))[ \t]{1,4}as[ \t]{1,4}(?:the|your|my|a|an|our)[ \t]{1,4}(?:[\w-]{1,20}[ \t]{1,4}){0,2}?(?:password|passphrase|passcode|secret|token)(?![\w-])/dgi;
 // the whole token: a quote, "<" or "\" ends it only where it closes a string, a tag or an escaped line
+// further words of a stated password, each holding a digit
+const MORE = /(?:[ \t]{1,4}(?=[^\s"'`<\\]{0,40}\d)[^\s"'`<\\]{1,200}){0,5}/y;
 const WORD = /[*`]{0,3}((?:[^\s"'`<\\]|["'](?=\w)|<(?!\/)|\\(?![nrt"'\\]))+)/dy;
 const TRAILING = /[.!?:,;)\]}|*]{1,8}$/;
 // "if password is valid_password:" opens a block of code
 const CONDITION = /^(?:[A-Za-z_]+|\w*_\w*):$/;
 const LINE_END = /[ \t]{0,8}(?:\r?\n|$)/y;
+// the same with more on the line: after "if" and the like, a name or a call before ":" is code
+const TESTED = /(?<![\w-])(?:if|elif|while|assert|and|or|not)[ \t]{1,4}[\w.]{0,60}$/;
+const OPERAND = /^(?:[A-Za-z_]+|[A-Za-z_][\w.]{0,80}\([^\n]{0,200}\)):$/;
 // what a sentence says about a password, as opposed to the password itself
 const TALK = /^(?:the|a|an|not|no|never|always|also|still|only|just|now|in|on|at|of|for|from|by|to|too|so|very|then|with|without|under|inside|wrong|right|correct|incorrect|valid|invalid|safe|secure|insecure|weak|strong|long|short|new|old|same|different|empty|blank|null|none|optional|missing|unknown|ready|fine|ok|okay|done|set|unset|sent|kept|held|there|here|what|which|where|how|why|when|whatever|this|that|these|those|it|its|them|your|my|our|their|his|her|one|case-sensitive|read-only|one-time|gone|lost|mandatory|sensitive|important|public|private|unique|random|visible|hidden|up|out|off|more|less|than|as|if|and|or|but|see|depends|varies|matters|belongs|expires|lives|goes|works|needs|must|can|should|may|might|will|whether|unclear|yours|mine|theirs)$/i;
 const INFLECTED = /^[a-z]{2,20}(?:-[a-z]{2,20}){0,3}(?:ed|ing|ly|able|ible|ive)$/;
@@ -359,11 +371,15 @@ function findStated(m, text) {
     const found = at(WORD, text, /["'`]/.test(text[start] ?? "") ? start + 1 : start);
     if (!found || (CONDITION.test(found[1]) && at(LINE_END, text, found.indices[1][1])))
         return null;
+    if (OPERAND.test(found[1]) && TESTED.test(text.slice(Math.max(0, m.index - 80), m.index)))
+        return null;
     const value = found[1].replace(TRAILING, "");
     if (value.length < 3 || talk(value) || found[1].replace(/[.,;:]$/, "").endsWith("()") || reference(value)
         || (/^(?:secret|token|(?:private|access).*)$/i.test(m[1]) && !SHAPED.test(value)))
         return null;
-    return [found.indices[1][0], found.indices[1][0] + value.length];
+    // a final "!" or "?" may belong to the password, and so may a next word that holds a digit
+    const end = found.indices[1][0] + found[1].replace(/[.:,;)\]}|*]{1,8}$/, "").length;
+    return [found.indices[1][0], end + (end === found.indices[1][1] ? at(MORE, text, end)[0].length : 0)];
 }
 
 function findUsed(m) {

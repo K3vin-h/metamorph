@@ -96,6 +96,8 @@ Secrets are scrubbed with `scrubSecrets` plus stricter rules for `trace`. Scrubb
 
 - a password written in a sentence in another form or language than "the password is X" and "use X as the password", such as "X is the password"
 - after "password is", a password that reads as an ordinary word, such as `friendly`; after "secret is", "token is", "private key is" or "access key is", any plain word
+- later words without a digit after "password is", as in `the password is Zq7 amber`
+- a value on the same line as an opening tag such as `<password>` that is never closed
 - a value below a label that ends in no colon or tag, on the line after `password =`, behind a comment line, more than a few lines down, or in a separate string from its label
 - several plain words on the line below a longer phrase such as "Password for the router:", or more than six of them below "password:"
 - an unquoted value that looks like code (`password = abc.def`, `token: newToken`)
@@ -115,6 +117,7 @@ Secrets are scrubbed with `scrubSecrets` plus stricter rules for `trace`. Scrubb
 **Harmless things that get hidden:**
 
 - most `UPPERCASE=value` settings of 8 or more characters, and words after `token:` or `password:`
+- an ordinary word after "password is" or "API key is": "The API key is read from ..." loses "read"
 - any command that names `.env`, `secrets` or `credentials` as a word, even in a commit message, search pattern or exclude: `git commit -m "rotate secrets"` is withheld
 - output with a line like `Fixed in .env:3: text`, because it looks like a search result
 - names with `_sk-` and 16 or more characters after it, such as `data_sk-toggleable__content-label`; tool or skill names with a long piece starting with `token`, `secret` or `auth`
