@@ -5,7 +5,7 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const { spawnSync } = require("child_process");
-const { mergeWithDefaults, loadConfig, setConfigValue, DEFAULTS } = require("../dist/config.js");
+const { mergeWithDefaults, loadConfig, setConfigValue, assertValidPayload, DEFAULTS } = require("../dist/config.js");
 const { mkTemp, rmTemp } = require("./_setup.js");
 
 test("mergeWithDefaults returns defaults for non-object input", () => {
@@ -305,7 +305,7 @@ test("config-write with no argument prints usage and writes nothing", () => {
   });
 });
 
-for (const [label, payload, warmup] of [["a full wizard payload", FULL_PAYLOAD, 12], ["an empty object", "{}", DEFAULTS.warmupSessions]]) {
+for (const [label, payload, warmup] of [["a full wizard payload", FULL_PAYLOAD, 12], ["a payload with only the exclusion lists", '{"trace":{"exclude":{"agents":[],"projects":[],"sessions":[]}}}', DEFAULTS.warmupSessions]]) {
   test(`config-write saves ${label} over a broken file`, () => {
     withCustomConfig((root, file) => {
       fs.writeFileSync(file, TRAILING_COMMA, "utf8");
@@ -488,5 +488,111 @@ test("loadConfig still logs the real error for a file it cannot read", () => {
     fs.mkdirSync(file);
     loadConfig(root);
     assert.match(fs.readFileSync(path.join(root, "data", "hook-errors.log"), "utf8"), /load-config: EISDIR/);
+  });
+});
+
+const EXCLUDE = { agents: ["Explore"], projects: ["~/private"], sessions: ["abcdef12"] };
+const readExcludeOf = (root) => JSON.parse(fs.readFileSync(path.join(root, "config.jsonc"), "utf8")).trace?.exclude;
+
+test("config-set keeps the user's trace exclusions", () => {
+  const root = mkTemp("mm-excl-");
+  try {
+    fs.writeFileSync(path.join(root, "config.jsonc"), JSON.stringify({ trace: { exclude: EXCLUDE } }));
+    setConfigValue(root, "warmupSessions", "3");
+    assert.deepEqual(readExcludeOf(root), EXCLUDE);
+  } finally {
+    rmTemp(root);
+  }
+});
+
+test("a config without trace gets three empty exclusion lists, each its own copy", () => {
+  const empty = { agents: [], projects: [], sessions: [] };
+  const merged = mergeWithDefaults({});
+  assert.deepEqual(merged.trace.exclude, empty);
+  merged.trace.exclude.agents.push("x");
+  assert.deepEqual(DEFAULTS.trace.exclude, empty);
+  assert.deepEqual(mergeWithDefaults(null).trace.exclude, empty);
+});
+
+for (const [name, trace] of [
+  ["trace", []],
+  ["trace.exclude", { exclude: "Explore" }],
+  ["trace.exclude.agents", { exclude: { agents: "Explore" } }],
+  ["trace.exclude.projects", { exclude: { projects: ["  "] } }],
+  ["trace.exclude.sessions", { exclude: { sessions: [12345678] } }],
+  ["trace.exclude.agents", { exclude: { agents: Array(201).fill("a") } }],
+]) {
+  test(`a malformed ${name} is refused by config-set and config-write (${JSON.stringify(trace).slice(0, 50)})`, () => {
+    const root = mkTemp("mm-excl-");
+    try {
+      const file = path.join(root, "config.jsonc");
+      const before = JSON.stringify({ trace });
+      fs.writeFileSync(file, before);
+      const says = (err) => err.message.startsWith(`${name} in `);
+      assert.throws(() => setConfigValue(root, "warmupSessions", "3"), says);
+      assert.equal(fs.readFileSync(file, "utf8"), before);
+      assert.throws(() => assertValidPayload({ trace }), says);
+    } finally {
+      rmTemp(root);
+    }
+  });
+}
+
+test("200 exclusions are kept", () => {
+  const root = mkTemp("mm-excl-");
+  try {
+    const agents = Array.from({ length: 200 }, (_, i) => `a${i}`);
+    fs.writeFileSync(path.join(root, "config.jsonc"), JSON.stringify({ trace: { exclude: { agents } } }));
+    setConfigValue(root, "warmupSessions", "3");
+    assert.deepEqual(readExcludeOf(root).agents, agents);
+  } finally {
+    rmTemp(root);
+  }
+});
+
+for (const [name, exclude] of [
+  ["trace.exclude.projects", { projects: ["metamorph"] }],
+  ["trace.exclude.projects", { projects: ["/srv/*"] }],
+  ["trace.exclude.sessions", { sessions: ["abc"] }],
+  ["trace.exclude", { agent: ["Explore"] }],
+]) {
+  test(`H8, L10: ${JSON.stringify(exclude)} is refused, since it would hide nothing`, () => {
+    withCustomConfig((root, file) => {
+      const content = JSON.stringify({ trace: { exclude } });
+      fs.writeFileSync(file, content, "utf8");
+      assert.throws(() => setConfigValue(root, "warmupSessions", "3"), (err) => err.message.startsWith(`${name} in config.jsonc`));
+      assert.equal(fs.readFileSync(file, "utf8"), content);
+      const r = runCli(root, "config-write", content);
+      assert.equal(r.status, 1);
+      assert.ok(r.stderr.startsWith(`${name} in the config-write payload must be `), r.stderr);
+    });
+  });
+}
+
+test("M6: config-write keeps the exclusion lists a payload leaves out", () => {
+  withCustomConfig((root, file) => {
+    const write = (payload) => {
+      fs.writeFileSync(file, `// mine\n${JSON.stringify({ trace: { exclude: EXCLUDE } })}`, "utf8");
+      const r = runCli(root, "config-write", JSON.stringify(payload));
+      assert.equal(r.status, 0, r.stderr);
+      return readExcludeOf(root);
+    };
+    assert.deepEqual(write({ warmupSessions: 7 }), EXCLUDE);
+    assert.deepEqual(write({ trace: { exclude: { agents: ["Plan"] } } }), { ...EXCLUDE, agents: ["Plan"] });
+    assert.deepEqual(write({ trace: { exclude: { agents: [], projects: [], sessions: [] } } }), { agents: [], projects: [], sessions: [] });
+  });
+});
+
+test("M6: config-write does not replace exclusions it can't read", () => {
+  withCustomConfig((root, file) => {
+    for (const broken of ['{ "trace": { "exclude": { "agents": ["private-value"], } } }', '{ "trace": { "exclude": { "agents": "private-value" } } }']) {
+      fs.writeFileSync(file, broken, "utf8");
+      const r = runCli(root, "config-write", '{"warmupSessions":7}');
+      assert.equal(r.status, 1);
+      assert.match(r.stderr, /Nothing was written/);
+      assert.ok(!r.stderr.includes("private"));
+      assert.equal(fs.readFileSync(file, "utf8"), broken);
+      assert.equal(runCli(root, "config-write", FULL_PAYLOAD).status, 0, "a payload with all three lists replaces it");
+    }
   });
 });
