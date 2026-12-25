@@ -266,11 +266,13 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
         runId,
         timestamp: new Date().toISOString(),
         writtenChecksum: (0, security_js_1.sha256)(proposedContent),
-        ...(existed && { backupChecksum: (0, security_js_1.sha256)(currentBytes) }),
+        backupChecksum: existed ? (0, security_js_1.sha256)(currentBytes) : null,
     };
-    // The bytes on disk now, or null when there is no file
+    // The bytes on disk now; null when nothing is there, undefined for a link or anything but a file
     const readNow = () => {
         try {
+            if (!fs.lstatSync(confined).isFile())
+                return undefined;
             return fs.readFileSync(confined);
         }
         catch (err) {
@@ -327,7 +329,7 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
         return { ok: false, error: `Manifest update failed (${reason}); the write to ${confined} was undone.` };
     }
     // Manifest is durable: the superseded backups are no longer referenced
-    if (existingEntry && existingEntry.backupPath !== backupPath) {
+    if (existingEntry?.backupPath && existingEntry.backupPath !== backupPath) {
         const old = confineBackup(pluginRoot, existingEntry.backupPath);
         const stillUsed = Object.values(manifest.entries).some((e) => e.backupPath && confineBackup(pluginRoot, e.backupPath) === old);
         if (!stillUsed)

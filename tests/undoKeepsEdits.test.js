@@ -277,7 +277,7 @@ test("write: the record holds the checksum of the backup's bytes", (t) => {
 
 test("write: a new file has no backup checksum", (t) => {
   const home = setup(t, null);
-  assert.equal("backupChecksum" in Object.values(home.entries())[0], false);
+  assert.equal(Object.values(home.entries())[0].backupChecksum, null);
 });
 
 test("write: a record without a backup checksum stays valid", (t) => {
@@ -288,78 +288,156 @@ test("write: a record without a backup checksum stays valid", (t) => {
   home.write(home.file, OLD.replace("old text", "third text"));
   assert.equal(Object.values(home.entries())[0].backupChecksum, sha(Buffer.from(NEW)));
 });
-
-// The forward write: an edit saved between the last check and the replacement stops it.
+// The forward write: what was saved between the last check and the replacement stops it.
 const SECOND = OLD.replace("old text", "second text");
 
-for (const [name, before, change, expected] of [
-  ["an edit", NEW, 'fs.writeFileSync(FILE, "late edit\\n")', "late edit\n"],
-  ["a deletion", NEW, "fs.unlinkSync(FILE)", null],
-  ["a file made where there was none", null, 'fs.writeFileSync(FILE, "made late\\n")', "made late\n"],
+// metamorph writes `content` over the home's file, with `code` preloaded; returns writeWithBackup's result
+function writeAgain(home, code = "", content = SECOND) {
+  const preload = path.join(home.home, "preload.js");
+  fs.writeFileSync(preload, `const fs = require("fs");\nconst FILE = ${JSON.stringify(home.file)};\n${code}`);
+  const script = `
+    const [dist, file, content, data] = process.argv.slice(1);
+    const { writeWithBackup } = require(dist + "/rollback/writer.js");
+    const { loadConfig } = require(dist + "/config.js");
+    writeWithBackup(file, content, "r2", loadConfig(data), data).then((r) => console.log(JSON.stringify(r)));`;
+  const r = home.node(["-r", preload, "-e", script, DIST, home.file, content, home.data]);
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout);
+}
+
+// What is at the path, without following a link or needing read permission
+function look(file) {
+  let stat;
+  try { stat = fs.lstatSync(file); } catch { return null; }
+  if (stat.isSymbolicLink()) return ["link", fs.readlinkSync(file)];
+  if (!(stat.mode & 0o400)) return ["unreadable"];
+  return ["file", fs.readFileSync(file).toString("hex")];
+}
+const bytes = (b) => ["file", Buffer.from(b).toString("hex")];
+const write = (content) => `fs.writeFileSync(FILE, Buffer.from("${Buffer.from(content).toString("hex")}", "hex"))`;
+const linkTo = (target) => `fs.rmSync(FILE, { force: true }); fs.symlinkSync(${JSON.stringify(target)}, FILE)`;
+const FF = Buffer.concat([Buffer.from(NEW), Buffer.from([0xff])]);
+const FE = Buffer.concat([Buffer.from(NEW), Buffer.from([0xfe])]);
+const BOM = "\uFEFF" + NEW;
+
+// `current` is what is on disk when the second write starts (null: no file)
+for (const [name, current, change, expected] of [
+  ["an edit", NEW, () => write("late edit\n"), () => bytes("late edit\n")],
+  ["a deletion", NEW, () => "fs.unlinkSync(FILE)", () => null],
+  ["a file made where there was none", null, () => write("made late\n"), () => bytes("made late\n")],
+  ["a byte changed from FF to FE", FF, () => write(FE), () => bytes(FE)],
+  ["an added byte order mark", NEW, () => write(BOM), () => bytes(BOM)],
+  ["a link to the same bytes", NEW, (copy) => linkTo(copy), (copy) => ["link", copy]],
+  ["a link to nothing where there was no file", null, () => linkTo("/nowhere"), () => ["link", "/nowhere"]],
+  ["a file made unreadable", NEW, () => "fs.chmodSync(FILE, 0)", () => ["unreadable"]],
 ]) {
   test(`write: ${name} just before the file is replaced is kept`, (t) => {
     const home = setup(t);
-    if (before === null) fs.unlinkSync(home.file);
+    if (current === null) fs.unlinkSync(home.file);
+    else fs.writeFileSync(home.file, current);
+    const copy = path.join(home.home, "copy.md");
+    if (current !== null) fs.writeFileSync(copy, current);
     const entries = home.entries();
     const backups = home.backups();
-    const preload = path.join(home.home, "preload.js");
-    fs.writeFileSync(preload, `const fs = require("fs");\nconst FILE = ${JSON.stringify(home.file)};\n${atReplace(change)}`);
-    const script = `
-      const [dist, file, content, data] = process.argv.slice(1);
-      const { writeWithBackup } = require(dist + "/rollback/writer.js");
-      const { loadConfig } = require(dist + "/config.js");
-      writeWithBackup(file, content, "r2", loadConfig(data), data).then((r) => console.log(JSON.stringify(r)));`;
-    const r = home.node(["-r", preload, "-e", script, DIST, home.file, SECOND, home.data]);
-    assert.equal(r.status, 0, r.stderr);
-    const result = JSON.parse(r.stdout);
+    const result = writeAgain(home, atReplace(change(copy)));
     assert.equal(result.ok, false);
-    assert.match(result.error, /nothing was written/);
-    if (expected === null) assert.equal(fs.existsSync(home.file), false);
-    else assert.equal(fs.readFileSync(home.file, "utf8"), expected);
+    assert.match(result.error, /nothing was written|EACCES/);
+    assert.deepEqual(look(home.file), expected(copy));
     assert.deepEqual(home.entries(), entries);
     assert.deepEqual(home.backups(), backups);
     assert.deepEqual(fs.readdirSync(path.dirname(home.file)).filter((f) => f.endsWith(".tmp")), []);
   });
 }
-// The write could not be recorded, so it is taken back: but not over an edit made in the meantime.
+
+// The write could not be recorded. `then` runs as the record fails.
+const failRecord = (then) => `
+  const rename = fs.renameSync;
+  let failed = false;
+  fs.renameSync = (from, to) => {
+    if (String(to).endsWith("manifest.json")) { failed = true; ${then}; throw new Error("disk full"); }
+    rename(from, to);
+  };`;
+
 for (const [name, before] of [["a file there was", NEW], ["a new file", null]]) {
-    for (const edited of [false, true]) {
-        test(`write: a failed record on ${name}, ${edited ? "edited since: left as it is" : "untouched: taken back"}`, (t) => {
-            const home = setup(t);
-            if (before === null) fs.unlinkSync(home.file);
-            const entries = home.entries();
-            const backups = home.backups();
-            const preload = path.join(home.home, "preload.js");
-            fs.writeFileSync(preload, `const fs = require("fs");
-              const rename = fs.renameSync;
-              fs.renameSync = (from, to) => {
-                if (String(to).endsWith("manifest.json")) {
-                  ${edited ? `fs.writeFileSync(${JSON.stringify(home.file)}, "late edit\\n");` : ""}
-                  throw new Error("disk full");
-                }
-                rename(from, to);
-              };`);
-            const script = `
-              const [dist, file, content, data] = process.argv.slice(1);
-              const { writeWithBackup } = require(dist + "/rollback/writer.js");
-              const { loadConfig } = require(dist + "/config.js");
-              writeWithBackup(file, content, "r2", loadConfig(data), data).then((r) => console.log(JSON.stringify(r)));`;
-            const r = home.node(["-r", preload, "-e", script, DIST, home.file, SECOND, home.data]);
-            assert.equal(r.status, 0, r.stderr);
-            const result = JSON.parse(r.stdout);
-            assert.equal(result.ok, false);
-            assert.deepEqual(home.entries(), entries);
-            if (edited) {
-                assert.equal(fs.readFileSync(home.file, "utf8"), "late edit\n");
-                assert.match(result.error, /left as it is/);
-                if (before !== null) assert.ok(result.error.includes(home.backups().find((f) => !backups.includes(f))), result.error);
-                // the version from before this write is not thrown away
-                assert.equal(home.backups().length, backups.length + (before === null ? 0 : 1));
-            } else {
-                assert.equal(before === null ? fs.existsSync(home.file) : fs.readFileSync(home.file, "utf8"), before ?? false);
-                assert.match(result.error, /was undone/);
-                assert.deepEqual(home.backups(), backups);
-            }
-        });
-    }
+  test(`write: a failed record on ${name}, untouched: taken back`, (t) => {
+    const home = setup(t);
+    if (before === null) fs.unlinkSync(home.file);
+    const entries = home.entries();
+    const backups = home.backups();
+    const result = writeAgain(home, failRecord(""));
+    assert.equal(result.ok, false);
+    assert.match(result.error, /was undone/);
+    assert.deepEqual(look(home.file), before === null ? null : bytes(before));
+    assert.deepEqual(home.entries(), entries);
+    assert.deepEqual(home.backups(), backups);
+  });
 }
+
+// Changed since metamorph wrote it: left as it is, and the backup (which no record points to) is named.
+const MARK = SECOND.replace("second text", "\uFFFD");
+const RAW = Buffer.from(MARK).toString("hex").replace("efbfbd", "ff");
+for (const [name, before, change, expected, content] of [
+  ["a file there was, edited", NEW, () => write("late edit\n"), () => bytes("late edit\n")],
+  ["a new file, edited", null, () => write("late edit\n"), () => bytes("late edit\n")],
+  ["a byte order mark added", NEW, () => write("\uFEFF" + SECOND), () => bytes("\uFEFF" + SECOND)],
+  ["bytes that decode the same", NEW, () => write(Buffer.from(RAW, "hex")), () => bytes(Buffer.from(RAW, "hex")), MARK],
+  ["a file there was, now a link", NEW, (copy) => linkTo(copy), (copy) => ["link", copy]],
+  ["a new file, now a link", null, (copy) => linkTo(copy), (copy) => ["link", copy]],
+]) {
+  test(`write: a failed record, ${name}: left as it is`, (t) => {
+    const home = setup(t);
+    if (before === null) fs.unlinkSync(home.file);
+    const copy = path.join(home.home, "copy.md");
+    fs.writeFileSync(copy, content ?? SECOND);
+    const entries = home.entries();
+    const backups = home.backups();
+    const result = writeAgain(home, failRecord(change(copy)), content);
+    assert.equal(result.ok, false);
+    assert.match(result.error, /left as it is/);
+    assert.deepEqual(look(home.file), expected(copy));
+    assert.deepEqual(home.entries(), entries);
+    const kept = home.backups().filter((f) => !backups.includes(f));
+    assert.equal(kept.length, before === null ? 0 : 1);
+    if (before !== null) assert.ok(result.error.includes(kept[0]), result.error);
+  });
+}
+
+test("write: a failed record and a failed undo keep the backup and name it", (t) => {
+  const home = setup(t);
+  const backups = home.backups();
+  const result = writeAgain(home, `${failRecord("")}
+    const failing = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      if (failed && to === FILE) throw new Error("no room");
+      failing(from, to);
+    };`);
+  assert.match(result.error, /automatic undo failed.*no room/);
+  const kept = home.backups().filter((f) => !backups.includes(f));
+  assert.equal(kept.length, 1);
+  assert.ok(result.error.includes(kept[0]), result.error);
+});
+
+test("write: a file metamorph created can be written again", (t) => {
+  const home = setup(t, null);
+  const result = writeAgain(home);
+  assert.equal(result.ok, true, result.error);
+  assert.equal(fs.readFileSync(home.file, "utf8"), SECOND);
+  assert.equal(home.backups().length, 1);
+});
+
+test("write: a backup checksum of the wrong type does not set the history aside", (t) => {
+  const home = setup(t);
+  const manifest = JSON.parse(fs.readFileSync(home.manifestPath, "utf8"));
+  for (const entry of Object.values(manifest.entries)) entry.backupChecksum = 5;
+  fs.writeFileSync(home.manifestPath, JSON.stringify(manifest));
+  const other = path.join(path.dirname(home.file), "b.md");
+  home.write(other, NEW);
+  assert.equal(Object.keys(home.entries()).length, 2);
+});
+
+test("improve-approve says why it failed", (t) => {
+  const home = setup(t);
+  const r = home.run("improve-approve", "nosuchid");
+  assert.equal(r.status, 1);
+  assert.notEqual(r.stderr.trim(), "", r.stdout);
+});
