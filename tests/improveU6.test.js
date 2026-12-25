@@ -760,3 +760,27 @@ test("rollback restores a backup holding non-UTF-8 bytes byte for byte", async (
     assert.ok(fs.readFileSync(project.target).equals(raw));
   } finally { rmTemp(pluginRoot); project.restore(); }
 });
+
+test("improve-approve: a save just before the file is replaced is refused and reported", async () => {
+  const fx = fixture(`${FM}old tail sentence\n`);
+  try {
+    const { id, ctx } = await prepare(fx);
+    writePatch(ctx, id, [{ old: "old tail sentence", new: "new tail sentence" }]);
+    await quiet(() => improver.reviewImprovement(fx.pluginRoot, fx.claudeRoot, id));
+    // fsync of the temp file is the last step before the rename over the target
+    const preload = path.join(fx.home, "preload.js");
+    fs.writeFileSync(preload, `const fs = require("fs");
+      const file = ${JSON.stringify(fx.target)};
+      const fsync = fs.fsyncSync;
+      fs.fsyncSync = (fd) => {
+        fsync(fd);
+        if (fs.readdirSync(require("path").dirname(file)).some((f) => f.endsWith(".tmp"))) fs.writeFileSync(file, "late edit\\n");
+      };`);
+    const env = { ...process.env, CLAUDE_PLUGIN_ROOT: fx.pluginRoot, CLAUDE_PLUGIN_DATA: fx.pluginRoot };
+    const r = spawnSync(process.execPath, ["-r", preload, path.join(REPO, "dist", "index.js"), "improve-approve", id], { env, encoding: "utf8" });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /nothing was written/);
+    assert.equal(fs.readFileSync(fx.target, "utf8"), "late edit\n");
+    assert.ok(fs.existsSync(recPath(fx, id)), "the suggestion is kept");
+  } finally { fx.cleanup(); }
+});

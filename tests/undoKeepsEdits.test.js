@@ -579,6 +579,8 @@ for (const [name, before, change, expected, content] of [
   ["bytes that decode the same", NEW, () => write(Buffer.from(RAW, "hex")), () => bytes(Buffer.from(RAW, "hex")), MARK],
   ["a file there was, now a link", NEW, (copy) => linkTo(copy), (copy) => ["link", copy]],
   ["a new file, now a link", null, (copy) => linkTo(copy), (copy) => ["link", copy]],
+  ["a file there was, deleted", NEW, () => "fs.unlinkSync(FILE)", () => null],
+  ["a new file, deleted", null, () => "fs.unlinkSync(FILE)", () => null],
 ]) {
   test(`write: a failed record, ${name}: left as it is`, (t) => {
     const home = setup(t);
@@ -594,7 +596,9 @@ for (const [name, before, change, expected, content] of [
     assert.deepEqual(home.entries(), entries);
     const kept = home.backups().filter((f) => !backups.includes(f));
     assert.equal(kept.length, before === null ? 0 : 1);
-    if (before !== null) assert.ok(result.error.includes(kept[0]), result.error);
+    // advice to delete or restore would destroy what the user just saved
+    assert.doesNotMatch(result.error, /delete|restore/i);
+    if (before !== null) assert.ok(result.error.includes(`version from before metamorph's change is in backup ${kept[0]}`), result.error);
   });
 }
 
@@ -610,7 +614,21 @@ test("write: a failed record and a failed undo keep the backup and name it", (t)
   assert.match(result.error, /automatic undo failed.*no room/);
   const kept = home.backups().filter((f) => !backups.includes(f));
   assert.equal(kept.length, 1);
-  assert.ok(result.error.includes(kept[0]), result.error);
+  assert.ok(result.error.includes(`Restore manually from backup ${kept[0]}`), result.error);
+});
+
+test("write: a link that leads nowhere is named as that", (t) => {
+  const home = setup(t);
+  fs.unlinkSync(home.file);
+  fs.symlinkSync("/nowhere", home.file);
+  const entries = home.entries();
+  const backups = home.backups();
+  const result = writeAgain(home);
+  assert.equal(result.ok, false);
+  assert.match(result.error, /link that leads nowhere/);
+  assert.deepEqual(look(home.file), ["link", "/nowhere"]);
+  assert.deepEqual(home.entries(), entries);
+  assert.deepEqual(home.backups(), backups);
 });
 
 test("write: a file metamorph created can be written again", (t) => {
