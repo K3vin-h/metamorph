@@ -297,4 +297,4 @@ function presentName(name) {
         : presentTitle(String(name).replaceAll("__", PIECE_END)).replaceAll(PIECE_END, "__");
 }
 
-module.exports = { MAX_NAME_LENGTH, presentName, loadPrivacy, decide, isDeniedPath, isPartDenied, crossesSplit, shellGuard, present, presentTitle };
+module.exports = { MAX_NAME_LENGTH, presentName, readConfig, loadPrivacy, decide, isDeniedPath, isPartDenied, crossesSplit, shellGuard, present, presentTitle };

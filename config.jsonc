@@ -16,6 +16,7 @@
     "trackCursor": true,
     "trackCodex": true
   },
+  // metamorph never edits CLAUDE.md, settings or hooks. "claudeMd" still loads from old files and does nothing.
   "write": {
     "targets": {
       "agents": true,
@@ -45,5 +46,13 @@
     "skipNeverInvoked": true,
     "minScore": 30,
     "minInvocations": 1
+  },
+  // What to hide from the trace (not applied by the page yet): agent types or IDs, project folders, session IDs (8 or more characters)
+  "trace": {
+    "exclude": {
+      "agents": [],
+      "projects": [],
+      "sessions": []
+    }
   }
 }

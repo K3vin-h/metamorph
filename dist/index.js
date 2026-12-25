@@ -61,14 +61,14 @@ async function runSessionEnd() {
 }
 async function runConfigSet(key, value) {
     const { setConfigValue } = await Promise.resolve().then(() => __importStar(require("./config.js")));
-    setConfigValue(DATA_ROOT, key, value);
+    setConfigValue(DATA_ROOT, key, value, PLUGIN_ROOT);
     console.log(`Set ${key} = ${value}`);
 }
 async function runConfigWrite(json) {
     if (json.length > 64 * 1024) {
         throw new Error("config-write payload too large (max 64KB)");
     }
-    const { writeConfig, mergeWithDefaults, assertValidPayload } = await Promise.resolve().then(() => __importStar(require("./config.js")));
+    const { writeConfig, mergeWithDefaults, assertValidPayload, keepExclusions } = await Promise.resolve().then(() => __importStar(require("./config.js")));
     let parsed;
     try {
         parsed = JSON.parse(json);
@@ -77,7 +77,7 @@ async function runConfigWrite(json) {
         throw new Error("Invalid JSON for config-write");
     }
     assertValidPayload(parsed);
-    const validated = mergeWithDefaults(parsed);
+    const validated = mergeWithDefaults(keepExclusions(DATA_ROOT, PLUGIN_ROOT, parsed));
     writeConfig(DATA_ROOT, validated);
     console.log("Config saved.");
 }
