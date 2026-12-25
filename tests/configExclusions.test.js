@@ -9,10 +9,14 @@ const { ID, world } = require("./_limitsWorld.js");
 
 const EXCLUDE = { agents: ["Explore"], projects: ["~/private"], sessions: ["abcdef12"] };
 const NONE = { agents: [], projects: [], sessions: [] };
-const run = (w, ...args) => spawnSync(process.execPath, [path.join(__dirname, "..", "dist", "index.js"), ...args], {
-    env: { ...process.env, CLAUDE_PLUGIN_ROOT: w.at("plugin"), CLAUDE_PLUGIN_DATA: w.at("data"), HOME: w.at("home"), CLAUDE_CONFIG_DIR: "" },
-    encoding: "utf8",
-});
+// The program runs from the world's plugin folder: it takes no other folder as the plugin's.
+const run = (w, ...args) => {
+    fs.cpSync(path.join(__dirname, "..", "dist"), w.at("plugin/dist"), { recursive: true });
+    return spawnSync(process.execPath, [w.at("plugin/dist/index.js"), ...args], {
+        env: { ...process.env, CLAUDE_PLUGIN_ROOT: w.at("plugin"), CLAUDE_PLUGIN_DATA: w.at("data"), HOME: w.at("home"), CLAUDE_CONFIG_DIR: "" },
+        encoding: "utf8",
+    });
+};
 const saved = (w) => JSON.parse(fs.readFileSync(w.at("data/config.jsonc"), "utf8"));
 const hides = (w) => w.load().excludesAgent({ id: "a1", type: "Explore" }) && w.load().excludesSession({ id: "abcdef12-0", folder: w.at("repo") });
 // The copy of the plugin's config that metamorph makes on its first run is long done.
