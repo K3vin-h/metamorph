@@ -6,8 +6,6 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 const { mkTemp, rmTemp } = require("./_setup.js");
 const { loadConfig, setConfigValue, mergeWithDefaults, DEFAULTS } = require("../dist/config.js");
-const { symlinkPlugin } = require("../dist/setup/symlinkPlugin.js");
-const { runSetupCodex } = require("../dist/setup/setupCodex.js");
 const { resolveDataRoot, ensurePersistentData } = require("../dist/runtime.js");
 const { logHookError } = require("../dist/hookErrors.js");
 
@@ -67,65 +65,6 @@ test("config: cursorRoot/codexRoot outside the home dir are dropped", () => {
     });
   } finally {
     rmTemp(home);
-  }
-});
-
-test("symlinkPlugin replaces a dangling symlink", () => {
-  const dir = mkTemp("mm-link-");
-  try {
-    const target = path.join(dir, "link");
-    fs.symlinkSync(path.join(dir, "gone"), target);
-    const plugin = path.join(dir, "plugin");
-    fs.mkdirSync(plugin);
-    symlinkPlugin(plugin, target);
-    assert.equal(fs.realpathSync(target), fs.realpathSync(plugin));
-  } finally {
-    rmTemp(dir);
-  }
-});
-
-test("symlinkPlugin refuses to delete a real directory", () => {
-  const dir = mkTemp("mm-link-");
-  try {
-    const target = path.join(dir, "real");
-    fs.mkdirSync(target);
-    fs.writeFileSync(path.join(target, "keep.txt"), "x");
-    assert.throws(() => symlinkPlugin(dir, target), /not a symlink/i);
-    assert.ok(fs.existsSync(path.join(target, "keep.txt")));
-  } finally {
-    rmTemp(dir);
-  }
-});
-
-test("setupCodex keeps a corrupt marketplace.json, backs it up, and aborts", () => {
-  const home = mkTemp("mm-home-");
-  const plugin = mkTemp("mm-plug-");
-  try {
-    const dir = path.join(home, ".agents", "plugins");
-    fs.mkdirSync(dir, { recursive: true });
-    const mp = path.join(dir, "marketplace.json");
-    fs.writeFileSync(mp, "{ broken", "utf8");
-    withHome(home, () => assert.throws(() => runSetupCodex(plugin), /marketplace\.json/));
-    assert.equal(fs.readFileSync(mp, "utf8"), "{ broken");
-    assert.ok(fs.readdirSync(dir).some((f) => f.startsWith("marketplace.json.bak-")));
-  } finally {
-    rmTemp(home);
-    rmTemp(plugin);
-  }
-});
-
-test("setupCodex rejects a marketplace.json with the wrong shape", () => {
-  const home = mkTemp("mm-home-");
-  const plugin = mkTemp("mm-plug-");
-  try {
-    const dir = path.join(home, ".agents", "plugins");
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, "marketplace.json"), '{"plugins":"nope"}', "utf8");
-    withHome(home, () => assert.throws(() => runSetupCodex(plugin), /marketplace\.json/));
-    assert.equal(fs.readFileSync(path.join(dir, "marketplace.json"), "utf8"), '{"plugins":"nope"}');
-  } finally {
-    rmTemp(home);
-    rmTemp(plugin);
   }
 });
 
@@ -198,21 +137,4 @@ test("config-write error does not echo the payload", () => {
   } finally {
     rmTemp(root);
   }
-});
-
-function runSession(input) {
-  const env = { ...process.env };
-  delete env.CLAUDE_SESSION_ID;
-  delete env.CURSOR_TRANSCRIPT_PATH;
-  const code = `console.log(require(${JSON.stringify(path.join(__dirname, "..", "dist", "sessionId.js"))}).resolveSessionId())`;
-  return spawnSync(process.execPath, ["-e", code], { input, env, encoding: "utf8", timeout: 10000 }).stdout.trim();
-}
-
-test("resolveSessionId reads session_id from stdin JSON", () => {
-  assert.equal(runSession('{"session_id":"abc-123"}'), "abc-123");
-});
-
-test("resolveSessionId falls back on empty or oversized stdin", () => {
-  assert.match(runSession(""), /^session-\d+$/);
-  assert.match(runSession('{"session_id":"x","pad":"' + "a".repeat(200000) + '"}'), /^session-\d+$/);
 });

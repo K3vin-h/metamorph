@@ -10,7 +10,7 @@ const REPO = path.join(__dirname, "..");
 const SCRIPT = path.join(REPO, "scripts", "validate-manifests.mjs");
 
 function copyFixture(dest) {
-  for (const rel of ["package.json", "config.jsonc", ".claude-plugin", ".codex-plugin", ".cursor-plugin", "hooks", "codex-skills", "commands"]) {
+  for (const rel of ["package.json", "config.jsonc", ".claude-plugin", "hooks"]) {
     fs.cpSync(path.join(REPO, rel), path.join(dest, rel), { recursive: true });
   }
 }
@@ -31,7 +31,7 @@ test("validate-manifests fails on mismatched versions", () => {
   const root = mkTemp("mm-vm-");
   try {
     copyFixture(root);
-    const p = path.join(root, ".codex-plugin", "plugin.json");
+    const p = path.join(root, ".claude-plugin", "plugin.json");
     const m = JSON.parse(fs.readFileSync(p, "utf8"));
     m.version = "0.0.0";
     fs.writeFileSync(p, JSON.stringify(m));
@@ -47,7 +47,7 @@ test("validate-manifests fails when a referenced path is missing", () => {
   const root = mkTemp("mm-vm-");
   try {
     copyFixture(root);
-    fs.rmSync(path.join(root, "codex-skills"), { recursive: true });
+    fs.rmSync(path.join(root, "hooks", "register.tsx"));
     const res = run(root);
     assert.notEqual(res.status, 0);
     assert.match(res.stderr, /missing path/);

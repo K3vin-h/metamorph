@@ -6,7 +6,8 @@ const path = require("path");
 const { writeWithBackup, readManifest } = require("../dist/rollback/writer.js");
 const { rollbackFile, rollbackList, rollbackRun } = require("../dist/rollback/rollback.js");
 const { atomicWrite } = require("../dist/atomicWrite.js");
-const { mkTemp, rmTemp, setupProjectClaudeMd, CLAUDEMD_CFG, mkPluginRoot } = require("./_setup.js");
+const { sha256 } = require("../dist/security.js");
+const { mkTemp, rmTemp, setupAgent, CLAUDEMD_CFG, mkPluginRoot } = require("./_setup.js");
 
 function walk(dir) {
   const out = [];
@@ -20,7 +21,7 @@ function walk(dir) {
 const baks = (root) => walk(path.join(root, "backups")).filter((p) => p.endsWith(".metamorph-bak"));
 
 async function withEnv(fn) {
-  const project = setupProjectClaudeMd("ORIGINAL\n");
+  const project = setupAgent("ORIGINAL\n");
   const pluginRoot = mkPluginRoot();
   try {
     await fn(project, pluginRoot);
@@ -109,16 +110,16 @@ test("rollback refuses a tampered manifest whose backupPath points outside backu
 
 test("writing over a legacy-keyed entry migrates it to the new key", async () => {
   await withEnv(async (project, pluginRoot) => {
-    const dir = path.join(pluginRoot, "backups", ".claude");
+    const dir = path.join(pluginRoot, "backups");
     fs.mkdirSync(dir, { recursive: true });
-    const bak = path.join(dir, "CLAUDE.md.metamorph-bak");
+    const bak = path.join(dir, `${project.target}.metamorph-bak`);
+    fs.mkdirSync(path.dirname(bak), { recursive: true });
     fs.writeFileSync(bak, "OLD\n");
     const entry = { originalPath: project.target, backupPath: bak, runId: "r0", timestamp: "2020-01-01T00:00:00Z", writtenChecksum: "x" };
-    fs.writeFileSync(path.join(pluginRoot, "backups", "manifest.json"), JSON.stringify({ entries: { [project.relPath]: entry } }));
+    fs.writeFileSync(path.join(pluginRoot, "backups", "manifest.json"), JSON.stringify({ entries: { [project.target]: entry } }));
     assert.ok((await writeWithBackup(project.target, "NEW\n", "run-1", CLAUDEMD_CFG, pluginRoot)).ok);
     const keys = Object.keys(readManifest(pluginRoot).entries);
-    assert.equal(keys.length, 1);
-    assert.ok(keys[0].startsWith("project-"));
+    assert.deepEqual(keys, [project.relPath]);
   });
 });
 
@@ -128,10 +129,14 @@ test("rollbackFile picks the newest entry when several share an originalPath, an
     fs.mkdirSync(dir, { recursive: true });
     const mk = (name, body, ts) => {
       const p = path.join(dir, name + ".metamorph-bak");
+      fs.mkdirSync(path.dirname(p), { recursive: true });
       fs.writeFileSync(p, body);
-      return { originalPath: project.target, backupPath: p, runId: name, timestamp: ts, writtenChecksum: "x" };
+      return { originalPath: project.target, backupPath: p, runId: name, timestamp: ts, writtenChecksum: sha256(fs.readFileSync(project.target)) };
     };
-    const manifest = { entries: { a: mk("a", "OLDER\n", "2020-01-01T00:00:00Z"), b: mk("b", "NEWEST\n", "2024-01-01T00:00:00Z") } };
+    const manifest = { entries: {
+      [project.relPath]: mk(project.relPath, "OLDER\n", "2020-01-01T00:00:00Z"),
+      [project.target]: mk(project.target, "NEWEST\n", "2024-01-01T00:00:00Z"),
+    } };
     fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(manifest));
     const link = path.join(project.projectRoot, "link.md");
     fs.symlinkSync(project.target, link);
@@ -233,7 +238,7 @@ test("writeWithBackup never follows a symlink planted at the old predictable tem
 });
 
 test("writeWithBackup aborts when the existing target is a directory (EISDIR)", async () => {
-  const project = setupProjectClaudeMd();
+  const project = setupAgent();
   const pluginRoot = mkPluginRoot();
   try {
     fs.mkdirSync(project.target);
@@ -258,42 +263,15 @@ test("writeWithBackup aborts on an unreadable file and leaves it untouched", { s
   });
 });
 
-test("two projects' .claude/CLAUDE.md get independent manifest entries and backups", async () => {
-  const pluginRoot = mkPluginRoot();
-  const a = setupProjectClaudeMd("AAA\n");
-  const prev = process.env.CLAUDE_PROJECT_DIR;
-  let b;
-  try {
-    assert.ok((await writeWithBackup(a.target, "A2\n", "run-a", CLAUDEMD_CFG, pluginRoot)).ok);
-    b = setupProjectClaudeMd("BBB\n");
-    assert.ok((await writeWithBackup(b.target, "B2\n", "run-b", CLAUDEMD_CFG, pluginRoot)).ok);
-    const entries = Object.values(readManifest(pluginRoot).entries);
-    assert.equal(entries.length, 2);
-    assert.notEqual(entries[0].backupPath, entries[1].backupPath);
-    process.env.CLAUDE_PROJECT_DIR = b.projectRoot;
-    assert.ok((await rollbackFile(pluginRoot, b.target)).ok);
-    assert.equal(fs.readFileSync(b.target, "utf8"), "BBB\n");
-    process.env.CLAUDE_PROJECT_DIR = a.projectRoot;
-    assert.ok((await rollbackFile(pluginRoot, a.target)).ok);
-    assert.equal(fs.readFileSync(a.target, "utf8"), "AAA\n");
-  } finally {
-    if (prev === undefined) delete process.env.CLAUDE_PROJECT_DIR;
-    else process.env.CLAUDE_PROJECT_DIR = prev;
-    if (b) b.restore();
-    a.restore();
-    rmTemp(pluginRoot);
-  }
-});
-
-test("legacy manifest entries (project-relative key, no `existed`) still list and restore", async () => {
+test("legacy manifest entries (relative key, no `existed`) still list and restore", async () => {
   await withEnv(async (project, pluginRoot) => {
-    const backupPath = path.join(pluginRoot, "backups", ".claude", "CLAUDE.md.metamorph-bak");
+    const backupPath = path.join(pluginRoot, "backups", `${project.relPath}.metamorph-bak`);
     fs.mkdirSync(path.dirname(backupPath), { recursive: true });
     fs.writeFileSync(backupPath, "OLD\n");
     fs.writeFileSync(project.target, "NEWER\n");
-    const manifest = { entries: { [project.relPath]: { originalPath: project.target, backupPath, runId: "r", timestamp: "t", writtenChecksum: "x" } } };
+    const manifest = { entries: { [project.relPath]: { originalPath: project.target, backupPath, runId: "r", timestamp: "t", writtenChecksum: sha256(fs.readFileSync(project.target)) } } };
     fs.writeFileSync(path.join(pluginRoot, "backups", "manifest.json"), JSON.stringify(manifest));
-    assert.match(rollbackList(pluginRoot), /CLAUDE\.md/);
+    assert.match(rollbackList(pluginRoot), /a\.md/);
     assert.ok((await rollbackFile(pluginRoot, project.relPath)).ok);
     assert.equal(fs.readFileSync(project.target, "utf8"), "OLD\n");
   });
@@ -312,7 +290,7 @@ test("an existing empty file is backed up and restorable", async () => {
 });
 
 test("a first write of a missing file stays a NEW FILE entry", async () => {
-  const project = setupProjectClaudeMd();
+  const project = setupAgent();
   const pluginRoot = mkPluginRoot();
   try {
     assert.ok((await writeWithBackup(project.target, "FRESH\n", "run-1", CLAUDEMD_CFG, pluginRoot)).ok);
@@ -360,13 +338,17 @@ test("rollbackFile orders by timestamp with a missing timestamp treated as oldes
     fs.mkdirSync(dir, { recursive: true });
     const mk = (name, body, ts) => {
       const p = path.join(dir, name + ".metamorph-bak");
+      fs.mkdirSync(path.dirname(p), { recursive: true });
       fs.writeFileSync(p, body);
-      const e = { originalPath: project.target, backupPath: p, runId: name, writtenChecksum: "x" };
+      const e = { originalPath: project.target, backupPath: p, runId: name, writtenChecksum: sha256(fs.readFileSync(project.target)) };
       if (ts) e.timestamp = ts;
       return e;
     };
     // missing-timestamp entry listed FIRST so a NaN comparator would leave it first
-    const manifest = { entries: { undated: mk("undated", "UNDATED\n"), dated: mk("dated", "DATED\n", "2024-01-01T00:00:00Z") } };
+    const manifest = { entries: {
+      [project.relPath]: mk(project.relPath, "UNDATED\n"),
+      [project.target]: mk(project.target, "DATED\n", "2024-01-01T00:00:00Z"),
+    } };
     fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(manifest));
     assert.ok((await rollbackFile(pluginRoot, project.target)).ok);
     assert.equal(fs.readFileSync(project.target, "utf8"), "DATED\n");

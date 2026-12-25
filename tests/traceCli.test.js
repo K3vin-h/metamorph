@@ -128,7 +128,7 @@ for (const signal of ["SIGTERM", "SIGINT"]) {
     });
 }
 
-test("findings read the saved history and leave it as it was", { timeout: 20000 }, async () => {
+test("findings ignore a v1 saved history and leave it as it was", { timeout: 20000 }, async () => {
     const box = sandbox();
     let child;
     try {
@@ -145,9 +145,9 @@ test("findings read the saved history and leave it as it was", { timeout: 20000 
         const res = await fetch(`http://127.0.0.1:${port}/api/findings`, { headers: { Authorization: `Bearer ${token}` } });
         const { data } = await res.json();
         const tools = data.findings.find((c) => c.id === "tools");
-        assert.equal(tools.items.find((i) => i.name === "WebFetch").note, "used in 1 other saved session");
+        assert.equal(tools.items.find((i) => i.name === "WebFetch").note, null);
         assert.equal(data.findings.find((c) => c.id === "skills").more, 15);
-        assert.deepEqual(data.notChecked, []);
+        assert.deepEqual(data.notChecked, ["Other sessions: no saved history of them could be read."]);
         assert.equal(fs.readFileSync(profile, "utf8"), saved);
         assert.deepEqual(listing(box.root), before);
     }
@@ -341,5 +341,18 @@ test("settings: a broken link or a link loop stops startup with the usual messag
         finally {
             rmTemp(box.root);
         }
+    }
+});
+
+test("usage names the script by its full path", () => {
+    const box = sandbox();
+    try {
+        const usage = `Usage: node "${ENTRY}" trace <session-id | path> [--port N]`;
+        for (const args of [[], ["--nope"]])
+            assert.ok(spawnSync(process.execPath, [ENTRY, "trace", ...args], { env: box.env, encoding: "utf8" }).stderr.includes(usage));
+        assert.throws(() => require("../dist/trace/findSession.js").findSession(undefined, box.root), { message: usage });
+    }
+    finally {
+        rmTemp(box.root);
     }
 });

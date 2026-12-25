@@ -393,7 +393,7 @@ test("migration does not copy settings through a dangling config.jsonc link", ()
       fs.mkdirSync(plugin);
       fs.rmSync(target);
       fs.writeFileSync(path.join(plugin, "config.jsonc"), CUSTOM_LISTS, "utf8");
-      const r = spawnSync(process.execPath, [path.join(__dirname, "..", "dist", "index.js"), "feedback-list"], {
+      const r = spawnSync(process.execPath, [path.join(__dirname, "..", "dist", "index.js"), "improve-list"], {
         env: { ...process.env, CLAUDE_PLUGIN_ROOT: plugin, CLAUDE_PLUGIN_DATA: data, HOME: data },
         encoding: "utf8",
       });

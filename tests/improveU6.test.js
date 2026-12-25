@@ -1,12 +1,13 @@
 "use strict";
-// U6: patch-based improve lifecycle (prepare -> propose -> review -> approve), host-aware targets,
-// dead-section selection, `paths` subcommand and the shared proposal contract docs.
+// U6: patch-based improve lifecycle (propose -> review -> approve), host-aware targets,
+// `paths` subcommand and the proposal contract doc.
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
+const crypto = require("crypto");
 const improver = require("../dist/improve/improver.js");
 const { mkTemp, rmTemp, mkPluginRoot } = require("./_setup.js");
 
@@ -50,11 +51,19 @@ function fixture(content, profileOver) {
   };
 }
 
-async function prepare(fx) {
-  const res = await improver.prepareImprove(fx.pluginRoot, fx.claudeRoot, SKILL_ID);
-  assert.equal(res.skipped.length, 0, JSON.stringify(res.skipped));
-  const p = res.prepared[0];
-  return { id: `${p.runId}-${SKILL_ID}`, ctx: JSON.parse(fs.readFileSync(p.contextPath, "utf8")), p };
+const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
+
+// Writes the record the v1 prepare step wrote (analysis.json comes from fixture()).
+function prepare(fx) {
+  const runId = `run-${Date.now()}-${crypto.randomBytes(6).toString("hex")}`;
+  const id = `${runId}-${SKILL_ID}`;
+  const recordPath = path.join(fx.pluginRoot, "suggestions", `${id}.record.json`);
+  fs.mkdirSync(path.dirname(recordPath), { recursive: true });
+  fs.writeFileSync(recordPath, JSON.stringify({
+    suggestionId: id, target: SKILL_ID, host: "claude", targetPath: fs.realpathSync(fx.target),
+    baseHash: sha(fs.readFileSync(fx.target)), createdAt: new Date().toISOString(), runId,
+  }));
+  return { id, recordPath, ctx: { patchPath: path.join(fx.pluginRoot, "data", `patch-${id}.json`) } };
 }
 
 function writePatch(ctx, id, edits, over = {}) {
@@ -154,7 +163,7 @@ test("stale target (edited after prepare) is rejected", async () => {
     writePatch(ctx, id, [{ old: "body", new: "better body" }]);
     await quiet(() => improver.reviewImprovement(fx.pluginRoot, fx.claudeRoot, id));
     fs.writeFileSync(fx.target, `${FM}body edited meanwhile\n`, "utf8");
-    await assert.rejects(() => improver.approveImprovement(fx.pluginRoot, fx.claudeRoot, id), /changed since.*prepared.*re-run prepare/i);
+    await assert.rejects(() => improver.approveImprovement(fx.pluginRoot, fx.claudeRoot, id), /changed since.*prepared; new suggestions are not available in this version\./);
     assert.equal(fs.readFileSync(fx.target, "utf8"), `${FM}body edited meanwhile\n`);
   } finally { fx.cleanup(); }
 });
@@ -180,20 +189,6 @@ test("approval without a review step is rejected", async () => {
   } finally { fx.cleanup(); }
 });
 
-test("prepare records host, absolute confined targetPath and baseHash", async () => {
-  const fx = fixture(`${FM}body\n`);
-  try {
-    const { id, p } = await prepare(fx);
-    const rec = JSON.parse(fs.readFileSync(p.recordPath, "utf8"));
-    assert.equal(rec.suggestionId, id);
-    assert.equal(rec.target, SKILL_ID);
-    assert.equal(rec.host, "claude");
-    assert.equal(rec.targetPath, fs.realpathSync(fx.target));
-    assert.match(rec.baseHash, /^[0-9a-f]{64}$/);
-    assert.ok(!Number.isNaN(Date.parse(rec.createdAt)));
-  } finally { fx.cleanup(); }
-});
-
 for (const host of ["cursor", "codex"]) {
   test(`${host}-host target resolves to its absPath and a write outside allowed roots is refused`, async () => {
     const fx = fixture(`${FM}body\n`);
@@ -210,16 +205,11 @@ for (const host of ["cursor", "codex"]) {
       assert.equal(resolved.absolutePath, abs);
       assert.equal(resolved.host, host);
 
-      const res = await improver.prepareImprove(fx.pluginRoot, fx.claudeRoot, SKILL_ID);
-      assert.equal(res.prepared.length, 0);
-      assert.match(res.skipped[0].reason, /outside allowed directories/);
-
       // Hand-built record pointing at the host path: approval must still refuse (writer enforces roots).
       const id = "run-1-2-" + SKILL_ID;
       const sdir = path.join(fx.pluginRoot, "suggestions");
       fs.mkdirSync(sdir, { recursive: true });
       const patchPath = path.join(fx.pluginRoot, "data", `patch-${id}.json`);
-      const crypto = require("crypto");
       const baseHash = crypto.createHash("sha256").update(`${FM}body\n`, "utf8").digest("hex");
       fs.writeFileSync(path.join(sdir, `${id}.record.json`), JSON.stringify({
         suggestionId: id, target: SKILL_ID, host, targetPath: abs, baseHash, createdAt: new Date().toISOString(),
@@ -231,15 +221,6 @@ for (const host of ["cursor", "codex"]) {
     } finally { fx.cleanup(); }
   });
 }
-
-test("dead-section flags as the scorer emits them (low confidence) are selected, capped at 2", () => {
-  const flag = (section) => ({ type: "dead-section", section, confidence: "low", evidence: "no-evidence" });
-  const profile = baseProfile({
-    flags: [flag("A"), flag("B"), flag("C"), { type: "low-confidence-dead-section", section: "D", confidence: "low" }],
-    flaggedSectionText: { A: "a", B: "b", C: "c", D: "d" },
-  });
-  assert.deepStrictEqual(improver.selectFlaggedSections(profile), ["A", "B"]);
-});
 
 test("paths subcommand prints the resolved roots as JSON", () => {
   const home = mkTemp("mm-u6-paths-home-");
@@ -253,38 +234,11 @@ test("paths subcommand prints the resolved roots as JSON", () => {
     assert.equal(out.pluginRoot, plugin);
     assert.equal(out.dataRoot, plugin);
     assert.equal(out.claudeRoot, path.join(home, ".claude"));
-    assert.equal(out.cursorRoot, path.join(home, ".cursor"));
-    assert.equal(out.codexRoot, path.join(home, ".codex"));
     assert.equal(out.suggestionsDir, path.join(plugin, "suggestions"));
-    assert.equal(out.reportPath, path.join(plugin, "report.md"));
   } finally { rmTemp(home); rmTemp(plugin); }
 });
 
-test("agent and Codex skill both reference the proposal contract and its required fields", () => {
-  for (const rel of ["agents/metamorph-diff.md", "codex-skills/metamorph/SKILL.md"]) {
-    const text = fs.readFileSync(path.join(REPO, rel), "utf8");
-    assert.ok(text.includes("docs/proposal-contract.md"), `${rel} must reference docs/proposal-contract.md`);
-    for (const field of ["suggestionId", "target", "edits", "old", "new"]) {
-      assert.ok(text.includes(field), `${rel} must mention ${field}`);
-    }
-  }
-  assert.ok(fs.existsSync(path.join(REPO, "docs", "proposal-contract.md")));
-});
-
-test("commands no longer re-implement root resolution in shell and use the right prepare command", () => {
-  const cmd = fs.readFileSync(path.join(REPO, "commands", "metamorph.md"), "utf8");
-  assert.ok(cmd.includes("dist/index.js\" paths") || cmd.includes("dist/index.js` paths"));
-  assert.ok(!/prepare-improve-batch <id>/.test(cmd), "direct mode must not use batch without --force");
-  for (const f of fs.readdirSync(path.join(REPO, "commands"))) {
-    const t = fs.readFileSync(path.join(REPO, "commands", f), "utf8");
-    assert.ok(!t.includes("CLAUDE_PLUGIN_DATA:-"), `${f} still resolves the data root in shell`);
-  }
-});
-
 // ---- Security review round: forged records, diff fidelity, byte exactness ----
-const crypto = require("crypto");
-const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
-
 function addSkill(fx, id, content) {
   const rel = path.join("skills", id, "SKILL.md");
   const abs = path.join(fx.claudeRoot, rel);
@@ -385,14 +339,10 @@ test("non-ASCII, BOM and CRLF bytes survive an edit exactly and the backup is by
   }
 });
 
-test("a target that is not valid UTF-8 is refused at prepare and at review", async () => {
+test("a target that is not valid UTF-8 is refused at review", async () => {
   const bad = Buffer.concat([Buffer.from(`${FM}caf`), Buffer.from([0xe9]), Buffer.from("\nbody\n")]);
-  const fx = fixture(bad);
+  const fx = fixture(`${FM}body\n`);
   try {
-    const res = await improver.prepareImprove(fx.pluginRoot, fx.claudeRoot, SKILL_ID);
-    assert.equal(res.prepared.length, 0);
-    assert.match(res.skipped[0].reason, /not valid UTF-8/);
-    fs.writeFileSync(fx.target, `${FM}body\n`);
     const { id, ctx } = await prepare(fx);
     writePatch(ctx, id, [{ old: "body", new: "x" }]);
     fs.writeFileSync(fx.target, bad);
@@ -408,7 +358,7 @@ test("forged record with another target's path and hash under this id is rejecte
     const { id, ctx } = await prepare(fx);
     writePatch(ctx, id, [{ old: "body", new: "x" }]);
     writeRec(fx, id, { ...readRec(fx, id), targetPath: fs.realpathSync(other), baseHash: sha(fs.readFileSync(other)) });
-    await assert.rejects(() => improver.reviewImprovement(fx.pluginRoot, fx.claudeRoot, id), /does not match its target/);
+    await assert.rejects(() => improver.reviewImprovement(fx.pluginRoot, fx.claudeRoot, id), /does not match its target.*; new suggestions are not available/);
     assert.equal(fs.readFileSync(other, "utf8"), `${FM}other body\n`);
   } finally { fx.cleanup(); }
 });
@@ -509,14 +459,11 @@ test("settings.json is refused even when write.allow is empty", async () => {
     const a = JSON.parse(fs.readFileSync(ap, "utf8"));
     a.skills.push(baseProfile({ id: "settings", path: "settings.json", absPath: settings }));
     fs.writeFileSync(ap, JSON.stringify(a));
-    const res = await improver.prepareImprove(fx.pluginRoot, fx.claudeRoot, "settings");
-    assert.equal(res.prepared.length, 0);
-    assert.match(res.skipped[0].reason, /not an agent, skill or CLAUDE\.md/);
     const id = "run-1-2-settings";
     fs.mkdirSync(path.join(fx.pluginRoot, "suggestions"), { recursive: true });
     writeRec(fx, id, { suggestionId: id, target: "settings", host: "claude", targetPath: fs.realpathSync(settings), baseHash: sha(fs.readFileSync(settings)) });
     fs.writeFileSync(path.join(fx.pluginRoot, "data", `patch-${id}.json`), JSON.stringify({ suggestionId: id, target: "settings", rationale: "", edits: [{ old: '"a":1', new: '"a":2' }] }));
-    await assert.rejects(() => improver.reviewImprovement(fx.pluginRoot, fx.claudeRoot, id), /not an agent, skill or CLAUDE\.md/);
+    await assert.rejects(() => improver.reviewImprovement(fx.pluginRoot, fx.claudeRoot, id), /only edits agent and skill files/);
     assert.equal(fs.readFileSync(settings, "utf8"), '{"a":1}\n');
   } finally { fx.cleanup(); }
 });
@@ -547,7 +494,7 @@ test("review fails early on a patch that breaks frontmatter or code fences", asy
   const fx = fixture(`${FM}body\n`);
   try {
     const { id, ctx } = await prepare(fx);
-    writePatch(ctx, id, [{ old: "name: demo\n", new: "" }]);
+    writePatch(ctx, id, [{ old: "description: demo skill\n", new: "" }]);
     await assert.rejects(() => improver.reviewImprovement(fx.pluginRoot, fx.claudeRoot, id), /Validation failed: Frontmatter missing/);
     writePatch(ctx, id, [{ old: "body", new: "```js" }]);
     await assert.rejects(() => improver.reviewImprovement(fx.pluginRoot, fx.claudeRoot, id), /Validation failed: Unclosed code fence/);
@@ -563,7 +510,7 @@ test("writeWithBackup with expectedSha writes nothing when the file no longer ma
     fs.writeFileSync(fx.target, `${FM}changed in between\n`);
     const res = await writeWithBackup(fx.target, `${FM}new\n`, "run-1", cfg, fx.pluginRoot, { expectedSha: stale });
     assert.equal(res.ok, false);
-    assert.match(res.error, /changed since it was verified/);
+    assert.match(res.error, /changed since it was verified.*; new suggestions are not available in this version\./);
     assert.equal(fs.readFileSync(fx.target, "utf8"), `${FM}changed in between\n`);
     const ok = await writeWithBackup(fx.target, `${FM}new\n`, "run-1", cfg, fx.pluginRoot, { expectedSha: sha(Buffer.from(`${FM}changed in between\n`)) });
     assert.ok(ok.ok, ok.error);
@@ -579,12 +526,16 @@ test("validateContent strips a leading BOM so a missing name is still caught", (
 test("list shows unreviewed suggestions and reject removes record, patch, diff and context", async () => {
   const fx = fixture(`${FM}body\n`);
   try {
-    const { id, ctx, p } = await prepare(fx);
+    const { id, ctx, recordPath } = await prepare(fx);
+    const contextPath = path.join(fx.pluginRoot, "data", `improve-context-${id}.json`);
+    const diffPath = path.join(fx.pluginRoot, "suggestions", `${id}.diff`);
+    fs.writeFileSync(contextPath, "{}");
     assert.match(improver.listImprovements(fx.pluginRoot), new RegExp(`${id}[\\s\\S]*not reviewed`));
     writePatch(ctx, id, [{ old: "body", new: "x" }]);
     await quiet(() => improver.reviewImprovement(fx.pluginRoot, fx.claudeRoot, id));
+    assert.ok(fs.existsSync(diffPath));
     await quiet(() => improver.rejectImprovement(fx.pluginRoot, id));
-    for (const f of [p.recordPath, ctx.patchPath, p.suggestionPath, p.contextPath]) assert.ok(!fs.existsSync(f), f);
+    for (const f of [recordPath, ctx.patchPath, diffPath, contextPath]) assert.ok(!fs.existsSync(f), f);
     assert.match(improver.listImprovements(fx.pluginRoot), /No pending suggestions/);
   } finally { fx.cleanup(); }
 });
@@ -595,18 +546,9 @@ test("assertSafeId rejects non-strings and improve-review without an id fails", 
   const plugin = mkTemp("mm-u6-rv-");
   const home = mkTemp("mm-u6-rvh-");
   try {
-    const r = spawnSync(process.execPath, [path.join(REPO, "dist", "index.js"), "improve-review"], { env: { ...process.env, HOME: home, CLAUDE_PLUGIN_ROOT: plugin }, encoding: "utf8" });
+    const r = spawnSync(process.execPath, [path.join(REPO, "dist", "index.js"), "improve-review"], { env: { ...process.env, HOME: home, CLAUDE_PLUGIN_ROOT: plugin, CLAUDE_PLUGIN_DATA: plugin }, encoding: "utf8" });
     assert.notEqual(r.status, 0);
   } finally { rmTemp(plugin); rmTemp(home); }
-});
-
-test("context contract path is absolute and docs ship in the package", async () => {
-  const fx = fixture(`${FM}body\n`);
-  try {
-    const { ctx } = await prepare(fx);
-    assert.ok(path.isAbsolute(ctx.contract) && fs.existsSync(ctx.contract));
-    assert.ok(JSON.parse(fs.readFileSync(path.join(REPO, "package.json"), "utf8")).files.includes("docs"));
-  } finally { fx.cleanup(); }
 });
 
 test("paths root precedence is CLAUDE > PLUGIN > CURSOR > CODEX and empty values fall through", () => {
@@ -688,14 +630,8 @@ test("review refuses when the shown file does not correspond to the target id", 
     const id = "run-1-2-aaa";
     writeRec(fx, id, { suggestionId: id, target: "aaa", host: "claude", targetPath: fs.realpathSync(other), baseHash: sha(fs.readFileSync(other)) });
     fs.writeFileSync(path.join(fx.pluginRoot, "data", `patch-${id}.json`), JSON.stringify({ suggestionId: id, target: "aaa", rationale: "", edits: [{ old: "other", new: "x" }] }));
-    await assert.rejects(() => improver.reviewImprovement(fx.pluginRoot, fx.claudeRoot, id), /does not correspond/);
+    await assert.rejects(() => improver.reviewImprovement(fx.pluginRoot, fx.claudeRoot, id), /does not correspond.*; new suggestions are not available/);
   } finally { fx.cleanup(); }
-});
-
-test("commands print the diff's # target header, not the suggestion id, as the heading", () => {
-  for (const rel of ["commands/metamorph.md", "codex-skills/metamorph/SKILL.md"]) {
-    assert.ok(fs.readFileSync(path.join(REPO, rel), "utf8").includes("# target:"), rel);
-  }
 });
 
 test("cleanup unlinks a symlinked patch file itself and never its target", async () => {
@@ -725,6 +661,8 @@ test("a symlinked patch file is not followed at review", async () => {
 test("only agent .md files and skill SKILL.md files are editable", async () => {
   const fx = fixture(`${FM}body\n`);
   try {
+    // allow everything: the refusal must not depend on the allow globs
+    fs.writeFileSync(path.join(fx.pluginRoot, "config.jsonc"), JSON.stringify({ write: { allow: [] } }));
     const script = path.join(fx.claudeRoot, "skills", "script", "run.sh");
     fs.mkdirSync(path.dirname(script), { recursive: true });
     fs.writeFileSync(script, "echo hi\n");
@@ -736,10 +674,11 @@ test("only agent .md files and skill SKILL.md files are editable", async () => {
     a.skills.push(baseProfile({ id: "script", path: "skills/script/run.sh", absPath: script }));
     a.agents.push(baseProfile({ id: "notes", kind: "agent", path: "agents/notes.txt", absPath: note }));
     fs.writeFileSync(ap, JSON.stringify(a));
-    for (const target of ["script", "notes"]) {
-      const res = await improver.prepareImprove(fx.pluginRoot, fx.claudeRoot, target);
-      assert.equal(res.prepared.length, 0, target);
-      assert.match(res.skipped[0].reason, /not an agent, skill or CLAUDE\.md/);
+    fs.mkdirSync(path.join(fx.pluginRoot, "suggestions"), { recursive: true });
+    for (const [target, file] of [["script", script], ["notes", note]]) {
+      const id = `run-1-2-${target}`;
+      writeRec(fx, id, { suggestionId: id, target, host: "claude", targetPath: fs.realpathSync(file), baseHash: sha(fs.readFileSync(file)) });
+      await assert.rejects(() => improver.reviewImprovement(fx.pluginRoot, fx.claudeRoot, id), /only edits agent and skill files/, target);
     }
   } finally { fx.cleanup(); }
 });
@@ -747,8 +686,8 @@ test("only agent .md files and skill SKILL.md files are editable", async () => {
 test("rollback restores a backup holding non-UTF-8 bytes byte for byte", async () => {
   const { writeWithBackup } = require("../dist/rollback/writer.js");
   const { rollbackFile } = require("../dist/rollback/rollback.js");
-  const { setupProjectClaudeMd, CLAUDEMD_CFG } = require("./_setup.js");
-  const project = setupProjectClaudeMd("ORIGINAL\n");
+  const { setupAgent, CLAUDEMD_CFG } = require("./_setup.js");
+  const project = setupAgent("ORIGINAL\n");
   const pluginRoot = mkPluginRoot();
   try {
     const w = await writeWithBackup(project.target, "IMPROVED\n", "run-1", CLAUDEMD_CFG, pluginRoot);
@@ -760,4 +699,62 @@ test("rollback restores a backup holding non-UTF-8 bytes byte for byte", async (
     assert.ok(r.ok, r.error);
     assert.ok(fs.readFileSync(project.target).equals(raw));
   } finally { rmTemp(pluginRoot); project.restore(); }
+});
+
+// One trailing comma, or one wrong type, must not swap the user's rules for the defaults that allow the write.
+for (const [label, broken] of [
+  ["a trailing comma", '{"write":{"targets":{"skills":false}},}'],
+  ["a wrong type", '{"write":{"targets":{"skills":"false"}}}'],
+]) {
+  test(`review and approve refuse a config with ${label}`, async () => {
+    const fx = fixture(`${FM}body\n`);
+    try {
+      const { id, ctx } = prepare(fx);
+      writePatch(ctx, id, [{ old: "body", new: "changed" }]);
+      fs.writeFileSync(path.join(fx.pluginRoot, "config.jsonc"), broken);
+      for (const step of [improver.reviewImprovement, improver.approveImprovement]) {
+        await assert.rejects(() => quiet(() => step(fx.pluginRoot, fx.claudeRoot, id)), /config\.jsonc.*fix the file and try again.*trailing commas are not/);
+      }
+      assert.equal(fs.readFileSync(fx.target, "utf8"), `${FM}body\n`);
+      assert.ok(!fs.existsSync(path.join(fx.pluginRoot, "backups")));
+    } finally { fx.cleanup(); }
+  });
+}
+
+test("a linked config is still read for an approval", async () => {
+  const fx = fixture(`${FM}body\n`);
+  try {
+    const { id, ctx } = prepare(fx);
+    writePatch(ctx, id, [{ old: "body", new: "changed" }]);
+    const config = path.join(fx.pluginRoot, "config.jsonc");
+    fs.renameSync(config, `${config}.real`);
+    fs.symlinkSync(`${config}.real`, config);
+    await quiet(() => improver.reviewImprovement(fx.pluginRoot, fx.claudeRoot, id));
+    await quiet(() => improver.approveImprovement(fx.pluginRoot, fx.claudeRoot, id));
+    assert.equal(fs.readFileSync(fx.target, "utf8"), `${FM}changed\n`);
+  } finally { fx.cleanup(); }
+});
+
+test("improve-list prints commands that work from any folder", () => {
+  const fx = fixture(`${FM}body\n`);
+  try {
+    const { id } = prepare(fx);
+    const out = improver.listImprovements(fx.pluginRoot);
+    const script = `node "${path.join(REPO, "dist", "index.js")}"`;
+    for (const verb of ["review", "approve", "reject"]) assert.ok(out.includes(`${script} improve-${verb} ${id}`), out);
+    assert.doesNotMatch(out, /node dist\//);
+  } finally { fx.cleanup(); }
+});
+
+test("a broken suggestion record says new suggestions are not available", async () => {
+  const fx = fixture(`${FM}body\n`);
+  try {
+    const { id, recordPath } = prepare(fx);
+    const good = JSON.parse(fs.readFileSync(recordPath, "utf8"));
+    for (const bad of [null, [], { ...good, target: "a\u0007" }, { ...good, baseHash: 1 }, { ...good, suggestionId: "x" }]) {
+      fs.writeFileSync(recordPath, bad === null ? "{" : JSON.stringify(bad));
+      await assert.rejects(() => improver.reviewImprovement(fx.pluginRoot, fx.claudeRoot, id),
+        (err) => err.message.endsWith("; new suggestions are not available in this version.") && !err.message.includes("prepare."), JSON.stringify(bad));
+    }
+  } finally { fx.cleanup(); }
 });

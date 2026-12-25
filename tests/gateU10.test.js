@@ -7,12 +7,9 @@ const path = require("path");
 const { writeWithBackup, readManifest } = require("../dist/rollback/writer.js");
 const { rollbackFile } = require("../dist/rollback/rollback.js");
 const { ensurePersistentData } = require("../dist/runtime.js");
-const { filterTranscriptEvent } = require("../dist/privacy.js");
 const { isReadDenied, checkReadPermission } = require("../dist/permissions.js");
-const { updateCache, readProfileCache } = require("../dist/capture/incrementalCache.js");
-const { runAnalysis } = require("../dist/analyze/analyzer.js");
 const { withLock } = require("../dist/fileLock.js");
-const { mkTemp, rmTemp, setupProjectClaudeMd, CLAUDEMD_CFG, mkPluginRoot } = require("./_setup.js");
+const { mkTemp, rmTemp, setupProjectClaudeMd, setupAgent, seedV1, CLAUDEMD_CFG, mkPluginRoot } = require("./_setup.js");
 
 function withHome(fn) {
   return async () => {
@@ -47,7 +44,8 @@ test("rollback of a skill with no backup never restores another skill with the s
     assert.equal(h.ok, false);
     assert.match(h.error, /skills[\\/]a[\\/]SKILL\.md/);
     assert.equal(fs.readFileSync(a, "utf8"), "my manual edit\n");
-    // the exact key still restores
+    // the exact key still restores, once the file is again what metamorph wrote
+    fs.writeFileSync(a, "written\n");
     assert.ok((await rollbackFile(pluginRoot, "skills/a/SKILL.md")).ok);
     assert.equal(fs.readFileSync(a, "utf8"), "orig\n");
   } finally {
@@ -76,7 +74,7 @@ test("rollbackFile refuses an entry whose run or backup changed since it was sel
 
 // ---- M1: migration merges every candidate manifest -----------------------------------------
 test("migration keeps real history from an older version dir when a newer one ships an empty manifest", withHome(async (home) => {
-  const project = setupProjectClaudeMd("ORIG\n");
+  const project = setupAgent("ORIG\n");
   const base = mkTemp("mm-u10mig-");
   try {
     const parent = path.join(base, "cache", "pub", "metamorph");
@@ -124,122 +122,6 @@ test("checkReadPermission denies '..' names but allows legit files and still rej
   assert.equal(checkReadPermission(ROOT + "/agents/architect.md", DENY, ROOT), true);
   assert.equal(checkReadPermission("/etc/passwd", DENY, ROOT), false);
 });
-
-test("transcript events for a '..'-named denied file are dropped", () => {
-  const ev = filterTranscriptEvent({ role: "assistant", content: [{ type: "tool_use", name: "Read", input: { file_path: ROOT + "/projects/x/.env..bak" } }] }, "s", "redacted", DENY, ROOT);
-  assert.deepEqual(ev, []);
-});
-
-test("an agent file with '..' in its name is skipped under a matching deny glob", withHome(async (home) => {
-  const claudeRoot = path.join(home, ".claude");
-  const pluginRoot = path.join(home, "plugin");
-  fs.mkdirSync(path.join(claudeRoot, "agents"), { recursive: true });
-  fs.mkdirSync(pluginRoot, { recursive: true });
-  const def = (n) => `---\nname: ${n}\ndescription: d\ntools: Read\n---\n# ${n}\n`;
-  fs.writeFileSync(path.join(claudeRoot, "agents", "private..notes.md"), def("privnotes"));
-  fs.writeFileSync(path.join(claudeRoot, "agents", "ok.md"), def("okagent"));
-  fs.writeFileSync(path.join(pluginRoot, "config.jsonc"), JSON.stringify({ read: { denyGlobs: ["agents/private*"], trackCursor: false, trackCodex: false } }));
-  await runAnalysis(pluginRoot, claudeRoot);
-  const text = fs.readFileSync(path.join(pluginRoot, "data", "analysis.json"), "utf8");
-  assert.ok(text.includes("okagent"));
-  assert.equal(text.includes("privnotes"), false);
-}));
-
-// ---- improve context respects the CURRENT privacy config -----------------------------------
-test("improve context drops user correction text once transcripts are no longer full", withHome(async (home) => {
-  const { loadConfig, writeConfig, setConfigValue } = require("../dist/config.js");
-  const imp = require("../dist/improve/improver.js");
-  const proj = path.join(home, "proj");
-  fs.mkdirSync(proj);
-  const prevProj = process.env.CLAUDE_PROJECT_DIR;
-  process.env.CLAUDE_PROJECT_DIR = proj;
-  try {
-    const C = path.join(home, ".claude");
-    fs.mkdirSync(path.join(C, "agents"), { recursive: true });
-    fs.writeFileSync(path.join(C, "agents", "rev.md"), "---\nname: rev\ndescription: d\ntools: Bash, Read\n---\n# Rev\n\n## Steps\nDo it.\n");
-    const pdir = path.join(C, "projects", "p1");
-    fs.mkdirSync(pdir, { recursive: true });
-    const M = "ZZMARKERzz";
-    const lines = [];
-    for (let i = 0; i < 3; i++) {
-      lines.push({ type: "assistant", timestamp: `2026-12-01T00:0${i}:00Z`, message: { role: "assistant", content: [{ type: "tool_use", id: "a" + i, name: "Task", input: { subagent_type: "rev", prompt: "x" } }] } });
-      lines.push({ type: "user", timestamp: `2026-12-01T00:0${i}:30Z`, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "a" + i, content: "ok" }] } });
-      lines.push({ type: "user", timestamp: `2026-12-01T00:0${i}:40Z`, message: { role: "user", content: `That is wrong ${M}_user, instead use ${M}_corr.` } });
-    }
-    fs.writeFileSync(path.join(pdir, "s1.jsonl"), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
-    const PR = path.join(home, "data");
-    fs.mkdirSync(PR);
-    const c = loadConfig(PR);
-    c.read.transcripts = "full";
-    writeConfig(PR, c);
-    await updateCache(PR, C);
-    await runAnalysis(PR, C);
-    setConfigValue(PR, "read.transcripts", "off");
-    const r = await imp.prepareImprove(PR, C, "rev");
-    assert.ok(r.prepared.length > 0, JSON.stringify(r.skipped));
-    for (const p of r.prepared) assert.equal(fs.readFileSync(p.contextPath, "utf8").includes(M), false);
-  } finally {
-    if (prevProj === undefined) delete process.env.CLAUDE_PROJECT_DIR; else process.env.CLAUDE_PROJECT_DIR = prevProj;
-  }
-}));
-
-// ---- extension allowlist -------------------------------------------------------------------
-test("only allowlisted extensions are stored", () => {
-  const run = (command) => filterTranscriptEvent({ role: "assistant", content: [{ type: "tool_use", name: "Bash", input: { command } }] }, "s", "redacted", [], "/tmp/none")[0].fileExtensions;
-  assert.deepEqual(run("cat secret.pa55wd"), []);
-  assert.deepEqual(run("cat .env x.env"), []);
-  assert.deepEqual(run("cat a.TS b.json c.mjs d.md").sort(), [".json", ".md", ".mjs", ".ts"]);
-});
-
-// ---- agentCallMappings in off mode ----------------------------------------------------------
-test("off mode stores no agent call mappings", async () => {
-  const { parseTranscript } = require("../dist/capture/transcriptParser.js");
-  const dir = mkTemp("mm-u10off-");
-  try {
-    const f = path.join(dir, "t.jsonl");
-    fs.writeFileSync(f, JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "tu1", name: "Task", input: { subagent_type: "rev" } }] } }) + "\n");
-    const p = await parseTranscript(f, "s", "off", [], dir);
-    assert.deepEqual(p.agentCallMappings, {});
-  } finally {
-    rmTemp(dir);
-  }
-});
-
-// ---- file modes ------------------------------------------------------------------------------
-test("cache, analysis and report files are created 0600", withHome(async (home) => {
-  if (process.platform === "win32") return;
-  const claudeRoot = path.join(home, ".claude");
-  const pluginRoot = path.join(home, "plugin");
-  fs.mkdirSync(path.join(claudeRoot, "projects", "p"), { recursive: true });
-  fs.mkdirSync(pluginRoot, { recursive: true });
-  fs.writeFileSync(path.join(pluginRoot, "config.jsonc"), JSON.stringify({ read: { trackCursor: false, trackCodex: false } }));
-  const prevUmask = process.umask(0o022);
-  try {
-    await updateCache(pluginRoot, claudeRoot);
-    await runAnalysis(pluginRoot, claudeRoot);
-  } finally {
-    process.umask(prevUmask);
-  }
-  for (const f of ["profile.json", "analysis.json"]) {
-    assert.equal(fs.statSync(path.join(pluginRoot, "data", f)).mode & 0o777, 0o600, f);
-  }
-  const report = path.join(pluginRoot, "data", "report.md");
-  if (fs.existsSync(report)) assert.equal(fs.statSync(report).mode & 0o777, 0o600);
-}));
-
-// ---- readCache validates shape --------------------------------------------------------------
-test("a cache whose fingerprints/privacy are not plain objects is rebuilt", withHome(async (home) => {
-  const pluginRoot = path.join(home, "plugin");
-  const claudeRoot = path.join(home, ".claude");
-  fs.mkdirSync(path.join(pluginRoot, "data"), { recursive: true });
-  fs.mkdirSync(path.join(claudeRoot, "projects", "p"), { recursive: true });
-  fs.writeFileSync(path.join(pluginRoot, "config.jsonc"), JSON.stringify({ read: { trackCursor: false, trackCodex: false } }));
-  fs.writeFileSync(path.join(pluginRoot, "data", "profile.json"), JSON.stringify({ sessions: {}, failedSessions: {}, fingerprints: [1], privacy: "x" }));
-  const c = readProfileCache(pluginRoot);
-  assert.equal(c.fingerprints, undefined);
-  assert.equal(c.privacy, undefined);
-  await updateCache(pluginRoot, claudeRoot);
-}));
 
 // ---- backup referenced by another entry is not deleted on supersede -------------------------
 test("a superseded backup that another entry still references is kept", withHome(async (home) => {
@@ -303,7 +185,7 @@ test("migration keeps each entry's own bytes when two version dirs share an old-
       fs.mkdirSync(path.dirname(bak), { recursive: true });
       fs.writeFileSync(bak, bytes);
       fs.writeFileSync(path.join(dir, "backups", "manifest.json"), JSON.stringify({ entries: {
-        "CLAUDE.md": { originalPath: target, backupPath: bak, runId: run, timestamp: ts, writtenChecksum: "x", existed: true },
+        "CLAUDE.md": { originalPath: target, backupPath: bak, runId: run, timestamp: ts, writtenChecksum: require("../dist/security.js").sha256("CURRENT\n"), existed: true },
       } }));
     };
     mk(oldDir, "NEWER-BYTES\n", "2026-02-01T00:00:00Z", "run-new");
@@ -330,7 +212,9 @@ test("a relative rollback path matches the current project's entry before anothe
   const project = setupProjectClaudeMd("ORIG\n");
   const pluginRoot = mkPluginRoot();
   try {
-    assert.ok((await writeWithBackup(project.target, "NEW\n", "r", CLAUDEMD_CFG, pluginRoot)).ok);
+    fs.writeFileSync(project.target, "NEW\n");
+    const hash = require("crypto").createHash("sha256").update(project.projectRoot).digest("hex").slice(0, 12);
+    seedV1(pluginRoot, `project-${hash}/.claude/CLAUDE.md`, project.target, "ORIG\n");
     const m = readManifest(pluginRoot);
     m.entries[".claude/CLAUDE.md"] = { originalPath: "/some/other/project/.claude/CLAUDE.md", backupPath: null, existed: false, runId: "other", timestamp: "2026-01-01T00:00:00Z", writtenChecksum: "z" };
     fs.writeFileSync(path.join(pluginRoot, "backups", "manifest.json"), JSON.stringify(m));
