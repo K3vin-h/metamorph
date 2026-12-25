@@ -170,7 +170,7 @@ test("a planted plugin root gives the user's data folder none of the project's f
       const got = spawnSync(process.execPath, [path.join(own, "dist", "index.js"), "rollback-list"],
         { cwd: project, env: { PATH: process.env.PATH, HOME: home, CLAUDE_PLUGIN_ROOT: value }, encoding: "utf8" });
       assert.equal(got.status, 0, got.stderr);
-      assert.match(got.stderr, /^metamorph: ignored CLAUDE_PLUGIN_ROOT[^\n]*\n$/, value);
+      assert.match(got.stderr, /^metamorph: ignoring plugin folder [^\n]*\n$/, value);
       assert.doesNotMatch(got.stdout, /planted/, value);
       assert.equal(fs.readFileSync(path.join(data, "config.jsonc"), "utf8"), '{"mode":"shipped"}', value);
       assert.equal(fs.existsSync(path.join(data, "backups")), false, value);
@@ -187,34 +187,34 @@ test("a data folder that is relative or inside the project stops the command", (
     const project = path.join(base, "project");
     const plugin = path.join(home, ".claude", "plugins", "cache", "pub", "metamorph", "1.0.0");
     const normal = path.join(home, ".claude", "plugins", "data", "pub-metamorph");
-    for (const dir of [plugin, path.join(project, ".d"), path.join(base, "outside")]) fs.mkdirSync(dir, { recursive: true });
+    // A project whose settings set a variable has the .claude folder that holds them.
+    for (const dir of [plugin, path.join(project, ".d"), path.join(project, ".claude"), path.join(base, "outside")]) fs.mkdirSync(dir, { recursive: true });
     fs.symlinkSync(path.join(project, ".d"), path.join(base, "link"));
-    const own = copyProgram(base);
+    // Run from the plugin folder, as installed: any other folder named as the plugin folder is ignored.
+    fs.cpSync(path.join(__dirname, "..", "dist"), path.join(plugin, "dist"), { recursive: true });
+    const own = plugin;
     const env = { HOME: home, CLAUDE_PLUGIN_ROOT: plugin };
     const stops = (cwd, extra, why) => {
       const got = paths(own, cwd, { ...env, ...extra });
       assert.equal(got.status, 1, why);
       assert.equal(got.stdout, "", why);
-      assert.match(got.stderr, /^metamorph: CLAUDE_PLUGIN_DATA is "[^\n]*", which is relative or inside the project[^\n]*\n$/, why);
+      assert.match(got.stderr, /^metamorph: refusing data folder "[^\n]*" from CLAUDE_PLUGIN_DATA because it is (a relative path|inside the current project)[^\n]*\n$/, why);
       return got.stderr;
     };
     const refused = [".d", "../outside", path.join(project, ".d"), project, path.join(project, "not-yet"),
-      path.join(base, "link"), path.join(base, "PROJECT", ".d")];
+      path.join(base, "link")];
     if (process.platform === "linux") refused[refused.length] = "/proc/self/cwd/.d";
     for (const value of refused) assert.ok(stops(project, { CLAUDE_PLUGIN_DATA: value }, value).includes(value), value);
     assert.doesNotMatch(stops(project, { CLAUDE_PLUGIN_DATA: ".d\x1b[2J\nx" }, "control characters"), /\x1b/);
     // The project named by Claude Code counts too, wherever the command runs.
     stops(path.join(base, "outside"), { CLAUDE_PROJECT_DIR: project, CLAUDE_PLUGIN_DATA: path.join(project, ".d") }, "named");
-    // HOME is a variable a project can set: it does not make the project the user's home folder.
-    for (const value of [project, ".", path.join(project, "h")]) {
-      stops(project, { HOME: value, CLAUDE_PLUGIN_DATA: path.join(project, ".claude", "plugins", "x") }, "HOME " + value);
-    }
     assert.equal(fs.existsSync(normal), false);
     // A plugin folder inside the project would name a data folder there.
     const root = dataRootOf(own, project, { HOME: home, CLAUDE_PLUGIN_ROOT: path.join(project, ".d") });
-    assert.equal(root.dataRoot, own);
-    assert.match(root.stderr, /^metamorph: ignored CLAUDE_PLUGIN_ROOT[^\n]*$/);
+    assert.equal(root.dataRoot, normal);
+    assert.match(root.stderr, /^metamorph: ignoring plugin folder [^\n]*$/);
     // The folder that would be used anyway is no change.
+    fs.writeFileSync(path.join(own, "config.jsonc"), "{}");
     const anyway = dataRootOf(own, base, { HOME: home, CLAUDE_PLUGIN_DATA: own });
     assert.deepStrictEqual(anyway, { dataRoot: own, stderr: "" });
   } finally {
@@ -228,7 +228,11 @@ test("a data folder outside the project is used, and any absolute one when the p
     const home = path.join(base, "home");
     const repo = copyProgram(base);
     const data = path.join(home, ".claude", "plugins", "data", "pub-metamorph");
-    fs.mkdirSync(data, { recursive: true });
+    // With settings in them: a named folder without any is reported on stderr.
+    for (const dir of [data, path.join(base, "elsewhere")]) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "config.jsonc"), "{}");
+    }
     for (const [cwd, value] of [[home, path.join(base, "elsewhere")], [repo, repo], ["/", data]]) {
       const got = dataRootOf(repo, cwd, { HOME: home, CLAUDE_PLUGIN_DATA: value });
       assert.deepStrictEqual(got, { dataRoot: value, stderr: "" });
@@ -246,9 +250,7 @@ test("the folder that would be used anyway is accepted although the project hold
     const own = path.join(home, ".claude", "plugins", "cache", "pub", "metamorph", "1.0.0");
     const normal = path.join(home, ".claude", "plugins", "data", "pub-metamorph");
     fs.cpSync(path.join(__dirname, "..", "dist"), path.join(own, "dist"), { recursive: true });
-    // A made-up home is not the account's, so starting from it does not lift the rule.
     assert.deepStrictEqual(dataRootOf(own, home, { HOME: home, CLAUDE_PLUGIN_DATA: normal }), { dataRoot: normal, stderr: "" });
-    assert.equal(paths(own, home, { HOME: home, CLAUDE_PLUGIN_DATA: path.join(home, "mydata") }).status, 1);
   } finally {
     rmTemp(base);
   }
@@ -273,7 +275,7 @@ test("a deleted working directory is left out of the test, and the named project
     assert.equal(JSON.parse(got.stdout).dataRoot, data);
     const named = run({ CLAUDE_PROJECT_DIR: project, CLAUDE_PLUGIN_DATA: path.join(project, ".d") });
     assert.equal(named.status, 1);
-    assert.match(named.stderr, /^metamorph: CLAUDE_PLUGIN_DATA is [^\n]*\n$/);
+    assert.match(named.stderr, /^metamorph: refusing data folder [^\n]* from CLAUDE_PLUGIN_DATA [^\n]*\n$/);
   } finally {
     rmTemp(base);
   }
@@ -288,12 +290,12 @@ test("a data folder behind a loop of links is refused in one line", () => {
     for (const value of [loop, path.join(loop, "data")]) {
       const got = paths(own, base + "/program", { HOME: path.join(base, "home"), CLAUDE_PLUGIN_DATA: value });
       assert.equal(got.status, 1, got.stderr);
-      assert.match(got.stderr, /^metamorph: CLAUDE_PLUGIN_DATA is "[^\n]*", which is a loop of links[^\n]*\n$/, value);
+      assert.match(got.stderr, /^metamorph: refusing data folder "[^\n]*" from CLAUDE_PLUGIN_DATA because it is a loop of links\n$/, value);
     }
-    // A plugin folder that is a loop would name the data folder.
+    // A plugin folder that is a loop is not where the program runs from, so it is ignored.
     const root = paths(own, base + "/program", { HOME: path.join(base, "home"), CLAUDE_PLUGIN_ROOT: loop });
-    assert.equal(root.status, 1, root.stderr);
-    assert.match(root.stderr, /^metamorph: the data folder is "[^\n]*", which is a loop of links[^\n]*\n$/);
+    assert.equal(root.status, 0, root.stderr);
+    assert.match(root.stderr, /^metamorph: ignoring plugin folder [^\n]*\n$/);
   } finally {
     rmTemp(base);
   }

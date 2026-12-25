@@ -10,7 +10,7 @@ metamorph is a Claude Code plugin. `.claude-plugin/plugin.json` (with `marketpla
 
 ### Plugin root and data root
 
-Inside `dist/index.js` the plugin root is decided once, by `resolvePluginRoot` in `dist/runtime.js`: `CLAUDE_PLUGIN_ROOT`, or the parent of `dist/` when it is unset, empty or refused (below). The `paths` subcommand prints the resolved roots as JSON.
+Inside `dist/index.js` the plugin root is decided once, by `resolvePluginRoot` in `dist/runtime.js`: the folder the program runs from. `CLAUDE_PLUGIN_ROOT` only keeps its own spelling of that folder (below). The `paths` subcommand prints the resolved roots as JSON.
 
 The data root is resolved by `resolveDataRoot` (below).
 
@@ -21,7 +21,12 @@ Every plugin faces the same problem: updating to a new version replaces the prog
 metamorph stores your data in a separate, stable folder that updates don't touch. The logic is in `dist/runtime.js`:
 
 - **`resolveDataRoot`** decides where the data folder is. It uses `CLAUDE_PLUGIN_DATA` when set. Otherwise it derives it from the install path, translating the throwaway install location `plugins/cache/{publisher}/{name}/{version}/` into the permanent home `plugins/data/{publisher}-{name}/`. Outside a `cache` layout (for example a local checkout) the plugin folder itself is the data root.
-- **Folders named by the environment.** A project's settings can set environment variables, so `CLAUDE_PLUGIN_ROOT` and `CLAUDE_PLUGIN_DATA` are refused when they are relative or lie inside the current project (compared without regard to case, with links resolved). The program's own folder and `~/.claude/plugins/` are never refused. A project that is your home folder or lies above it does not count, so only relative values are refused there. "Home" is the account's home folder as the system reports it, not `HOME`: with a changed `HOME`, starting from that folder does not lift the rule. A refused `CLAUDE_PLUGIN_ROOT` is ignored with one line on stderr. A refused `CLAUDE_PLUGIN_DATA` stops the command with exit code 1, unless it names the folder that would be used anyway: going on with another folder would leave your settings and deny rules out.
+- **Folders named by the environment.** A project's settings can set environment variables, so these folders are not taken on trust.
+  - `CLAUDE_PLUGIN_ROOT` counts only when it is the folder the program runs from. Any other value is ignored with one line on stderr.
+  - `CLAUDE_PLUGIN_DATA` is refused when it is a relative path (including `~/...`), a loop of links, or inside the current project: `CLAUDE_PROJECT_DIR`, `CLAUDE_CODE_PROJECT_DIR` and the working directory, all checked. Every step of the path as written is checked, with links resolved, so a link in the project is refused wherever it points. Folders are compared as files (device and inode), so another spelling of the same folder does not help. A project that is your home folder (`HOME`, which project settings cannot set) or lies above it does not count. A shell standing in the data folder is accepted when no `.claude` folder there or above it, below home, marks it as a project.
+  - Always accepted: a path below `~/.claude/plugins/data` or `~/.claude/plugins/cache` (not `marketplaces`, which holds other people's repositories), and the folder metamorph would use anyway.
+  - A refused data folder stops the command with exit code 1 and one line: going on with another folder would leave your settings and deny rules out. An empty variable counts as not set.
+  - When the named folder holds no `config.jsonc`, `trace`, `paths`, `rollback-list` and `improve-list` say on stderr that the defaults apply, deny rules included.
 - **`ensurePersistentData`** runs at startup (for every command except `trace`, which writes nothing and also skips the error log). The first time, it copies settings and history from the plugin's own folder into the permanent folder — only files not already present (`copyPathIfMissing`), so it never overwrites newer data — and then writes a `.migrated` marker. With the marker present it does nothing, so a file you delete is not copied back. It never reads a neighbouring folder, so nothing is imported from another version or clone.
 
 `trace` (switched off in this version) uses the same data folder to find `config.jsonc`, and falls back to the plugin folder's copy, then to the defaults. It does not pick up settings left in an older version's folder either.

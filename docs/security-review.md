@@ -10,6 +10,7 @@ In this development version `trace` is switched off; what is said about it below
 
 | Threat | Control | Location |
 |------------------------------|------------------------|-------------------|
+| Project settings pointing metamorph at their own plugin or data folder (partial: see Known limits) | The plugin folder is the one the program runs from; a data folder that is relative, a link loop, or reached through the current project is refused | `runtime.js#resolvePluginRoot`, `resolveDataRoot` |
 | Writing a file *outside* the allowed folders | Reject a `..` path segment, resolve the real path, confirm it's inside an allowed folder | `security.js#confinePath` |
 | Using a symlink to escape to a forbidden location | Resolve the real location before trusting it | `security.js#confinePath` |
 | Editing files you never permitted | Refuse CLAUDE.md and anything but agent and skill files; then check your allow/deny lists | `permissions.js#checkWritePermission` |
@@ -118,6 +119,10 @@ If you change the code, keep these true:
 
 These are deliberate or accepted gaps. Do not rely on metamorph beyond them.
 
+- The folder check does not cover the command lines that start metamorph: a project that sets the plugin root variable can have its own program run.
+- An absolute data folder outside the project, also one that does not exist yet, is accepted: your settings and deny list are then replaced by the defaults, or by whatever is in that folder. Read-only commands say so when it has no `config.jsonc`.
+- Without a project variable the check knows only the working directory, which is the normal case for slash commands: run from a subfolder, or after leaving the project, it does not see the project (metamorph does not look upward for it).
+- A shell standing in the data folder is accepted when nothing marks it as a project.
 - A skill or agent body can be changed, and a `!`command`` line in a skill body runs when the skill loads, within what the unchanged `allowed-tools` and your permission rules allow. Read the diff.
 - A link from a `CLAUDE.md` is noticed only when that `CLAUDE.md` is next to the target, or in `~/.claude`, the config folder, the project root or its `.claude`. One elsewhere (such as a project subfolder) that points at an agent or skill file is not seen, nor is a chain of dangling links, nor a file that `CLAUDE.md` pulls in with `@import`.
 - Protected files under another name are only looked for as listed in Control 2. Not seen: a file run by a hook that is defined elsewhere (a plugin, organization settings, agent or skill frontmatter, a parent or other folder's settings), by a status line or helper command, or through a script that another script calls; a file in a subfolder of `hooks`; a path built from other variables.

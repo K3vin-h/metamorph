@@ -197,6 +197,12 @@ if (require.main === module) {
         process.exitCode = asked ? 0 : 1;
         return;
     }
+    // Before ensurePersistentData, which gives a new data folder the shipped settings.
+    if (["trace", "paths", "rollback-list", "improve-list"].includes(process.argv[2])) {
+        const note = (0, runtime_js_1.missingSettingsNote)(PLUGIN_ROOT, DATA_ROOT);
+        if (note)
+            console.error(note);
+    }
     // Before ensurePersistentData and without logError: trace writes nothing to disk.
     if (process.argv[2] === "trace") {
         // shortcut: nothing in version 2 reads real logs until the text filter passes; goes away when limits and

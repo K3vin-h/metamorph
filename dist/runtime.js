@@ -36,6 +36,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.resolvePluginRoot = resolvePluginRoot;
 exports.resolveDataRoot = resolveDataRoot;
 exports.ensurePersistentData = ensurePersistentData;
+exports.missingSettingsNote = missingSettingsNote;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const os = require("os");
@@ -58,65 +59,148 @@ function copyPathIfMissing(src, dest) {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.copyFileSync(src, dest);
 }
-// The program's own folder, whatever the environment says it is.
+// A project's settings can set environment variables, so folders named there are checked before use.
 const OWN_ROOT = path.dirname(__dirname);
-const inside = (dir, file) => {
-    const rel = path.relative(dir, file);
-    return rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel);
-};
-// Links resolved as far as the path exists.
-const real = (file) => {
+// The real location of a path that may not exist yet, following dangling links too.
+function realLocation(target, hops = 0) {
     try {
-        return fs.realpathSync(file);
+        return fs.realpathSync(target);
     }
     catch {
-        const up = path.dirname(file);
-        return up === file ? file : path.join(real(up), path.basename(file));
+        const parent = path.dirname(target);
+        if (parent === target || hops > 40)
+            return target;
+        const here = path.join(realLocation(parent, hops), path.basename(target));
+        try {
+            return realLocation(path.resolve(path.dirname(here), fs.readlinkSync(here)), hops + 1);
+        }
+        catch {
+            return here;
+        }
     }
-};
-// The account's home folder, from the system: HOME is a variable that a project's settings can set.
-const accountHome = () => {
+}
+function statOrNull(target) {
     try {
-        return os.userInfo().homedir || null;
+        return fs.statSync(target);
     }
     catch {
         return null;
     }
-};
-// A deleted working directory holds nothing, and asking for it throws.
-const workingDir = () => {
+}
+// Compares files, not names, so letter case on a case-insensitive disk cannot get around it.
+function isSameDir(a, b) {
+    const x = statOrNull(a);
+    const y = statOrNull(b);
+    if (x && y)
+        return x.dev === y.dev && x.ino === y.ino;
+    try {
+        return realLocation(path.resolve(a)) === realLocation(path.resolve(b));
+    }
+    catch {
+        return false; // a relative name and the working directory is gone
+    }
+}
+function isInside(target, dir) {
+    for (let current = realLocation(path.resolve(target));; current = path.dirname(current)) {
+        if (isSameDir(current, dir))
+            return true;
+        if (current === path.dirname(current))
+            return false;
+    }
+}
+const INSIDE_PROJECT = "it is inside the current project";
+function workingDirectory() {
     try {
         return process.cwd();
     }
     catch {
+        return null; // deleted, e.g. a git worktree removed before the session ended
+    }
+}
+function isLinkLoop(target) {
+    try {
+        fs.statSync(target);
+    }
+    catch (err) {
+        return err.code === "ELOOP";
+    }
+    return false;
+}
+// Settings that could plant a variable live in one of these, in the project folder or above the cwd.
+function isPartOfProject(dir) {
+    const home = homeDir();
+    for (let current = realLocation(dir); !(home && isSameDir(current, home)); current = path.dirname(current)) {
+        if (statOrNull(path.join(current, ".claude")))
+            return true;
+        if (current === path.dirname(current))
+            break;
+    }
+    return false;
+}
+// Claude Code's own folders for installed plugins and their data. `marketplaces` beside them holds others' repositories.
+// Compared as written: a link from a project into one of these must not count.
+// There may be no home to ask for (no HOME and no account entry); nothing is then exempt as the user's.
+function homeDir() {
+    try {
+        return os.homedir();
+    }
+    catch {
         return null;
     }
-};
-// A project's settings can set env, so a folder it names must not be one the project can fill: relative, or
-// inside the project. The program's own folder and the user's plugins folder are not the project's, and a
-// project that is the user's home folder or lies above it holds the user's own folders.
-function fromProject(dir) {
-    if (!path.isAbsolute(dir))
-        return true;
-    const home = accountHome();
-    const users = home ? [OWN_ROOT, path.join(home, ".claude", "plugins")] : [OWN_ROOT];
-    if (users.some((root) => inside(real(root), real(dir))))
-        return false;
-    // Without case, as macOS compares names.
-    const forms = [path.resolve(dir), real(dir)].map((form) => form.toLowerCase());
-    const within = (root) => forms.some((form) => inside(root.toLowerCase(), form) || inside(real(root).toLowerCase(), form));
-    return [workingDir(), process.env.CLAUDE_PROJECT_DIR].some((project) => project && !(home && inside(real(project), real(home))) && within(project));
 }
-// The plugin folder, decided once: everything that reads from it uses this.
+function isPluginStore(spelled) {
+    const home = homeDir();
+    return home !== null && ["data", "cache"].some((part) => {
+        const dir = path.join(home, ".claude", "plugins", part);
+        return [dir, realLocation(dir)].some((store) => spelled.startsWith(store + path.sep));
+    });
+}
+// Why a folder taken from the environment must not be used, or null.
+function refusal(value) {
+    if (!path.isAbsolute(value))
+        return "it is a relative path";
+    if (isLinkLoop(value))
+        return "it is a loop of links";
+    const spelled = path.resolve(value);
+    if (isPluginStore(spelled))
+        return null;
+    // Every step of the path as written counts: a link in the project can point elsewhere.
+    const steps = [spelled];
+    while (path.dirname(steps[0]) !== steps[0])
+        steps.unshift(path.dirname(steps[0]));
+    // All are checked: a project's settings can set these variables too (names as in resolveProjectRoot).
+    let cwd = workingDirectory();
+    // A shell standing in the data folder itself is not a project.
+    if (cwd && isInside(cwd, value) && !isPartOfProject(cwd))
+        cwd = null;
+    const projects = [
+        process.env.CLAUDE_PROJECT_DIR,
+        process.env.CLAUDE_CODE_PROJECT_DIR,
+        cwd,
+    ].filter((dir) => dir && dir.trim());
+    // A "project" at or above the home folder would cover the user's own folders.
+    const home = homeDir();
+    return projects.some((dir) => !(home && isInside(home, dir)) && steps.some((step) => isInside(step, dir)))
+        ? INSIDE_PROJECT
+        : null;
+}
+// For a message: nothing that could steer the terminal or reorder the line.
+const shown = (value) => JSON.stringify(value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "?"));
 function resolvePluginRoot() {
-    const named = process.env.CLAUDE_PLUGIN_ROOT;
-    if (!named || !fromProject(named))
-        return named || OWN_ROOT;
-    process.stderr.write("metamorph: ignored CLAUDE_PLUGIN_ROOT, which is relative or inside the project\n");
-    return OWN_ROOT;
+    const value = process.env.CLAUDE_PLUGIN_ROOT;
+    if (!value)
+        return OWN_ROOT;
+    // Only the folder this program runs from: any other could bring its own settings and backups.
+    if (!isSameDir(value, OWN_ROOT)) {
+        console.error(`metamorph: ignoring plugin folder ${shown(value)} because this program does not run from it; using ${OWN_ROOT}`);
+        return OWN_ROOT;
+    }
+    // Keep the value's spelling (linked and cache installs), unless it would derive a data folder in the project.
+    const spelled = path.resolve(path.isAbsolute(value) ? value : OWN_ROOT);
+    const data = defaultDataRoot(spelled);
+    return isSameDir(spelled, OWN_ROOT) && !refusal(spelled) && !refusal(data) ? spelled : OWN_ROOT;
 }
-// The data folder that goes with a plugin folder.
-function dataRootFor(pluginRoot) {
+function defaultDataRoot(pluginRoot) {
     // Auto-discover: plugins/cache/{publisher}/{name}/{version}/ → plugins/data/{publisher}-{name}/
     const parts = path.resolve(pluginRoot).split(path.sep);
     const cacheIdx = parts.lastIndexOf('cache');
@@ -129,25 +213,29 @@ function dataRootFor(pluginRoot) {
     return pluginRoot;
 }
 function resolveDataRoot(pluginRoot) {
-    const normal = dataRootFor(pluginRoot);
     // Claude Code's name only: a project's settings can set env, and another name would replace the user's settings.
     const explicit = process.env.CLAUDE_PLUGIN_DATA;
-    const chosen = explicit || normal;
-    const shown = chosen.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "?");
-    try {
-        fs.statSync(chosen);
+    const fallback = defaultDataRoot(pluginRoot);
+    if (!explicit) {
+        if (isLinkLoop(fallback))
+            throw new Error(`refusing the data folder ${shown(fallback)} because it is a loop of links`);
+        return fallback;
     }
-    catch (err) {
-        // A folder that is not there yet is fine; a loop of links can never be made.
-        if (err.code === "ELOOP")
-            throw new Error(`${explicit ? "CLAUDE_PLUGIN_DATA" : "the data folder"} is "${shown}", which is a loop of links: name a real folder`);
+    if (isSameDir(explicit, fallback))
+        return path.resolve(fallback);
+    const reason = refusal(explicit);
+    // Never fall back silently: that would run with other settings than the ones asked for.
+    if (reason) {
+        const advice = reason === INSIDE_PROJECT ? "; start from another folder, or move the data folder" : "";
+        throw new Error(`refusing data folder ${shown(explicit)} from CLAUDE_PLUGIN_DATA because ${reason}${advice}`);
     }
-    if (!explicit)
-        return normal;
-    if (!fromProject(explicit) || (path.isAbsolute(explicit) && real(explicit) === real(normal)))
-        return explicit;
-    // Going on with another folder would leave out the user's own deny rules without a word.
-    throw new Error(`CLAUDE_PLUGIN_DATA is "${shown}", which is relative or inside the project: unset it, or name a folder outside the project`);
+    return path.resolve(explicit);
+}
+// For the commands that only read: a named data folder without settings means the defaults, so say so.
+function missingSettingsNote(pluginRoot, dataRoot) {
+    if (!process.env.CLAUDE_PLUGIN_DATA || isSameDir(dataRoot, defaultDataRoot(pluginRoot)) || statOrNull(path.join(dataRoot, "config.jsonc")))
+        return null;
+    return `metamorph: no config.jsonc in ${shown(dataRoot)} (CLAUDE_PLUGIN_DATA): no settings of yours were found there, so the defaults apply, deny rules included`;
 }
 const isValidEntry = (e) => e && typeof e === "object" && typeof e.originalPath === "string" && typeof e.runId === "string" &&
     (typeof e.backupPath === "string" || e.backupPath === null);

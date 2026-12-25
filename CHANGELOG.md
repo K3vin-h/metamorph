@@ -24,6 +24,7 @@ Going back to version 1 after deleting these files loses its history.
 
 ### Changed
 
+- Folders from environment variables, which a project's settings can set, are checked: metamorph reads only its own plugin folder, and a relative data folder or one reached through the current project is refused with an error. Read-only commands say when a named data folder has no settings.
 - **Settings, suggestions and backups are no longer imported from neighbouring folders**, such as an older version's folder. If an old build left them there, see [docs/plugin-runtime.md](docs/plugin-runtime.md#data-left-in-an-older-versions-folder): until you bring them over, the defaults apply and those backups are not listed.
 - Writes go to agent and skill files only. A write is refused for CLAUDE.md, settings, hooks, `rules` files, files your hooks run, and the links to them that metamorph recognises. It does not recognise every link or script: see [docs/security-review.md](docs/security-review.md#known-limits).
 - A write asks your Claude Code `Edit` and `Read` deny and ask rules, and cannot change frontmatter that grants or limits power, or the `name` of an existing file.
