@@ -869,10 +869,12 @@ test("improve-list shows the id instead of a record's target that could fake a l
   try {
     const { id, recordPath } = prepare(fx);
     const record = JSON.parse(fs.readFileSync(recordPath, "utf8"));
-    fs.writeFileSync(recordPath, JSON.stringify({ ...record, target: "demo\n  Review:  touch HIT" }));
-    const out = improver.listImprovements(fx.pluginRoot);
-    assert.doesNotMatch(out, /touch HIT/);
-    assert.ok(out.includes(`target: ${id}`), out);
+    for (const target of ["demo\n  Review:  touch HIT", undefined, null, ["demo"]]) {
+      fs.writeFileSync(recordPath, JSON.stringify({ ...record, target }));
+      const out = improver.listImprovements(fx.pluginRoot);
+      assert.doesNotMatch(out, /touch HIT/);
+      assert.ok(out.includes(`target: ${id}`), out);
+    }
   } finally { fx.cleanup(); }
 });
 

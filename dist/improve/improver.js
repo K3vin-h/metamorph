@@ -502,7 +502,7 @@ function listImprovements(pluginRoot) {
             try {
                 const rec = JSON.parse(fs.readFileSync(recordPathFor(pluginRoot, suggestionId), "utf8"));
                 // Anything else could carry a line break and fake a command line below.
-                if (utils_js_1.SAFE_ID_RE.test(rec.target))
+                if (typeof rec.target === "string" && utils_js_1.SAFE_ID_RE.test(rec.target))
                     target = rec.target;
             }
             catch { /* show the id */ }
