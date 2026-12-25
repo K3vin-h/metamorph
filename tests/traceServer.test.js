@@ -176,3 +176,10 @@ test("content is capped through the API, and the running flag is served", async 
         rmTemp(root);
     }
 });
+
+// Nothing reads real logs for the overview yet; only scripts/serve-sample.mjs shows one, from made-up data.
+test("the real server has no source for the overview, also with the token", async () => {
+    await withServer(await fixtureTrace(), async (server) => {
+        assert.equal((await call(server, "/api/overview")).status, 404);
+    });
+});

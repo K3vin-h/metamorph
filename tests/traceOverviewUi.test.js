@@ -655,3 +655,18 @@ test("the page serves the view and the two chip files from fixed entries, under 
         rmTemp(root);
     }
 });
+
+test("the parts stand in the order of the look: goal, agents, callout, chip, timeline", async () => {
+    const { root, one } = await load(FIXTURE);
+    const classes = (node) => node.children.map((child) => child.className);
+    assert.deepEqual(classes(root()).filter((name) => ["ov-goal", "ov-grid", "ov-timeline"].includes(name)),
+        ["ov-goal", "ov-grid", "ov-timeline"]);
+    assert.deepEqual(classes(one("ov-grid")), ["ov-agents", "ov-callout", "ov-stage"]);
+});
+
+test("reduced motion turns off the one transition of the overview", () => {
+    const css = read(path.join(PUBLIC, "overview.css"));
+    assert.deepEqual(css.match(/transition:[^;}]*|animation[\w-]*:[^;}]*/g),
+        ["transition: outline-color .15s", "transition: none"]);
+    assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*\.ov-cell \{ transition: none; \}/);
+});
