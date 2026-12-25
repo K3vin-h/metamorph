@@ -341,9 +341,9 @@ function sweepBelow(text) {
 const STATED = /(?<![A-Za-z0-9])(password|passwd|passphrase|passcode|pwd|(?:api|private|access)[ _-]?key|secret|token)(?![A-Za-z0-9_-])[*`"']{0,4}(?:[ \t]{1,4}(?:for|of|on|to)(?:[ \t]{1,4}(?!(?:is|was)(?![\w-]))[\w'’.-]{1,30}){1,4}?)?[ \t]{1,4}(?:is|was|will be|would be)(?![\w-])(?:[ \t]{1,4}(?:now|currently|still|just|actually|set to|changed to)(?![\w-]))?[ \t]{0,4}:?(?:[ \t]{1,4}|[ \t]{0,4}(?:\r?\n|\\{1,7}n\uE001?)[ \t]{0,8})/gi;
 // "use X as the password"
 const USE_AS = /(?<![\w-])(?:use|using|enter|type)[ \t]{1,4}(?:(["'`])([^"'`\n]{3,200})\1|([^\s"'`]{3,2000}))[ \t]{1,4}as[ \t]{1,4}(?:the|your|my|a|an|our)[ \t]{1,4}(?:[\w-]{1,20}[ \t]{1,4}){0,2}?(?:password|passphrase|passcode|secret|token)(?![\w-])/dgi;
-// the whole token: a quote, "<" or "\" ends it only where it closes a string, a tag or an escaped line
 // further words of a stated password, each holding a digit
 const MORE = /(?:[ \t]{1,4}(?=[^\s"'`<\\]{0,40}\d)[^\s"'`<\\]{1,200}){0,5}/y;
+// the whole token: a quote, "<" or "\" ends it only where it closes a string, a tag or an escaped line
 const WORD = /[*`]{0,3}((?:[^\s"'`<\\]|["'](?=\w)|<(?!\/)|\\(?![nrt"'\\]))+)/dy;
 const TRAILING = /[.!?:,;)\]}|*]{1,8}$/;
 // "if password is valid_password:" opens a block of code
