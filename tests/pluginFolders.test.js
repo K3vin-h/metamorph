@@ -441,3 +441,18 @@ test("a refused data folder says what to do", (t) => {
   assert.equal(result.status, 1, result.stdout);
   assert.match(result.stderr, /start from another folder, or move the data folder/);
 });
+
+test("no home folder to ask for does not break the folder checks", (t) => {
+  const box = sandbox(t);
+  const shim = path.join(box.top, "nohome.js");
+  write(shim, 'require("os").homedir = () => { throw new Error("uv_os_homedir returned ENOENT"); };');
+  const code = 'require(process.argv[1]); const r = require(process.argv[2]); const root = r.resolvePluginRoot(); console.log(r.resolveDataRoot(root));';
+  const own = path.join(box.top, "elsewhere");
+  const result = spawnSync(process.execPath, ["-e", code, shim, path.join(box.plugin, "dist", "runtime.js")], {
+    cwd: box.project,
+    env: { PATH: process.env.PATH, CLAUDE_PLUGIN_ROOT: box.plugin, CLAUDE_PLUGIN_DATA: own },
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), own);
+});
