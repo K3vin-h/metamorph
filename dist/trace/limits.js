@@ -219,7 +219,13 @@ function loadLimits({ dataRoot, pluginRoot, folders, sessionId, live, isCurrent 
     let evidence = true;
     let bytes = 0;
     const addFile = (file, slash, kind) => {
-        bytes += fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0;
+        try {
+            bytes += fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0;
+        }
+        catch (err) {
+            if (err.code !== "ENOTDIR") // Node 18 throws it when .claude is a file; newer ones say "no entry".
+                throw err;
+        }
         if (bytes > MAX_SETTINGS_BYTES) {
             why.add("many");
             evidence = false;
