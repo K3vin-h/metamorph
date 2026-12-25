@@ -106,20 +106,27 @@ function canvas(columns, rows) {
         if (y < 0 || y >= rows) return;
         let opening = ""; // an isolate takes no column, so it rides in a neighbour's cell
         let last = null;
-        for (const ch of text) {
+        let open = false;
+        // wrap and cut can part a pair: a line that starts inside one opens it again here, and is closed below.
+        for (const ch of /^[^\u2068\u2069]*\u2069/.test(text) ? `\u2068${text}` : text) {
             const n = size(ch);
             if (!n) {
                 if (ch === "\u2068") opening = ch;
-                else if (last) last.ch += ch;
+                else if (open) {
+                    last.ch += ch;
+                    open = false;
+                } else opening = "";
                 continue;
             }
-            if (x < 0 || x + n > Math.min(limit, columns)) return;
+            if (x < 0 || x + n > Math.min(limit, columns)) break;
             const { bg } = grid[y][x];
             grid[y][x] = last = { ch: opening + ch, fg, bg };
+            open = open || Boolean(opening);
             opening = "";
             if (n === 2) grid[y][x + 1] = { ch: "", fg, bg };
             x += n;
         }
+        if (open) last.ch += "\u2069";
     };
     return { grid, put };
 }

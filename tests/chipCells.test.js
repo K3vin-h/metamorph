@@ -330,6 +330,17 @@ test("isolates around a right-to-left name reach the terminal and take no column
     }
 });
 
+test("a pair of isolates parted by wrapping or cutting is closed again on each line", () => {
+    const name = "\u05d0\u05d1\u05d2 \u05d3\u05d4\u05d5 \u05d6\u05d7\u05d8 ".repeat(4).trim();
+    const bad = scene({ label: `\u2068${name}\u2069`, status: `\u2068${name}\u2069` });
+    for (const b of bad.blocks) Object.assign(b, { name: `\u2068${name}\u2069`, sentence: `calls \u2068${name}\u2069 14` });
+    for (let columns = 1; columns <= 120; columns++) {
+        for (const line of text(draw(columns, { rows: 80 }, bad)).split("\n")) {
+            assert.match(line, /^(?:[^\u2068\u2069]|\u2068[^\u2068\u2069]*\u2069)*$/u, `at ${columns}: ${JSON.stringify(line)}`);
+        }
+    }
+});
+
 test("unknown warnings are said", () => {
     assert.match(text(draw(60, {}, scene({ warnings: null }))), /warnings unknown/);
 });
