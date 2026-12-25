@@ -301,7 +301,7 @@ async function main() {
     catch (err) {
         logError(command ?? "unknown", err);
         // Say why nothing changed; the log alone is invisible to whoever ran the command
-        if (["config-set", "config-write", "rollback-file", "rollback-run"].includes(command)) {
+        if (["config-set", "config-write", "improve-approve", "rollback-file", "rollback-run"].includes(command)) {
             console.error(err.message);
         }
         if (command === "session-start" || command === "session-end") {
