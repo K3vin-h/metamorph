@@ -266,13 +266,34 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
         runId,
         timestamp: new Date().toISOString(),
         writtenChecksum: (0, security_js_1.sha256)(proposedContent),
+        backupChecksum: existed ? (0, security_js_1.sha256)(currentBytes) : null,
+    };
+    // The bytes on disk now; null when nothing is there, undefined for a link or anything but a file
+    const readNow = () => {
+        try {
+            if (!fs.lstatSync(confined).isFile())
+                return undefined;
+            return fs.readFileSync(confined);
+        }
+        catch (err) {
+            if (!(0, hookErrors_js_1.isNodeError)(err, "ENOENT"))
+                throw err;
+            return null;
+        }
+    };
+    const changed = "The file changed while metamorph was writing, so nothing was written";
+    // shortcut: a save between this re-read and the rename is still lost; closing that needs a lock editors honor
+    const beforeRename = () => {
+        const now = readNow();
+        if (existed ? !now?.equals(currentBytes) : now !== null)
+            throw new Error(changed);
     };
     try {
-        (0, atomicWrite_js_1.atomicWrite)(confined, proposedContent);
+        (0, atomicWrite_js_1.atomicWrite)(confined, proposedContent, { beforeRename });
     }
     catch (err) {
         removeBackup(backupPath);
-        return { ok: false, error: `Failed to write file: ${err}` };
+        return { ok: false, error: err.message === changed ? `${changed}: ${confined}` : `Failed to write file: ${err}` };
     }
     manifest.entries[relPath] = entry;
     if (legacyKey)
@@ -284,24 +305,31 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
         (0, hookErrors_js_1.logHookError)(pluginRoot, "write-manifest", err);
         // Make ok:false truthful: undo the target write
         const reason = err instanceof Error ? err.message : err;
+        const recover = backupPath ? ` Restore manually from backup ${backupPath}.` : " It is a new file; delete it manually.";
+        // Only our own bytes are taken back: a save made since is the user's
+        const keep = () => {
+            if (!readNow()?.equals(Buffer.from(proposedContent, "utf8")))
+                throw new Error("the file changed since, so it was left as it is");
+        };
         try {
             if (existed)
-                (0, atomicWrite_js_1.atomicWrite)(confined, currentBytes);
-            else
+                (0, atomicWrite_js_1.atomicWrite)(confined, currentBytes, { beforeRename: keep });
+            else {
+                keep();
                 fs.unlinkSync(confined);
+            }
         }
         catch (undoErr) {
             return {
                 ok: false,
-                error: `File ${confined} was written but the manifest update failed (${reason}) and the automatic undo failed (${undoErr}).` +
-                    (backupPath ? ` Restore manually from backup ${backupPath}.` : " It is a new file; delete it manually."),
+                error: `File ${confined} was written but the manifest update failed (${reason}) and the automatic undo failed (${undoErr}).` + recover,
             };
         }
         removeBackup(backupPath);
         return { ok: false, error: `Manifest update failed (${reason}); the write to ${confined} was undone.` };
     }
     // Manifest is durable: the superseded backups are no longer referenced
-    if (existingEntry && existingEntry.backupPath !== backupPath) {
+    if (existingEntry?.backupPath && existingEntry.backupPath !== backupPath) {
         const old = confineBackup(pluginRoot, existingEntry.backupPath);
         const stillUsed = Object.values(manifest.entries).some((e) => e.backupPath && confineBackup(pluginRoot, e.backupPath) === old);
         if (!stillUsed)
