@@ -220,6 +220,37 @@ test("a new file and a file outside this project are not reported as not found",
   }
 });
 
+test("a record for a file that is not an agent or skill is refused and names the backup", async () => {
+  const project = setupAgent("ORIGINAL\n");
+  const pluginRoot = mkPluginRoot();
+  try {
+    assert.ok((await writeWithBackup(project.target, "IMPROVED\n", "run-1", CLAUDEMD_CFG, pluginRoot)).ok);
+    // Version 1 could record such a file under a widened write.allow.
+    const rule = path.join(path.dirname(path.dirname(project.target)), "rules", "r.md");
+    fs.mkdirSync(path.dirname(rule));
+    fs.writeFileSync(rule, "mine\n");
+    const file = path.join(pluginRoot, "backups", "manifest.json");
+    const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
+    const backup = path.join(pluginRoot, "backups", "r.md.metamorph-bak");
+    fs.writeFileSync(backup, "old\n");
+    manifest.entries["rules/r.md"] = { originalPath: rule, backupPath: backup, runId: "run-2", timestamp: "t" };
+    fs.writeFileSync(file, JSON.stringify(manifest));
+    const refused = async (reason) => {
+      const res = await rollbackFile(pluginRoot, "rules/r.md");
+      assert.ok(!res.ok);
+      assert.match(res.error, reason);
+      assert.ok(res.error.includes(backup), res.error);
+      assert.equal(fs.readFileSync(rule, "utf8"), "mine\n");
+    };
+    await refused(/allow-glob-missing/);
+    fs.writeFileSync(path.join(pluginRoot, "config.jsonc"), '{"write":{"allow":["agents/**","rules/**"]}}');
+    await refused(/only edits agent and skill files/);
+  } finally {
+    rmTemp(pluginRoot);
+    project.restore();
+  }
+});
+
 test("a broken config does not narrow undo to the default allow list", async () => {
   const project = setupAgent("ORIGINAL\n");
   const pluginRoot = mkPluginRoot();

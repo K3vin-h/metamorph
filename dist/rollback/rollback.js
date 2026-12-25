@@ -182,7 +182,9 @@ function rollbackFileLocked(pluginRoot, filePath, expect) {
     }
     const perm = (0, permissions_js_1.checkWritePermission)(confinedTarget, config, claudeRoot, projectRoot, true);
     if (!perm.allowed) {
-        return { ok: false, error: `Restore rejected: write permission denied (${perm.reason}) for ${relPath}` };
+        // Name the backup only if it is really one, so the user can restore by hand.
+        const kept = confineBackup(pluginRoot, entry.backupPath);
+        return { ok: false, error: `Restore rejected: write permission denied (${perm.reason}) for ${relPath}${kept && !isGone(kept) ? `. The backup is kept: ${entry.backupPath}` : ""}` };
     }
     if (isGone(entry.backupPath)) {
         return { ok: false, error: `Backup file not found: ${entry.backupPath}. It may have been deleted externally.` };
