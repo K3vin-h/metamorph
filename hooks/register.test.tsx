@@ -26,7 +26,7 @@ const NAMES = ["GOAL", "CONTEXT", "SKILLS", "TOOLS", "FILES", "ERRORS", "RESULT"
 type Seen = { runs: string[][]; opened: number; closed: number; toasts: string[]; copies: string[] };
 
 // Stands for the engine and the fixed program beneath the mod.
-function world(on: any, { env = {} as Record<string, string>, platform = "linux", child = 0, osascript = 0, store = {} as Record<string, unknown> | null, copied = true } = {}) {
+function world(on: any, { env = {} as Record<string, string>, platform = "linux", child = 0, osascript = 0, store = {} as Record<string, unknown> | null, copied = true, stderr = "it broke\n" } = {}) {
   const seen: Seen = { runs: [], opened: 0, closed: 0, toasts: [], copies: [] };
   const clock = mock.clock(on);
   // Read at each call, so a test can move the session to another terminal.
@@ -64,7 +64,7 @@ function world(on: any, { env = {} as Record<string, string>, platform = "linux"
           labels: NAMES.map((name, i) => ({ id: name.toLowerCase(), name, number: i + 1, sentence: "things.", col: i * 3, row: i * 2, picture: { col: i * 3 + 1, row: i * 2 + 1 } })),
         })
       : "";
-    return { value: { exitCode, stdout, stderr: exitCode ? "it broke\n" : "", isStdoutTruncated: false, isStderrTruncated: false } };
+    return { value: { exitCode, stdout, stderr: exitCode ? stderr : "", isStdoutTruncated: false, isStderrTruncated: false } };
   });
   return { seen, clock };
 }
@@ -284,6 +284,19 @@ test("a failing program shows its error and is not run again", async ($, on) => 
 
   expect((await ui.find({ type: "Text", text: /failed/ }))?.text).toBe("The chip program failed: it broke");
   expect(seen.runs).toHaveLength(1);
+  await ui.unmount();
+});
+
+test("the program's error line reaches the pane without control characters, and cut", async ($, on) => {
+  // A colour, a window title, a C1 sequence, a carriage return, a backspace and a right-to-left override.
+  const stderr = "\x1b[31mit\x1b[0m \x1b]0;made-up title\x07broke\x9b2J\r\b\u202e " + "x".repeat(500) + "\n";
+  const { clock } = world(on, { child: 1, stderr });
+  await run($);
+  const ui = await mounted($, clock);
+  await clock.advance(1);
+
+  const shown = (await ui.find({ type: "Text", text: /failed/ }))?.text;
+  expect(shown).toBe("The chip program failed: " + ("it broke " + "x".repeat(500)).slice(0, 200));
   await ui.unmount();
 });
 

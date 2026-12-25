@@ -36,6 +36,10 @@ const pending = new Set<string>();
 
 type Size = { columns: number; rows: number; pixels: string; block: string };
 
+// Text from another program: no escape sequences and no control or invisible characters, which Text refuses, and cut.
+const ESCAPES = /(\x1b\]|\x9d)[^\x07\x1b\x9c]*(\x07|\x9c|\x1b\\)?|(\x1b\[|\x9b)[0-?]*[ -\/]*[@-~]|\x1b[ -\/]*[0-~]/g;
+const plain = (text: string) => text.replace(ESCAPES, "").replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "").slice(0, 200);
+
 async function script($: EngineInterface) {
   const env = await $.process.hookEnv();
   return { env, path: `${env.CLAUDE_PLUGIN_ROOT}/dist/chip/demo.js` };
@@ -54,7 +58,7 @@ async function draw($: EngineInterface, key: string, size: Size) {
     }
     drawing = JSON.parse(out.stdout);
   } catch (err) {
-    drawing = { error: String(err instanceof Error ? err.message : err).slice(0, 200) };
+    drawing = { error: plain(String(err instanceof Error ? err.message : err)) };
   }
   // A few sizes are kept, so two screens of different widths don't take turns redrawing.
   const keep = (made: Drawing) =>
