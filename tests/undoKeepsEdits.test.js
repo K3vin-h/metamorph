@@ -725,3 +725,47 @@ test("rollback-run: a backup folder that became a file means the backup is not f
   fs.writeFileSync(dir, "x");
   assert.match(home.run("rollback-run", "r1").stdout, /backup not found/);
 });
+
+// Two faults together: the file is edited (or unreadable) and the undo fails before it can notice.
+const diskFull = `
+  const open = fs.openSync;
+  fs.openSync = (p, flags, ...rest) => {
+    if (failed && flags === "wx" && String(p).startsWith(require("path").join(require("path").dirname(FILE), "."))) throw new Error("ENOSPC");
+    return open(p, flags, ...rest);
+  };`;
+const readFailsOnce = `
+  const read = fs.readFileSync;
+  let once = false;
+  fs.readFileSync = (p, ...rest) => {
+    if (failed && p === FILE && !once) { once = true; throw new Error("EIO"); }
+    return read(p, ...rest);
+  };`;
+
+for (const [name, before, then, fault] of [
+  ["a file there was, edited, and no room for the undo", NEW, write("late edit\n"), diskFull],
+  ["a new file, edited, and the undo cannot read it", null, write("late edit\n"), readFailsOnce],
+  ["a file there was, made unreadable", NEW, "fs.chmodSync(FILE, 0)", ""],
+  ["a new file, made unreadable", null, "fs.chmodSync(FILE, 0)", ""],
+]) {
+  test(`write: a failed record, ${name}: no advice over the file`, (t) => {
+    const home = setup(t);
+    if (before === null) fs.unlinkSync(home.file);
+    const backups = home.backups();
+    const result = writeAgain(home, failRecord(then) + fault);
+    assert.equal(result.ok, false);
+    assert.match(result.error, /left as it is/);
+    assert.doesNotMatch(result.error, /delete|restore/i);
+    const kept = home.backups().filter((f) => !backups.includes(f));
+    assert.equal(kept.length, before === null ? 0 : 1);
+    if (before !== null) assert.ok(result.error.includes(kept[0]), result.error);
+  });
+}
+
+test("write: a failed record on a new file that cannot be removed says to delete it", (t) => {
+  const home = setup(t);
+  fs.unlinkSync(home.file);
+  const result = writeAgain(home, `${failRecord("")}
+    const unlink = fs.unlinkSync;
+    fs.unlinkSync = (p) => { if (failed && p === FILE) throw new Error("EPERM"); unlink(p); };`);
+  assert.match(result.error, /automatic undo failed.*EPERM.*delete it manually/);
+});
