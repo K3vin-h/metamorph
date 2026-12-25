@@ -38,8 +38,6 @@ exports.scrubTokenShapes = scrubTokenShapes;
 exports.confinePath = confinePath;
 exports.wrapUntrusted = wrapUntrusted;
 exports.stripDirectives = stripDirectives;
-exports.sanitizeUserSnippet = sanitizeUserSnippet;
-exports.wrapUserSnippet = wrapUserSnippet;
 exports.sha256 = sha256;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
@@ -52,8 +50,18 @@ const crypto = __importStar(require("crypto"));
 const JWT = /(?<![A-Za-z0-9_])eyJ[A-Za-z0-9_-]{10,}(?:(\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b)?/g;
 // sk and pk need their separator, or names like "skill-creator-for-big-projects" go too.
 const SK_PK = "(?:sk|pk)(?=[_-])";
-const KEYWORD_KEY = new RegExp(`\\b(?:${SK_PK}|(?:api[_-]?key|token|secret|auth|bearer)[_-]?)[\\w\\-]{16,}`, "gi");
-const ENV_LINE = /^[+\- ]?[A-Za-z_][A-Za-z0-9_]{2,}=\S{8,}/gm;
+const KEYWORD_KEY = new RegExp(`\\b(?:${SK_PK}|(?:api[_-]?key|token|secret|auth|bearer)(?:[_-]|(?=[A-Za-z_-]{0,200}\\d)))[\\w\\-]{16,}`, "gi");
+// Exact values that say where or how something runs. A name that sounds secret hides them all the same.
+const SETTING = "(?:production|development|staging|sandbox|preview|testing|information|critical|disabled|standard|en_US\\.UTF-8|host\\.docker\\.internal|(?:localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0)(?::\\d{1,5})?)";
+exports.HARMLESS_SETTING = new RegExp(`^${SETTING}$`);
+// What an example file holds, under any name: a placeholder, or a local address with no user or password in it.
+const EXAMPLE = "(?:[Yy]our[-_][A-Za-z_-]{2,60}|[xX]{3,40}|(?:https?|postgres(?:ql)?|rediss?|mongodb|amqp|mysql|wss?)://(?:localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0)(?::\\d{1,5})?(?:/[\\w./-]{0,100})?)";
+exports.EXAMPLE_VALUE = new RegExp(`^${EXAMPLE}$`);
+// A picture, font or document in a data address, told by how such a file begins, is no setting's value
+// (the same forms as in trace/keyShape.js).
+const MEDIA = "data:(?:image/(?:png;base64,iVBORw0KGgo|jpe?g;base64,/9j/|gif;base64,R0lGOD|webp;base64,UklGR|svg\\+xml;base64,(?:PHN2Zy|PD94bW))"
+    + "|application/pdf;base64,JVBERi|font/(?:woff2?|ttf|otf);base64,(?:d09GM|AAEAAA|T1RUTw)|audio/(?:mpeg|wav|ogg);base64,(?:SUQz|UklGR|T2dnUw)|video/mp4;base64,AAAA)[A-Za-z0-9+/]*={0,2}";
+const ENV_LINE = new RegExp(`^[+\\- ]?[A-Za-z_][A-Za-z0-9_]{2,}=(?!(["']?)${EXAMPLE}\\1(?!\\S))(?!(?<!(?:[Pp][Aa][Ss][Ss]|[Pp][Ww][Dd]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn]|[Kk][Ee][Yy]|[Cc][Rr][Ee][Dd]|[Aa][Uu][Tt][Hh]|[Ss][Aa][Ll][Tt]|[Pp][Ii][Nn])[A-Za-z0-9_]{0,40}=)[\"']?${MEDIA}[\"']?[>)/;]{0,3}(?!\\S))(?!(?<!(?:[Pp][Aa][Ss][Ss]|[Pp][Ww][Dd]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn]|[Kk][Ee][Yy]|[Cc][Rr][Ee][Dd]|[Aa][Uu][Tt][Hh]|[Ss][Aa][Ll][Tt]|[Pp][Ii][Nn])[A-Za-z0-9_]{0,40}=)(["']?)${SETTING}\\2(?!\\S))\\S{8,}`, "gm");
 const BEARER = /bearer\s+[\w\-._~+/]+=*/gi;
 const SECRET_PATTERNS = [
     // PEM private key blocks come first: later rules would eat the BEGIN line and leave the body.
@@ -186,15 +194,9 @@ function stripDirectives(text) {
     }
     return result;
 }
-/** Scrub + strip user/transcript snippets before LLM context (no wrapper). */
-function sanitizeUserSnippet(text, maxLen = 80) {
-    return stripDirectives(scrubSecrets(text)).slice(0, maxLen);
-}
-/** Same as sanitizeUserSnippet, wrapped for improve-context fields. */
-function wrapUserSnippet(text, maxLen = 80) {
-    return wrapUntrusted(sanitizeUserSnippet(text, maxLen));
-}
 function sha256(content) {
     return crypto.createHash("sha256").update(content, "utf8").digest("hex");
 }
+// For the tests, so none of these is left without a planted secret.
+exports.SECRET_PATTERNS = SECRET_PATTERNS;
 //# sourceMappingURL=security.js.map
