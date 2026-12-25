@@ -38,7 +38,7 @@ A symlink is a file that acts as a shortcut to somewhere else. Without care, a p
 
 1. **Rejects any path with a `..` segment** outright (the directory-climb trick). Only a whole segment counts, so a name like `my..notes.md` is not rejected here.
 2. **Resolves the real path** of the target, following shortcuts. If the file doesn't exist yet, it resolves the real path of the *parent folder* first and appends the filename — catching symlink escapes a naive check would miss.
-3. **Requires the real path to sit inside an allowed folder** (`~/.claude`, plus your current project folder). Anything outside is rejected.
+3. **Requires the real path to sit inside an allowed folder** (`~/.claude`, plus your current project folder). Anything outside is rejected. `checkWritePermission` compares it with real paths too, so a project or home folder reached through a link works; `~/.claude` itself is not resolved there, so one linked from a dotfiles repository stays uneditable.
 
 ## Control 2 — write permissions (`checkWritePermission`)
 
@@ -46,6 +46,7 @@ Even for a path inside the allowed folders, metamorph checks whether *that speci
 
 - `path-traversal` — the path still contains a `..` trick.
 - `outside-root` — the file isn't under `~/.claude` (and isn't an approved project-local `CLAUDE.md`).
+- `linked-file` — the global `CLAUDE.md` is a link to the project's file; neither is edited through it.
 - `category-disabled` — edits are turned off for that category (`agents`, `skills`, or `claudeMd`) in your settings.
 - `deny-glob` — the file matches a "never write" pattern.
 - `allow-glob-missing` — an "only write these" list is defined and this file isn't on it.

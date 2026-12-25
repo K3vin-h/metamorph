@@ -68,6 +68,7 @@ All notable changes to this project are documented here, following [Keep a Chang
 - Hook error log is scrubbed and rotated, and stdin is read with a bound.
 - YAML tool lists are parsed, and unknown tools are told apart from none declared.
 - Importing `dist/index.js` has no side effects.
+- Improve and rollback work on a project's `.claude/CLAUDE.md` when the project or home folder is reached through a symlink (they were refused as `outside-root`); a link that leaves the allowed folders and a `~/.claude` linked elsewhere stay refused. `write.deny` rules such as `**/CLAUDE.md` now cover the project's `.claude/CLAUDE.md`, `improve` refuses a CLAUDE.md that is a link to another file, and `read.denyGlobs` matches when the home folder or `~/.claude` is a link.
 
 ### Security
 
