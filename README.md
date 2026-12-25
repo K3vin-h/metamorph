@@ -4,7 +4,7 @@ See what your Claude Code agents did, understand it, then improve them.
 
 **Version 2 is in development on this branch.** Version 1 stays on `main`.
 
-You need Node.js 18 or newer. There are no dependencies to install and nothing to build. macOS and Linux are supported; Windows is not. It reads Claude Code sessions only.
+You need Node.js 18 or newer. There are no dependencies to install and nothing to build. macOS and Linux are supported; Windows is not. It reads Claude Code sessions only. The `/metamorph` pane needs Claude Code 2.1.337 or newer.
 
 ## See what happened in a session
 
@@ -45,7 +45,7 @@ More on the page, its labels and its limits: [docs/session-trace.md](docs/sessio
 - Explanations of what was built and why.
 - Improvements for your agents, backed by what their runs show, that you approve or reject.
 
-None of these work yet. The plugin module in this branch is a placeholder, and version 1's commands and session hooks are removed.
+None of these work yet. `/metamorph` opens a prototype pane filled with made-up data, and version 1's commands and session hooks are removed.
 
 The mod is checked by hand with `claude plugin validate .` and `claude plugin test .`, because the CI machines have no Claude Code.
 

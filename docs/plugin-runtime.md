@@ -4,7 +4,7 @@ How metamorph is packaged and how it preserves your data across updates.
 
 ## Packaging
 
-metamorph is a Claude Code plugin. `.claude-plugin/plugin.json` (with `marketplace.json`) describes it, and `hooks/hooks.json` names its mod module, `hooks/register.tsx`, a placeholder for now. It registers one command, `/metamorph`, which opens a prototype pane filled with made-up data; it registers no session hook. The command line is `dist/index.js`.
+metamorph is a Claude Code plugin. `.claude-plugin/plugin.json` (with `marketplace.json`) describes it, and `hooks/hooks.json` names its mod module, `hooks/register.tsx`. It registers one command, `/metamorph`, which opens a prototype pane filled with made-up data; it registers no session hook. The pane needs Claude Code 2.1.337 or newer, which `plugin.json` declares under `engines`. The command line is `dist/index.js`.
 
 `package.json`, `plugin.json` and `marketplace.json` list the **same version number**. `tests/packageValidation.test.js` fails if they drift apart.
 
