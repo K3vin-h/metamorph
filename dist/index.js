@@ -38,16 +38,19 @@ const path = __importStar(require("path"));
 const os = __importStar(require("os"));
 const runtime_js_1 = require("./runtime.js");
 const hookErrors_js_1 = require("./hookErrors.js");
-// Root lookup order (keep hooks/hooks.json in sync):
-// CLAUDE_PLUGIN_ROOT, PLUGIN_ROOT, CURSOR_PLUGIN_ROOT, CODEX_PLUGIN_ROOT, then this file's parent dir.
-// `||` so an empty value falls through, like the shell `:-` used by the commands
-const PLUGIN_ROOT = process.env.CLAUDE_PLUGIN_ROOT ||
-    process.env.PLUGIN_ROOT ||
-    process.env.CURSOR_PLUGIN_ROOT ||
-    process.env.CODEX_PLUGIN_ROOT ||
-    path.dirname(__dirname);
 const CLAUDE_ROOT = path.join(os.homedir(), ".claude");
-const DATA_ROOT = (0, runtime_js_1.resolveDataRoot)(PLUGIN_ROOT);
+const PLUGIN_ROOT = (0, runtime_js_1.resolvePluginRoot)();
+let DATA_ROOT;
+try {
+    DATA_ROOT = (0, runtime_js_1.resolveDataRoot)(PLUGIN_ROOT);
+}
+catch (err) {
+    if (require.main !== module)
+        throw err;
+    // In Claude Code, exit 1 from SessionStart or SessionEnd does not block the session; Cursor and Codex are unchecked.
+    console.error(err.message);
+    process.exit(1);
+}
 function logError(context, err) {
     (0, hookErrors_js_1.logHookError)(DATA_ROOT, context, err);
 }

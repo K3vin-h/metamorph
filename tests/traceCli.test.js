@@ -8,7 +8,7 @@ const { spawn, spawnSync } = require("child_process");
 const { mkTemp, rmTemp } = require("./_setup.js");
 const f = require("./_traceFixture.js");
 
-const ENTRY = path.join(__dirname, "..", "dist", "index.js");
+const DIST = path.join(__dirname, "..", "dist");
 
 // A fully pinned environment: the command can only see the temp folders.
 function sandbox() {
@@ -18,7 +18,9 @@ function sandbox() {
     const file = f.writeSession(path.join(home, ".claude", "projects"), f.skillSession());
     const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, CLAUDE_PLUGIN_ROOT: plugin,
         CLAUDE_PLUGIN_DATA: data };
-    return { root, data, file, env };
+    // The program runs from the plugin folder, as installed: any other folder named there is ignored.
+    fs.cpSync(DIST, path.join(plugin, "dist"), { recursive: true });
+    return { root, data, file, env, entry: path.join(plugin, "dist", "index.js") };
 }
 const listing = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const full = path.join(dir, entry.name);
@@ -29,7 +31,7 @@ test("errors go to stderr with exit 1 and write nothing", () => {
     const box = sandbox();
     try {
         const before = listing(box.root);
-        const run = (...args) => spawnSync(process.execPath, [ENTRY, "trace", ...args], { env: box.env, encoding: "utf8" });
+        const run = (...args) => spawnSync(process.execPath, [box.entry, "trace", ...args], { env: box.env, encoding: "utf8" });
         const cases = [[[], /Usage/], [["ffffffff"], /No session starts with/], [[box.file, "--port", "0"], /--port/],
             [[box.file, "--port", "x"], /--port/], [[box.file, "--port"], /--port/], [[box.file, "--nope"], /Unexpected/],
             [[box.file, "extra"], /Unexpected/], [[__filename], /must be a \.jsonl file inside/],
@@ -67,7 +69,7 @@ test("TraceError messages print in full, without control characters", () => {
         fs.mkdirSync(dir);
         const files = ["1111", "2222"].map((end) => path.join(dir, `abcdef01-${end}.jsonl`));
         files.forEach((file) => fs.writeFileSync(file, ""));
-        const run = (...args) => spawnSync(process.execPath, [ENTRY, "trace", ...args], { env: box.env, encoding: "utf8" });
+        const run = (...args) => spawnSync(process.execPath, [box.entry, "trace", ...args], { env: box.env, encoding: "utf8" });
         const many = run("abcdef01").stderr;
         for (const file of files)
             assert.ok(many.includes(`\n${file}`), many);
@@ -102,7 +104,7 @@ for (const signal of ["SIGTERM", "SIGINT"]) {
         try {
             const before = listing(box.root);
             const port = await freePort();
-            child = spawn(process.execPath, [ENTRY, "trace", f.SESSION_ID.slice(0, 8), "--port", String(port)],
+            child = spawn(process.execPath, [box.entry, "trace", f.SESSION_ID.slice(0, 8), "--port", String(port)],
                 { env: box.env });
             const exited = exitOf(child);
             let printed = "";
@@ -140,7 +142,7 @@ test("findings read the saved history and leave it as it was", { timeout: 20000 
         fs.writeFileSync(profile, saved);
         const before = listing(box.root);
         const port = await freePort();
-        child = spawn(process.execPath, [ENTRY, "trace", box.file, "--port", String(port)], { env: box.env });
+        child = spawn(process.execPath, [box.entry, "trace", box.file, "--port", String(port)], { env: box.env });
         const token = (await started(child)).match(/#token=([0-9a-f]+)/)[1];
         const res = await fetch(`http://127.0.0.1:${port}/api/findings`, { headers: { Authorization: `Bearer ${token}` } });
         const { data } = await res.json();
@@ -161,7 +163,7 @@ test("the default port is 4870", { timeout: 20000 }, async () => {
     const box = sandbox();
     let child;
     try {
-        child = spawn(process.execPath, [ENTRY, "trace", box.file], { env: box.env });
+        child = spawn(process.execPath, [box.entry, "trace", box.file], { env: box.env });
         // A busy 4870 on this machine is reported by number, which proves the default just as well.
         const output = await started(child).catch((err) => err.message);
         assert.match(output, /127\.0\.0\.1:4870\/#token=|Port 4870 is in use/);
@@ -178,7 +180,7 @@ async function followed(run) {
     let child;
     try {
         const port = await freePort();
-        child = spawn(process.execPath, [ENTRY, "trace", box.file, "--port", String(port)], { env: box.env });
+        child = spawn(process.execPath, [box.entry, "trace", box.file, "--port", String(port)], { env: box.env });
         let errors = "";
         child.stderr.on("data", (chunk) => { errors += chunk; });
         const token = (await started(child)).match(/#token=([0-9a-f]+)/)[1];
@@ -334,7 +336,7 @@ test("settings: a broken link or a link loop stops startup with the usual messag
         try {
             const config = path.join(box.data, "config.jsonc");
             fs.symlinkSync(path.join(box.data, target), config);
-            const res = spawnSync(process.execPath, [ENTRY, "trace", box.file], { env: box.env, encoding: "utf8" });
+            const res = spawnSync(process.execPath, [box.entry, "trace", box.file], { env: box.env, encoding: "utf8" });
             assert.equal(res.status, 1);
             assert.ok(res.stderr.includes(`Can't read privacy config ${config} (${code})`), res.stderr);
         }

@@ -50,6 +50,7 @@ All notable changes to this project are documented here, following [Keep a Chang
 - `rollback-run` verifies each entry's run and backup under the lock, so a concurrent write cannot swap the entry between selection and restore.
 - Migration merges every version dir's backup manifest (a newer empty one no longer hides real history) and rebases backup paths.
 - Deny globs use one fail-closed check (`isReadDenied`) for file reads, patch targets and agent/skill definitions: names containing `..` are denied and case is folded on macOS/Windows.
+- Folders from environment variables, which a project's settings can set, are checked: metamorph reads only its own plugin folder and, when installed, its older versions; a relative data folder or one reached through the current project is refused with an error, and a clone no longer imports settings or backups from the folders beside it.
 - A superseded backup is only deleted when no other manifest entry references it.
 - Improve context drops correction text unless the current config is `read.transcripts: "full"` with mistake tracking on.
 - `redacted` mode stores only allowlisted extensions; `off` mode stores no agent call mappings.

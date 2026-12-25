@@ -13,7 +13,7 @@ test("require(dist/index.js) creates nothing and does not exit", () => {
     const entry = path.join(__dirname, "..", "dist", "index.js");
     const code = `process.exit = () => { console.error("EXIT_CALLED"); }; require(${JSON.stringify(entry)}); console.log("LOADED");`;
     const res = spawnSync(process.execPath, ["-e", code, "--", "bogus-cmd"], {
-      env: { ...process.env, CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_DATA: root, HOME: root },
+      env: { ...process.env, CLAUDE_PLUGIN_DATA: root, HOME: root },
       encoding: "utf8",
     });
     assert.equal(res.status, 0, res.stderr);

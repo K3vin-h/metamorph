@@ -247,7 +247,8 @@ test("paths subcommand prints the resolved roots as JSON", () => {
   try {
     const env = { ...process.env, HOME: home, CLAUDE_PLUGIN_ROOT: plugin };
     delete env.CLAUDE_PLUGIN_DATA; delete env.PLUGIN_DATA; delete env.CURSOR_PLUGIN_DATA; delete env.CODEX_PLUGIN_DATA;
-    const r = spawnSync(process.execPath, [path.join(REPO, "dist", "index.js"), "paths"], { env, encoding: "utf8" });
+    fs.cpSync(path.join(REPO, "dist"), path.join(plugin, "dist"), { recursive: true });
+    const r = spawnSync(process.execPath, [path.join(plugin, "dist", "index.js"), "paths"], { env, encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
     const out = JSON.parse(r.stdout);
     assert.equal(out.pluginRoot, plugin);
@@ -612,12 +613,16 @@ test("context contract path is absolute and docs ship in the package", async () 
 test("paths root precedence is CLAUDE > PLUGIN > CURSOR > CODEX and empty values fall through", () => {
   const home = mkTemp("mm-u6-pr-home-");
   const dirs = {};
-  for (const k of ["claude", "plugin", "cursor", "codex"]) dirs[k] = mkTemp(`mm-u6-pr-${k}-`);
+  // Only the program's own folder is accepted, so each variable names its own link to it.
+  for (const k of ["claude", "plugin", "cursor", "codex"]) {
+    dirs[k] = path.join(home, k);
+    fs.symlinkSync(REPO, dirs[k]);
+  }
   try {
     const run = (extra) => {
       const env = { ...process.env, HOME: home, ...extra };
       for (const k of ["CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT", "CURSOR_PLUGIN_ROOT", "CODEX_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA", "PLUGIN_DATA", "CURSOR_PLUGIN_DATA", "CODEX_PLUGIN_DATA"]) if (!(k in extra)) delete env[k];
-      const r = spawnSync(process.execPath, [path.join(REPO, "dist", "index.js"), "paths"], { env, encoding: "utf8" });
+      const r = spawnSync(process.execPath, [path.join(REPO, "dist", "index.js"), "paths"], { cwd: home, env, encoding: "utf8" }); // started in the checkout, the links would lead into the "project"
       assert.equal(r.status, 0, r.stderr);
       return JSON.parse(r.stdout).pluginRoot;
     };
@@ -626,7 +631,7 @@ test("paths root precedence is CLAUDE > PLUGIN > CURSOR > CODEX and empty values
     assert.equal(run({ ...all, CLAUDE_PLUGIN_ROOT: "" }), dirs.plugin);
     assert.equal(run({ ...all, CLAUDE_PLUGIN_ROOT: "", PLUGIN_ROOT: "" }), dirs.cursor);
     assert.equal(run({ ...all, CLAUDE_PLUGIN_ROOT: "", PLUGIN_ROOT: "", CURSOR_PLUGIN_ROOT: "" }), dirs.codex);
-  } finally { rmTemp(home); for (const d of Object.values(dirs)) rmTemp(d); }
+  } finally { rmTemp(home); }
 });
 
 test("proposal contract does not claim markers can never appear in the original", () => {

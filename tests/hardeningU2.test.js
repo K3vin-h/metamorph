@@ -188,7 +188,7 @@ test("config-write error does not echo the payload", () => {
   const root = mkTemp("mm-cw-");
   try {
     const r = spawnSync(process.execPath, [path.join(__dirname, "..", "dist", "index.js"), "config-write", "{SECRETPAYLOAD"], {
-      env: { ...process.env, CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_DATA: root, HOME: root },
+      env: { ...process.env, CLAUDE_PLUGIN_DATA: root, HOME: root },
       encoding: "utf8",
     });
     const logPath = path.join(root, "data", "hook-errors.log");
