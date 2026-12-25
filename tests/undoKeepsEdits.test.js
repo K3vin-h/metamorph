@@ -263,3 +263,99 @@ test("rollback-run: an unexpected error on one file does not stop the others", (
     }`);
   assert.match(text, /boom/);
 });
+
+// SHI-9: the saved checksum of the backup decides whether it is intact; older records have none.
+const UNCLOSED = OLD + "```js\nnever closed\n";
+const hash = (bytes) => require("crypto").createHash("sha256").update(bytes).digest("hex");
+
+function patchEntry(home, change) {
+  const manifest = JSON.parse(fs.readFileSync(home.manifestPath, "utf8"));
+  change(Object.values(manifest.entries)[0]);
+  fs.writeFileSync(home.manifestPath, JSON.stringify(manifest));
+}
+
+// `checksum` undefined makes an older record
+function withChecksum(t, before, checksum) {
+  const home = setup(t, before);
+  patchEntry(home, (e) => {
+    if (checksum === undefined) delete e.backupChecksum;
+    else e.backupChecksum = checksum;
+  });
+  return home;
+}
+
+for (const command of Object.keys(COMMANDS)) {
+  for (const [name, before, checksum] of [
+    ["an unclosed fence, matching checksum", UNCLOSED, hash(UNCLOSED)],
+    ["an older record with closed fences", OLD, undefined],
+  ]) {
+    test(`${command}: ${name} restores byte for byte`, (t) => {
+      const home = withChecksum(t, before, checksum);
+      const r = home.run(command, COMMANDS[command]);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.deepEqual(fs.readFileSync(home.file), Buffer.from(before));
+      assert.deepEqual(home.entries(), {});
+    });
+  }
+
+  for (const [name, checksum] of [["an altered backup", hash(OLD)], ["a checksum that is not a string", null]]) {
+    test(`${command}: ${name} is refused`, (t) => {
+      const home = withChecksum(t, OLD, checksum);
+      fs.writeFileSync(home.backups()[0], OLD + "altered\n");
+      assertKept(home, command, Buffer.from(NEW));
+    });
+  }
+
+  test(`${command}: an older record with an unclosed fence says it cannot be verified`, (t) => {
+    const home = withChecksum(t, UNCLOSED, undefined);
+    assertKept(home, command, Buffer.from(NEW));
+    const r = home.run(command, COMMANDS[command]);
+    assert.match(r.stdout + r.stderr, /cannot be verified.*Nothing was changed/);
+    assert.doesNotMatch(r.stdout + r.stderr, /corrupt/i);
+  });
+}
+
+// SHI-12: each message says what is really wrong
+test("rollback-run: a created file never had a backup", (t) => {
+  const r = setup(t, null).run("rollback-run", "r1");
+  assert.match(r.stdout, /new file, nothing to restore \(metamorph created this file, so it never had a backup\)/);
+});
+
+test("rollback-run: a backup that is there but refused or unreadable is not called missing", (t) => {
+  for (const breakIt of [
+    (home) => patchEntry(home, (e) => { e.backupPath = home.file; }),
+    (home) => { const bak = home.backups()[0]; fs.unlinkSync(bak); fs.mkdirSync(bak); },
+  ]) {
+    const home = setup(t);
+    breakIt(home);
+    const r = home.run("rollback-run", "r1");
+    assert.notEqual(r.status, 0);
+    assert.match(r.stdout, /FAIL .*(backup path is not|Cannot read the backup)/);
+    assert.doesNotMatch(r.stdout, /not found/);
+  }
+});
+
+test("rollback-run: a backup whose whole folder is gone is reported missing", (t) => {
+  const home = setup(t);
+  fs.rmSync(path.dirname(home.backups()[0]), { recursive: true });
+  for (const [command, arg] of Object.entries(COMMANDS)) {
+    const r = home.run(command, arg);
+    assert.match(r.stdout + r.stderr, /backup not found|Backup file not found/);
+  }
+});
+
+test("rollback-list: missing, unreadable and outside the current roots are told apart", (t) => {
+  const cases = {
+    "ORIGINAL MISSING": (home) => fs.unlinkSync(home.file),
+    "ORIGINAL MISSING ": (home) => fs.rmSync(path.dirname(home.file), { recursive: true }),
+    "ORIGINAL UNREADABLE": (home) => { fs.unlinkSync(home.file); fs.mkdirSync(home.file); },
+    "OUTSIDE CURRENT ROOTS": (home) => patchEntry(home, (e) => { e.originalPath = path.join(home.home, "other", "CLAUDE.md"); }),
+  };
+  for (const [label, breakIt] of Object.entries(cases)) {
+    const home = setup(t);
+    breakIt(home);
+    const r = home.run("rollback-list");
+    assert.ok(r.stdout.includes(`[${label.trim()}`), `${label}: ${r.stdout}`);
+    assert.doesNotMatch(r.stdout, /ORIGINAL NOT FOUND/);
+  }
+});
