@@ -239,6 +239,21 @@ test("a data folder outside the project is used, and any absolute one when the p
   }
 });
 
+test("the folder that would be used anyway is accepted although the project holds it", () => {
+  const base = fs.realpathSync(mkTemp("mm-rt-same-"));
+  try {
+    const home = path.join(base, "home");
+    const own = path.join(home, ".claude", "plugins", "cache", "pub", "metamorph", "1.0.0");
+    const normal = path.join(home, ".claude", "plugins", "data", "pub-metamorph");
+    fs.cpSync(path.join(__dirname, "..", "dist"), path.join(own, "dist"), { recursive: true });
+    // A made-up home is not the account's, so starting from it does not lift the rule.
+    assert.deepStrictEqual(dataRootOf(own, home, { HOME: home, CLAUDE_PLUGIN_DATA: normal }), { dataRoot: normal, stderr: "" });
+    assert.equal(paths(own, home, { HOME: home, CLAUDE_PLUGIN_DATA: path.join(home, "mydata") }).status, 1);
+  } finally {
+    rmTemp(base);
+  }
+});
+
 test("the project folder is not read from another tool's variable", () => {
   const { resolveProjectRoot } = require("../dist/permissions.js");
   const saved = { a: process.env.CLAUDE_PROJECT_DIR, b: process.env.CURSOR_PROJECT_DIR };
