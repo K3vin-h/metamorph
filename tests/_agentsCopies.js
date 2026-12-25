@@ -34,6 +34,7 @@ const PLACES = [
     ["assistant wireToolInputs.<id>.summary (SendMessage)", "description", "id"],
     ["user message.content[].content[].text (SendMessage result)", "report", "id"],
     ["user toolUseResult.message (SendMessage result)", "report", "id"],
+    ["user toolUseResult.message (revived agent)", "report", "id"],
     ["user message.content[].content[].text (failed SendMessage result)", "report", "call"],
     ["user message.content (task-notification)", "report", "id"],
     ["user reportPointer.note", "report", "id"],
@@ -77,6 +78,13 @@ const PLACES = [
     ["user toolUseResult.prompt (Agent without a log)", "ghostPrompt", "call"],
     ["user toolUseResult.content[].text (Agent without a log)", "ghostReport", "call"],
 ];
+
+// Under 8 characters a hidden text is no denied line: it hides whole texts and whole lines only. The excluded agent's
+// notice reports it; then two commands of main print it, naming no agent. hidden: what the contract's rule 3 says.
+const SHORT = { report: "FAILED", quotes: [
+    { marker: "zz-short-whole-zz", line: "FAILED", hidden: true },
+    { marker: "zz-short-inside-zz", line: "The nightly job FAILED again.", hidden: false },
+] };
 
 // The same in the log of an open agent that started an excluded one.
 const OPENER_PLACES = [
@@ -158,6 +166,19 @@ function excludedRows({ id, toolUseId, send, failed }) {
         f.toolResult(send, [f.text(copy("user message.content[].content[].text (SendMessage result)"))], {
             toolUseResult: { success: true, message: copy("user toolUseResult.message (SendMessage result)"),
                 resumedAgentId: id } }),
+        // Called by name, so only revivedAgentId says whose text comes back.
+        call("toolu_01ReviveCall000000000001", "SendMessage", { to: "auditor", message: "status?" },
+            { to: "auditor", message: "status?" }),
+        f.toolResult("toolu_01ReviveCall000000000001", [f.text("Agent revived.")], {
+            toolUseResult: { success: true, message: copy("user toolUseResult.message (revived agent)"),
+                revivedAgentId: id } }),
+        f.user(notice({ ...names, summary, result: SHORT.report }),
+            { promptSource: "system", origin: { kind: "task-notification", producer: "agent" } }),
+        ...SHORT.quotes.flatMap(({ marker, line }, i) => {
+            const quote = `toolu_01ShortQuoteCall00000${i}`;
+            return [f.assistant([f.toolUse(quote, "Bash", { command: "cat notes.txt" })]),
+                f.toolResult(quote, `${marker}\n${line}`)];
+        }),
         // A failed call: its result names no agent, only the call that did.
         call(failed, "SendMessage", { to: id, message: "status?" }, { to: id, message: "status?" }),
         f.toolResult(failed, [f.text(copy("user message.content[].content[].text (failed SendMessage result)"))],
@@ -257,4 +278,4 @@ function openerRows({ id, toolUseId, send }) {
     ];
 }
 
-module.exports = { COPIES, LINES, excludedRows, openerRows, ghostRows, notice };
+module.exports = { COPIES, LINES, excludedRows, openerRows, ghostRows, notice, SHORT };

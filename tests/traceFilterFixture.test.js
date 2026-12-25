@@ -30,8 +30,9 @@ const load = () => loadLimits({ dataRoot: at("data"), pluginRoot: at("plugin"), 
 // What a view would do with every text of every open log, in the contract's order.
 function show(limits) {
     // refs hold what discovery can know: an agent without a meta file has no type.
-    // An agent started by an excluded one is excluded too.
-    const out = (ref) => ref && ref.id !== "main" && (limits.excludesAgent(ref)
+    // An agent started by an excluded one is excluded too, and so is one with an unknown parent while any is excluded.
+    const excluding = s.refs.some((r) => r.id !== "main" && limits.excludesAgent(r));
+    const out = (ref) => ref && ref.id !== "main" && (limits.excludesAgent(ref) || (excluding && ref.parentId === null)
         || out(s.refs.find((r) => r.id === ref.parentId)));
     const open = Object.entries(s.agents).filter(([, a]) => !out(s.refs.find((r) => r.id === a.id))
         && limits.mayOpenLog(a.file));

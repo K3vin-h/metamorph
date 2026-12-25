@@ -80,7 +80,8 @@ test("meta files: real keys, one agent without, a nested one tied to its parent'
         const meta = metaRead(agent);
         assert.deepStrictEqual(Object.keys(meta).filter((k) => !real.has(k)), []);
         assert.strictEqual(meta.toolUseId, agent.toolUseId);
-        assert.strictEqual(s.refs.find((r) => r.id === agent.id).parentId, meta.parentAgentId ?? "main");
+        const parent = agent === s.agents.orphan ? null : meta.parentAgentId ?? "main";
+        assert.strictEqual(s.refs.find((r) => r.id === agent.id).parentId, parent);
     }
     const meta = JSON.parse(fs.readFileSync(nested.metaFile, "utf8"));
     assert.deepStrictEqual([meta.spawnDepth, meta.parentAgentId], [2, a.id]);
@@ -231,13 +232,54 @@ test("the excluded and the unknown-type agent are the ones the real limits exclu
         root: at("claude"), home: top, managedDir: at("managed"), profileDirs: [] });
     const byType = (key) => limits.excludesAgent({ id: s.agents[key].id,
         type: s.agents[key].metaFile ? s.agents[key].type : undefined });
-    const excluded = subagents().map(([key]) => key).filter((key) => [key, ...ancestors(key)].some(byType));
-    assert.deepStrictEqual(excluded, ["noMeta", "excluded", "inner", "child"]);
-    // The child is excluded only because of who started it.
-    assert.ok(!byType("child"));
+    // Rule 4: by who started it, and with an unknown parent while any exclusion is active.
+    const lost = (key) => s.refs.find((r) => r.id === s.agents[key].id).parentId === null;
+    const excluded = subagents().map(([key]) => key).filter((key) => lost(key) || [key, ...ancestors(key)].some(byType));
+    assert.deepStrictEqual(excluded, ["noMeta", "excluded", "inner", "child", "orphan"]);
+    // The child is excluded only because of who started it, the orphan only because its parent is unknown.
+    assert.ok(!byType("child") && !byType("orphan"));
+});
+
+test("an agent whose parent can't be found: no log names it, and its link is unknown", () => {
+    const { orphan } = s.agents;
+    const ref = s.refs.find((r) => r.id === orphan.id);
+    assert.deepStrictEqual([ref.parentId, ref.depth, ref.linkLabel, ref.access], [null, null, "unknown", "open"]);
+    assert.strictEqual(s.refs.at(-1), ref);
+    const meta = metaRead(orphan);
+    assert.deepStrictEqual([meta.spawnDepth, meta.parentAgentId], [2, undefined]);
+    for (const [key, agent] of Object.entries(s.agents).filter(([key]) => key !== "orphan")) {
+        const text = fs.readFileSync(agent.file, "utf8");
+        assert.ok(!text.includes(orphan.id) && !text.includes(orphan.toolUseId), key);
+    }
 });
 
 // ---- the copy rule
+test("revivedAgentId is the only thing that names the agent in its row", () => {
+    const { id, toolUseId } = s.agents.excluded;
+    const rows = rowsOf(s.mainFile);
+    const [row] = rows.filter((r) => r.toolUseResult?.revivedAgentId === id);
+    assert.strictEqual(JSON.stringify(row).split(id).length, 2);
+    const call = rows.flatMap(content).find((c) => c.id === row.message.content[0].tool_use_id);
+    assert.ok(![id, toolUseId].some((name) => JSON.stringify(call).includes(name)));
+});
+
+test("a report under 8 characters: named once, then quoted as a whole line and inside one", () => {
+    const { report, quotes } = f.SHORT;
+    assert.ok(report.length < 8);
+    const { id } = s.agents.excluded;
+    const rows = rowsOf(s.mainFile);
+    const results = rows.filter((r) => JSON.stringify(r).includes(`<result>${report}</result>`));
+    assert.ok(results.length === 1 && JSON.stringify(results[0]).includes(id));
+    assert.deepStrictEqual(quotes.map((q) => q.hidden), [true, false]);
+    for (const { marker, hidden } of quotes) {
+        const [row] = rows.filter((r) => JSON.stringify(r).includes(marker));
+        assert.ok(!JSON.stringify(row).includes(id), marker);
+        const lines = row.message.content[0].content.split("\n");
+        assert.ok(lines.some((line) => line.includes(report)), marker);
+        assert.strictEqual(lines.includes(report), hidden, marker);
+    }
+});
+
 test("every place carries its marker, once, in the log and at the path it says", () => {
     for (const [key, agent] of Object.entries(s.agents)) {
         const found = new Map();

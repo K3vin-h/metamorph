@@ -4,7 +4,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const f = require("./_traceFixture.js");
-const { COPIES, LINES, excludedRows, openerRows, ghostRows, notice } = require("./_agentsCopies.js");
+const { COPIES, LINES, excludedRows, openerRows, ghostRows, notice, SHORT } = require("./_agentsCopies.js");
 const { plantedSecrets } = require("./_secrets.js");
 const { blocksOf, hashMessage } = require("../dist/trace/requests.js");
 
@@ -147,6 +147,8 @@ const AGENTS = {
     child: { type: "general-purpose", description: "List the crossing handlers" },
     cut: { type: "general-purpose", description: "Write the changelog" },
     stale: { type: "doc-updater", description: "Check the docs links" },
+    // Its parent can't be found: started at depth 2 by a call that no log holds.
+    orphan: { type: "general-purpose", description: "Tidy the examples" },
 };
 for (const [key, agent] of Object.entries(AGENTS)) {
     agent.id = agentId(key);
@@ -171,7 +173,7 @@ function spawn(agent, report) {
 }
 
 function agentLogs(secrets) {
-    const { a, b, nested, noMeta, excluded, inner, child, cut, stale } = AGENTS;
+    const { a, b, nested, noMeta, excluded, inner, child, cut, stale, orphan } = AGENTS;
     const settings = (key) => secrets.filter((s) => s.settingIn === key)
         .flatMap((s) => bash(callId(`${key} ${s.type}`), `cat config/${s.type}.conf`, s.text));
     const prose = (key) => secrets.filter((s) => s.proseIn === key)
@@ -201,6 +203,7 @@ function agentLogs(secrets) {
         child: "The crossing has two handlers.",
         cut: "Stopped halfway through the changelog.",
         stale: "All links resolve.",
+        orphan: "The examples are tidy.",
     };
 
     const id = (key, n) => callId(`${key} ${n}`);
@@ -259,6 +262,7 @@ function agentLogs(secrets) {
         cut: [...open(cut), ...bash(id("cut", "log"), "git log --oneline", "4f9c2ab feat: rate limit"),
             f.assistant([f.text(reports.cut)])],
         stale: [...open(stale), ...handback("stale", reports.stale)],
+        orphan: [...open(orphan), ...handback("orphan", reports.orphan)],
     };
     return { logs, reports, inName: { value: inName.value, path: notes, agent: "a" },
         dotEnvSecret: { type: inDotEnv.type, value: inDotEnv.value } };
@@ -313,7 +317,7 @@ function writeAgentsSession(projectsRoot) {
     const mainFile = f.writeSession(projectsRoot, main.rows.map((r, i) => r.timestamp
         ? { ...r, timestamp: at(i < split ? i : 600 + i) } : r));
     const dir = path.join(mainFile.slice(0, -".jsonl".length), "subagents");
-    const { a, b, nested, noMeta, excluded, inner, child, cut, stale } = AGENTS;
+    const { a, b, nested, noMeta, excluded, inner, child, cut, stale, orphan } = AGENTS;
     const metas = {
         a: metaOf({ description: a.description, toolUseId: a.toolUseId }),
         b: metaOf({ description: b.description, toolUseId: b.toolUseId, spawnedWithWorktree: true,
@@ -330,9 +334,10 @@ function writeAgentsSession(projectsRoot) {
         cut: metaOf({ description: cut.description, toolUseId: cut.toolUseId, stoppedByUser: true }),
         stale: metaOf({ agentType: stale.type, description: stale.description, toolUseId: stale.toolUseId,
             finished: undefined }),
+        orphan: metaOf({ description: orphan.description, toolUseId: orphan.toolUseId, spawnDepth: 2 }),
     };
     // Start second of each log: a, b and nested run at the same time.
-    const starts = { a: 10, b: 20, nested: 14, noMeta: 120, excluded: 140, inner: 60, child: 160, cut: 200, stale: 240 };
+    const starts = { a: 10, b: 20, nested: 14, noMeta: 120, excluded: 140, inner: 60, child: 160, cut: 200, stale: 240, orphan: 260 };
     const agents = {};
     for (const [key, agent] of Object.entries(AGENTS)) {
         // The first reply answers the log's request, so its records are used.
@@ -361,7 +366,9 @@ function writeAgentsSession(projectsRoot) {
         { ...ref(cut.id, "main", 1, cut.type, cut.description, cut.toolUseId), status: "stopped" },
         { ...ref(stale.id, "main", 1, stale.type, stale.description, stale.toolUseId), status: "unknown" },
         ref(excluded.id, "main", 1, excluded.type, excluded.description, excluded.toolUseId),
-        ref(child.id, excluded.id, 2, child.type, child.description, child.toolUseId)];
+        ref(child.id, excluded.id, 2, child.type, child.description, child.toolUseId),
+        // Without a known parent: after all the others.
+        { ...ref(orphan.id, null, null, orphan.type, orphan.description, orphan.toolUseId), linkLabel: "unknown" }];
 
     const where = secrets.map((s) => ({ ...s, settingFile: agents[s.settingIn].file, proseFile: agents[s.proseIn].file }));
     return { projectsRoot, sessionId: f.SESSION_ID, project: path.dirname(mainFile), mainFile, subagentsDir: dir,
@@ -369,5 +376,5 @@ function writeAgentsSession(projectsRoot) {
 }
 
 module.exports = { writeAgentsSession, writeAgent, metaOf, sidechain, asRequests, agentId, callId, say, bash, edit, handback,
-    makeRecent, GHOST, COPIES, LINES, BACKGROUND, TOOL_DOC, ENV, SHARED_FILE, CWD,
+    makeRecent, GHOST, COPIES, LINES, SHORT, BACKGROUND, TOOL_DOC, ENV, SHARED_FILE, CWD,
     CLAIMS: { a: "supported", b: "contradicted", nested: "not found" } };

@@ -67,8 +67,10 @@ test("the fixture session's agents use the contract's values and order", () => {
             .flatMap((r) => r.message.content).filter((c) => c.name === "Agent").map((c) => c.id);
         const walk = (id) => [id, ...calls(id).flatMap((call) =>
             refs.filter((r) => r.parentId === id && r.toolUseId === call).flatMap((r) => walk(r.id)))];
-        // Depth first, siblings in the order of the calls that started them.
-        assert.deepStrictEqual(refs.map((r) => r.id), walk("main"));
+        // Depth first, siblings in the order of the calls that started them; then those without a known parent, by ID.
+        const lost = refs.filter((r) => r.id !== "main" && r.parentId === null).map((r) => r.id).sort();
+        assert.ok(lost.length);
+        assert.deepStrictEqual(refs.map((r) => r.id), ["main", ...lost].flatMap(walk));
         for (const key of ["main", "noMeta"]) {
             const rows = fs.readFileSync(agents[key].file, "utf8").trim().split("\n").map((line) => JSON.parse(line));
             const { model } = rows.filter((r) => r.type === "assistant").at(-1).message;
