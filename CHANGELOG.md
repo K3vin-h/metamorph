@@ -39,7 +39,7 @@ All notable changes to this project are documented here, following [Keep a Chang
 
 ### Fixed
 
-- Undo now restores a file with an unclosed code fence, checking the backup against a saved checksum, and says precisely why something cannot be restored or listed (never had a backup, missing, unreadable, outside the current roots).
+- Undo now restores a file with an unclosed code fence, checking the backup against a saved checksum, and says precisely why something cannot be restored or listed (never had a backup, missing, unreadable, outside the current roots). It also refuses when a link now leads the recorded path somewhere else.
 - Session Trace withholds a token split by `__` or `:` in hook names, `<command-name>` tags, types, denial kinds and API error values, and more split forms in tool and skill names (a stray `_` beside the separator, a token holding `__`).
 - Session Trace hides a skill list that quotes a denied file however its content is nested, and lists no shell-command paths for a withheld step.
 - Session Trace no longer scrubs a call's title again for every error, denial or context part of that call, and bounds the name checks per session, so a crafted log cannot stall it that way.

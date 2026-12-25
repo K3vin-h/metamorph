@@ -751,11 +751,10 @@ test("rollback restores a backup holding non-UTF-8 bytes byte for byte", async (
   const project = setupProjectClaudeMd("ORIGINAL\n");
   const pluginRoot = mkPluginRoot();
   try {
+    const raw = Buffer.from([0x4f, 0xe9, 0xff, 0x0a]);
+    fs.writeFileSync(project.target, raw);
     const w = await writeWithBackup(project.target, "IMPROVED\n", "run-1", CLAUDEMD_CFG, pluginRoot);
     assert.ok(w.ok, w.error);
-    const [entry] = Object.values(JSON.parse(fs.readFileSync(path.join(pluginRoot, "backups", "manifest.json"), "utf8")).entries);
-    const raw = Buffer.from([0x4f, 0xe9, 0xff, 0x0a]);
-    fs.writeFileSync(entry.backupPath, raw);
     const r = await rollbackFile(pluginRoot, project.relPath);
     assert.ok(r.ok, r.error);
     assert.ok(fs.readFileSync(project.target).equals(raw));
