@@ -807,8 +807,7 @@ test("a printed command quotes the program folder, and none is printed for a pat
   try {
     const { id, ctx } = prepare(fx);
     writePatch(ctx, id, [{ old: "body", new: "changed" }]);
-    const env = { PATH: `${path.dirname(process.execPath)}:${process.env.PATH}`, HOME: dir, CLAUDE_CONFIG_DIR: fx.claudeRoot,
-      METAMORPH_UNFINISHED_TRACE: "1" };
+    const env = { PATH: `${path.dirname(process.execPath)}:${process.env.PATH}`, HOME: dir, CLAUDE_CONFIG_DIR: fx.claudeRoot };
     const install = (name) => {
       const to = path.join(dir, name);
       fs.cpSync(fx.pluginRoot, to, { recursive: true });

@@ -8,10 +8,12 @@ class TraceError extends Error {}
 // Built when needed: the command in it is known only once the data folder is.
 const usage = () => utils.usage("trace <session-id | path> [--port N]");
 
-const ID_RE = /^[0-9a-f][0-9a-f-]{7,35}$/i;
-// File and folder names can carry terminal escape codes.
-const printable = (value) => String(value).replace(/[\x00-\x1f\x7f-\x9f]/g, "?");
+// A log that changed this recently belongs to an agent that may still be running.
+const RUNNING_MS = 5 * 60 * 1000;
+// loadLimits closes every log above 500 folders, so one more is enough.
+const MAX_FOLDERS = 501;
 
+const ID_RE = /^[0-9a-f][0-9a-f-]{7,35}$/i;
 // A project folder that can't be listed is passed over.
 function sessionsIn(dir) {
     try {
@@ -28,14 +30,15 @@ function matchesById(id, projectsRoot) {
         dirs = fs.readdirSync(projectsRoot, { withFileTypes: true }).filter((d) => d.isDirectory());
     }
     catch {
-        throw new TraceError(`No Claude Code sessions folder at ${printable(projectsRoot)}`);
+        throw new TraceError("No Claude Code sessions folder");
     }
     return dirs.flatMap((d) => sessionsIn(path.join(projectsRoot, d.name))
         .filter((f) => f.endsWith(".jsonl") && f.toLowerCase().startsWith(id.toLowerCase()))
         .map((f) => path.join(projectsRoot, d.name, f)));
 }
 
-// Resolve a session ID (8+ characters) or a path to one readable log inside projectsRoot.
+// Resolve a session ID (8+ characters) or a path to one readable log inside projectsRoot. No message quotes a folder
+// or file name; a session ID is hex, so quoting the one asked for is safe.
 function findSession(arg, projectsRoot) {
     if (!arg)
         throw new TraceError(usage());
@@ -43,25 +46,61 @@ function findSession(arg, projectsRoot) {
     if (ID_RE.test(arg)) {
         const found = matchesById(arg, projectsRoot);
         if (found.length === 0)
-            throw new TraceError(`No session starts with "${printable(arg)}"`);
+            throw new TraceError(`No session starts with "${arg}"`);
         if (found.length > 1)
-            throw new TraceError(`"${printable(arg)}" matches ${found.length} sessions. Pass one path:\n${found.map(printable).join("\n")}`);
+            throw new TraceError(`"${arg}" matches ${found.length} sessions. Pass the path of one.`);
         candidate = found[0];
     }
     const real = confinePath(candidate, [projectsRoot]);
     if (!real || !real.endsWith(".jsonl"))
-        throw new TraceError(`The session must be a .jsonl file inside ${printable(projectsRoot)}`);
+        throw new TraceError("The session must be a .jsonl file inside Claude Code's projects folder");
     let stat;
     try {
         stat = fs.statSync(real);
         fs.accessSync(real, fs.constants.R_OK);
     }
     catch {
-        throw new TraceError(`Can't read session file: ${printable(real)}`);
+        throw new TraceError("Can't read the session file");
     }
     if (!stat.isFile())
-        throw new TraceError(`Not a regular file: ${printable(real)}`);
+        throw new TraceError("The session file is not a regular file");
     return real;
 }
 
-module.exports = { findSession, TraceError, usage };
+// The folders a session ran in, the first one first (undefined when it can't be told).The only read before the limits are known, because these
+// folders decide which rules apply; nothing else is kept.
+async function sessionFolders(mainFile) {
+    // Required here: readSession.js requires this file.
+    const { openSession, linesOf } = require("./readSession.js");
+    const found = new Set();
+    // A damaged or odd row before the first folder may have named another one.
+    let isFirstUnknown = false;
+    const handle = await openSession(mainFile);
+    try {
+        for await (const line of linesOf(handle)) {
+            if (!line.trim())
+                continue;
+            let row;
+            try {
+                row = JSON.parse(line);
+            }
+            catch {
+                row = null;
+            }
+            const isRow = typeof row === "object" && row !== null && !Array.isArray(row);
+            const cwd = isRow ? row.cwd : undefined;
+            if (typeof cwd === "string" && path.isAbsolute(cwd)) {
+                if (found.size < MAX_FOLDERS)
+                    found.add(cwd);
+            }
+            else
+                isFirstUnknown ||= found.size === 0 && (!isRow || cwd !== undefined);
+        }
+    }
+    finally {
+        await handle.close();
+    }
+    return isFirstUnknown ? [undefined, ...found] : [...found];
+}
+
+module.exports = { findSession, sessionFolders, RUNNING_MS, TraceError, usage };

@@ -8,7 +8,7 @@ You need Node.js 18 or newer. There are no dependencies to install and nothing t
 
 ## See what happened in a session
 
-**Session trace is switched off in this development version until the text filter has passed its tests; the `main` branch still has it.** The rest of this section describes it for when it is on again.
+**In this development version `trace` shows facts only: counts, times, tool names from a fixed list, and file and agent numbers. No text from the log is shown.** The rest of this section describes the full page, which the `main` branch has.
 
 Version 2 is not published yet, so this `git clone` will not work until it is. Then clone the branch and run `trace` from that folder:
 
@@ -41,11 +41,11 @@ More on the page, its labels and its limits: [docs/session-trace.md](docs/sessio
 
 ## What is coming
 
-- A `/metamorph` pane beside your chat, with each agent of a session in it.
+- Each agent of a session in the `/metamorph` pane (today it shows the main agent only).
 - Explanations of what was built and why.
 - Improvements for your agents, backed by what their runs show, that you approve or reject.
 
-None of these work yet. `/metamorph` opens a prototype pane filled with made-up data, and version 1's commands and session hooks are removed.
+None of these work yet. Today `/metamorph` opens a pane beside your chat with the running session's facts only (counts and times, no text from the log); `/metamorph demo` shows made-up data. Version 1's commands and session hooks are removed.
 
 The plugin module (`hooks/register.tsx`) is checked by hand with `claude plugin validate .` and `claude plugin test .`, because the CI machines have no Claude Code.
 
@@ -76,7 +76,7 @@ Details: [privacy model](docs/privacy-model.md), [security review and known limi
 
 ## Troubleshooting
 
-The first two messages come from `trace`, which is switched off in this version.
+The first two messages come from `trace`.
 
 | Problem | What to do |
 |---------|------------|

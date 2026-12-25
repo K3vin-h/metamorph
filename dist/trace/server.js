@@ -4,6 +4,7 @@ const fs = require("fs");
 const http = require("http");
 const path = require("path");
 const { TraceError } = require("./findSession.js");
+const { checkFacts } = require("./facts.js");
 
 const PUBLIC = path.join(__dirname, "public");
 const STATIC = [["/", "index.html", "text/html"], ["/style.css", "style.css", "text/css"],
@@ -31,6 +32,13 @@ const ROUTES = [
     [/^\/api\/entries\/([0-9a-f]{64}\.\d{1,6}|shape-[0-9a-f]{64}\.(?:system|tools))$/, (trace, id) => trace.entry(id)],
 ];
 
+// What the command serves: facts only, checked once more on the way out. No route for text exists.
+const FACTS_ROUTES = [
+    ROUTES[0],
+    [/^\/api\/overview$/, (data) => checkFacts(data.overview)],
+    [/^\/api\/trace$/, (data) => checkFacts(data.steps)],
+];
+
 // Hashing first gives equal lengths, which timingSafeEqual requires.
 const digest = (value) => crypto.createHash("sha256").update(value).digest();
 
@@ -41,7 +49,7 @@ function send(res, status, type, body) {
 const sendJson = (res, status, payload) => send(res, status, "application/json", JSON.stringify(payload));
 const fail = (res, status, error) => sendJson(res, status, { success: false, error });
 
-function createHandler(live, expected, files) {
+function createHandler(live, expected, files, routes) {
     const handle = (req, res) => {
         if (!HOST.test(req.headers.host ?? ""))
             return fail(res, 403, "Forbidden host");
@@ -52,12 +60,16 @@ function createHandler(live, expected, files) {
         // Digests are the same length whatever was sent, so length leaks nothing.
         if (!crypto.timingSafeEqual(digest(req.headers.authorization ?? ""), expected))
             return fail(res, 401, "Missing or wrong token");
-        const route = ROUTES.find(([pattern]) => pattern.test(url));
+        const route = routes.find(([pattern]) => pattern.test(url));
         if (!route)
             return fail(res, 404, "Not found");
         if (req.method !== "GET")
             return fail(res, 405, "Method not allowed");
-        const data = route[1](live.trace(), url.match(route[0])[1], live);
+        const held = live.trace();
+        // Dropped by live.js: only the ping is answered.
+        if (held === null && url !== "/api/ping")
+            return fail(res, 403, live.refusal());
+        const data = route[1](held, url.match(route[0])[1], live);
         return data === null ? fail(res, 404, "Not found") : sendJson(res, 200, { success: true, data });
     };
     return (req, res) => {
@@ -71,11 +83,12 @@ function createHandler(live, expected, files) {
     };
 }
 
-// live: what followTrace() returns.
-async function startServer(live, { port }) {
+// live: what followTrace() returns. facts: its trace is { overview, steps } from facts.js.
+async function startServer(live, { port, facts = false }) {
     const token = crypto.randomBytes(32).toString("hex");
     const files = new Map(STATIC.map(([url, name, type]) => [url, { type, body: fs.readFileSync(path.join(PUBLIC, name)) }]));
-    const server = http.createServer(createHandler(live, digest(`Bearer ${token}`), files));
+    const server = http.createServer(createHandler(live, digest(`Bearer ${token}`), files,
+        facts ? FACTS_ROUTES : ROUTES));
     await new Promise((resolve, reject) => {
         server.once("error", (err) => reject(err.code === "EADDRINUSE"
             ? new TraceError(`Port ${port} is in use. Pick another with --port N`) : err));

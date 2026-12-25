@@ -1,11 +1,12 @@
 # metamorph v2 contracts
 
-**Much of this is not built yet.** For example, `dist/trace/agents.js`, `digest.js`, `overview.js` and `/api/overview` do
-not exist. `trace` does not follow Claude Code's permission rules or `trace.exclude`, or use the text filter, yet.
+**Much of this is not built yet.** For example, `dist/trace/agents.js`, `digest.js`, `overview.js` do
+not exist. `trace` shows real sessions as facts only (see "Facts-only mode"): it follows Claude Code's permission rules and
+`trace.exclude`, and does not use the text filter.
 
 **Status now:** of the parts below, the limits (`dist/trace/limits.js`) and the text filter (`dist/trace/safeText.js`)
-exist; the filter has not passed its attack test. The other signatures are targets for later packages. `trace` uses
-neither the limits nor the filter yet.
+exist; the filter has not passed its attack test. The other signatures are targets for later packages. `trace` uses the
+limits and never the filter.
 
 What every part of metamorph v2 agrees on: the rules, the shared data shapes, the two safety modules and who owns
 which file. Contracts change only through the orchestrator, who tells every affected coder.
@@ -17,8 +18,7 @@ which file. Contracts change only through the orchestrator, who tells every affe
 3. **Metamorph adds to your workflow and changes nothing in it.** It never edits your settings, hooks, permissions or `CLAUDE.md` rules.
 4. **No model call unless you ask for one.** Tracing costs zero model tokens.
 
-`node dist/index.js trace` is switched off until the filter has passed its tests. `METAMORPH_UNFINISHED_TRACE=1` opens
-it, for tests with made-up homes only: never set it where it would read real session logs. A project's settings can set this variable too; someone must still start `trace`.
+`node dist/index.js trace` shows facts only. No variable, setting or argument shows the text of a real log.
 
 ## Shared shapes
 
@@ -63,9 +63,9 @@ Timeline = { start, end, spans: [{ agentId, start, end }], longestPath: [id] }
 
 ### Who opens, filters and returns what
 
-All of these functions return plain values, not promises.
+All of these functions return plain values, not promises, except `sessionFolders`, which is `async`.
 
-1. `sessionFolders(mainFile)` in `findSession.js` (not written yet) returns the `cwd` values of the main log, first one first. It is the
+1. `sessionFolders(mainFile)` in `findSession.js` returns the `cwd` values of the main log, first one first (the first entry is `undefined` when a damaged row, a row that is not an object, or a `cwd` that is not a full path comes before the first one). It is the
    only code that may read a log before the limits are known, because the folders decide which rules apply. It keeps
    nothing else. The caller passes the folders to `loadLimits`, then asks `excludesSession({ id, folder: folders[0] })`.
    When that is `true`, `buildOverview` throws and nothing more is opened.
@@ -132,7 +132,7 @@ How the values are found:
   `RUNNING_MS` is `"running"`, any other `"unknown"`. A resumed agent follows the same rule.
 - **`session`:** `id` is the main log's file name; `title` is main's `Log.title`; `running` is main's `status` `"running"`.
 - **`status` of main**, which has no meta file: `"running"` or `"unknown"` by the same time rule. `now` is for tests, and
-  1A exports `RUNNING_MS` from `findSession.js` (not written yet).
+  `findSession.js` exports `RUNNING_MS`.
 - **Order of agents:** main, then depth first, siblings in the order of the calls that started them; agents without a
   known parent last, by ID. Only `findAgents` can see that order; everything after it keeps it.
 - **Agent files:** a link, anything but a regular file, or a name that is not `agent-<letters, digits, _ or ->.jsonl` is
@@ -212,7 +212,7 @@ The picture, the text version and the SVG all use this table.
 - The ten-part context view needs a step and stays in the existing trace view. 2E connects it.
 - Drawing code takes an `Overview` as its argument. In Wave 1 only tests and development scripts read
   `tests/fixtures/overview.json`, which is not in the package. 1C's drawing program takes it with `--overview <file>`.
-  1D draws the SVG for the web; 1C draws PNG and characters only. The web page asks for `/api/overview`, which does not exist yet (2E adds it);
+  1D draws the SVG for the web; 1C draws PNG and characters only. The web page asks for `/api/overview`, which only the facts-only server has (2E adds the full one);
   the 404 leaves today's page as it is. The existing step list stays, from `/api/trace`.
 
 
@@ -268,6 +268,117 @@ How to read the rules:
 - `systemTurns` of a `prompt_snapshot` is `true`, `false` or absent in real logs, so it holds no copy.
 - `api-request-shape` and `prompt_snapshot` rows are not notices, although a tool description in them mentions
   `<task-notification>`. Rule 3 covers agent text in them.
+
+## Facts-only mode (`dist/trace/facts.js`)
+
+How real sessions are shown: no text from any log leaves the process. It does not use the text filter, and where it
+differs from the sections above, it wins. Built: the functions below, the command line, the web page and the pane.
+
+The pane (`hooks/register.tsx`) runs `dist/chip/session.js`, which shows the main agent of the running session:
+
+- `--json --log <transcriptPath> --columns N --rows M --pixels WxH`: `{ frames, labels, status, notices }`, a drawing of
+  the chip with each block selected from one read; or `{ reason }`, a `FactsError` reason or `slow` (20 s). No message
+  of any error is printed. The path comes from `$.session.info()`, never `$.session.identity()`.
+- `--show --session <id>` (or `--log <file>`): the same facts as characters, for New terminal.
+- The pane sends the session's rules (`$.state` `engine.rules`) on stdin, passed to `buildFacts` as `live` with
+  `isCurrent`. Their deny and ask rules are saved with `saveLiveRules`, so `--show` and `trace` follow them too.
+
+The server of this mode (`startServer(live, { port, facts: true })`) has three data routes: `/api/ping`,
+`/api/overview` (`FactsOverview`) and `/api/trace` (`FactsTrace`, whose `version` is that of the shape; the ping's
+counts rebuilds). The routes for step details, context, entries and findings are not there (404). A rebuild that fails
+keeps the last facts on show. The one exception: when it fails because the session is excluded or blocked, or the
+settings can't be used (reading turned off and a removed config included), the facts held are dropped, the ping's
+`version` rises, the two data routes answer 403 with the fixed sentence of `factsCheck.js`, and the page shows it in
+place of the facts. While the main log is gone, the settings are not read again, so no change to them drops anything. A rebuild starts when the main log, a file under `<session>/subagents`, metamorph's `config.jsonc` or the user's `settings.json` changes, and once when one of them has gone quiet for `RUNNING_MS`; a change to any other Claude Code settings file starts none.
+
+```js
+// dist/trace/facts.js
+buildFacts(mainFile, projectsRoot, options = {}) -> Promise<FactsOverview>      // for /api/overview and the pane
+                                                       // options.agentNumbers: a Map kept between calls, so agents keep their numbers
+buildFactsTrace(mainFile, projectsRoot, options = {}) -> Promise<FactsTrace>    // for /api/trace; opens the main log only
+checkFacts(tree) -> tree          // synchronous; throws FactsError("failed"), quoting nothing
+FactsError extends TraceError     // .reason, and .message is the fixed sentence for it
+
+// dist/trace/findSession.js
+sessionFolders(mainFile) -> Promise<[string]>   // full-path `cwd` values, first one first, at most 501, the first entry `undefined` when unknown; TraceError
+RUNNING_MS = 300000
+```
+
+`options` (all optional but the first two): `dataRoot`, `pluginRoot`, `live`, `isCurrent` as for `loadLimits`; `now`
+(milliseconds, for `running`); for tests `env`, `home`, `root`, `managedDir`, `profileDirs`, `windowsDir`. Nothing else
+is passed to `loadLimits`.
+
+An excluded session ID is refused before anything is opened, an excluded project's session once its `cwd` values are
+read. `checkFacts` refuses any key that is not part of these two shapes, so a route sends the result itself, not a
+wrapper.
+
+`mainFile` must be a `.jsonl` file inside `projectsRoot`. Both builders run `checkFacts` on their result, and callers
+run it again on what they send or draw. They reject only with a `FactsError`:
+
+| `reason` | `message` |
+|---|---|
+| `no-log` | There is no session log that can be read. |
+| `settings` | Reading transcripts is off, or metamorph's settings can't be used. |
+| `blocked` | Your permission rules do not let metamorph open this session. (Also when a Claude Code settings file can't be used. A denied main log gives no overview at all.) |
+| `excluded` | You exclude this session. |
+| `too-large` | The session log is too large to read. |
+| `failed` | The facts of this session could not be worked out. |
+
+```js
+FactsOverview = { version: 1, factsOnly: true,
+  session: { id, title: null, goal: null, running: boolean },
+  agents: [Row], conflicts: [], claims: [], timeline: { start: null, end: null, spans: [], longestPath: [] },
+  notices: [string] }
+FactsTrace = { version: 1, factsOnly: true, session: { id, running: boolean },
+  steps: [{ n, type, time, tool, failed: boolean }] | null,     // null: the log can't be read in full
+  notices: [string] }
+```
+
+`conflicts`, `claims`, `timeline` and `commits` are not worked out. Views must not say "none" for them.
+
+| Field | Value |
+|---|---|
+| `session.id` | the log's file name when it is a UUID, else `"session"` |
+| `id` | `"main"`, then `"agent 1"`, `"agent 2"`, ... in the order of the rows; a logged ID holds no space, so none can be taken for one. `trace` keeps an agent's number while it runs, so an agent added later takes the next one, wherever its row is |
+| `parentId`, `depth` | `"main"`, `"agent N"` or `null`; a whole number or `null` |
+| `access` | `"open"`, `"excluded"`, `"denied"`. A closed row holds only `id`, `parentId`, `depth`, `access`; the rest is `null` or `[]`, as above |
+| `status`, `linkLabel` | `"running"`, `"finished"`, `"stopped"`, `"unknown"`; `"logged"`, `"unknown"` |
+| `type` (agent) | `general-purpose`, `Explore`, `Plan`, `claude`, `claude-code-guide`, `statusline-setup`, `output-style-setup`, `verification`, or `null` (a custom type too) |
+| `model` | `claude-<fable, haiku, mythos, opus or sonnet>-N[-N]`, `claude-N[-N]-<family>` (old names), or `null`; N has one or two digits |
+| `description`, `toolUseId`, `goal`, `report` | always `null` |
+| `startedAt`, `endedAt`, step `time` | ISO 8601 UTC with milliseconds, years 2020 to 2100, or `null`; `endedAt` and `durationMs` are `null` while running |
+| `steps`, `requests`, `durationMs`, `tokens.*`, `context.totalTokens`, `calls`, `errors`, `denials`, `n` | whole numbers from 0; `tokens` and `context` are `null` with no request, or one whose usage is not whole numbers |
+| step `failed` | `true` for an `error` or `denial` step, and for a call step whose result was an error or a denial |
+| `tools[].name`, step `tool` | a tool in `TOOLS` of `factsCheck.js`, `"MCP tools"` or `"other tools"`; step `tool` is also `null` |
+| `skills` | one `"name not shown"` for each different skill used |
+| `files[]` | `{ path: "file N", action: "read" \| "edited", label: "logged" \| "inferred" }`; one N per path in the whole session; successful calls only; a path both read and edited has two entries; shell reads are `inferred`, so the list may be incomplete. A number holds for one read only |
+| `errors[]` | `{ n, title }`: `"<tool name> failed"` or `"API error"` |
+| `checks[]` | `{ n, kind: "test" \| "build" \| "lint", ok: true \| false \| null }`; `n` is the call's step; denied calls are left out |
+| step `type` | `prompt`, `notice`, `reply`, `tool`, `skill`, `subagent`, `error`, `denial`, `summary` |
+| `notices[]` | the sentences of `NOTICE` in `limits.js` (one of them says that the first folder of the session is not known); "N agent file(s) was/were skipped."; "N log line(s) could not be read."; "A log could not be read in full, so its numbers are unknown."; "The subagent logs could not be listed."; "Some subagents have no log that could be read." (an opened log names an agent that has no file, or `<session>/subagents` holds a folder, which is not read); from the pane's program also "No metamorph settings were found in CLAUDE_PLUGIN_DATA, so the defaults apply." |
+
+- **A log that can't be read in full** (read error, shrunk, over 200 MB, line over 50 MB, a damaged line; a cut last line
+  is excused while the log is recent): that open row has `null` for
+  `startedAt`, `endedAt`, `steps`, `requests`, `durationMs`, `tokens`, `context`, `tools`, `skills`, `files`, `errors`,
+  `checks`. `null` is "unknown", never "none". The main log over a size limit rejects with `too-large`.
+- **Requests:** `message.id`, `requestRef` and `requestId` of one row name one request, and a later row that carries
+  names of two entries joins them. Two different `message.id`s are never joined. The last readable usage counts.
+- **Errors:** a failed result row that is in the log twice is one entry of `errors`.
+  The chip says "errors" where the sample overview says "warnings", and main's "N of M subagents" counts only
+  subagents that were opened and whose errors are known.
+- **`ok`** is `null` (unknown) unless one of two rules holds. Unknown is always acceptable, a wrong `true` or `false`
+  never is.
+  - `true`: the result is not an error, the command is one of the forms in `FORMS` of `factsLog.js` (a known test,
+    build or lint command) with only options listed there (and, for some, paths), and every command beside it is
+    `cd` or another such form, joined so that the whole command's success is its success. Variables set before it may
+    only be `CI`, `NODE_ENV`, `FORCE_COLOR` and `NO_COLOR`.
+  - `false`: the result is an error whose text starts with `Exit code N`, N from 1 to 123, and the command is such a
+    form and stands alone: no other command, `cd`, `timeout` or redirect to or from a file.
+  - Any other option, subcommand or form, a word the shell expands (globs included), a cancelled, refused,
+    hook-blocked, interrupted or backgrounded call, any other error, and a command over 10000 characters give `null`.
+  - A command that only names a check (`npm test --help`) keeps its entry with `ok` `null`.
+- **What still passes:** a number or time in its own field is shown as it is, so a log written to hide something in its
+  token counts or times could do so.
 
 ## `dist/trace/limits.js`
 

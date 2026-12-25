@@ -7,6 +7,7 @@ const f = require("./_traceFixture.js");
 const { buildTrace } = require("../dist/trace/trace.js");
 const { followTrace } = require("../dist/trace/live.js");
 const { startServer } = require("../dist/trace/server.js");
+const { FactsError, REASONS } = require("../dist/trace/factsCheck.js");
 
 const append = (file, ...rows) => fs.appendFileSync(file, rows.map((r) => `${JSON.stringify(r)}\n`).join(""));
 
@@ -266,3 +267,98 @@ test("over HTTP: a ping without the token starts nothing; with it, the new versi
             await server.close();
         }
     }));
+
+test("a watched file that grows, and a watched log going quiet, each rebuild once", async () => {
+    const root = mkTemp("mm-live-");
+    try {
+        const file = f.writeSession(root, [f.prompt("one")]);
+        const other = f.writeSession(root, [f.prompt("two")], { id: "other" });
+        let at = Date.now();
+        let builds = 0;
+        const live = await followTrace(file, async () => ++builds,
+            { now: () => at, wall: () => at, watch: () => [other, `${other}.missing`] });
+        const later = async (ms) => {
+            at += ms;
+            live.poll();
+            await live.idle();
+        };
+        await later(3000);
+        assert.equal(builds, 1);
+        append(other, f.prompt("three"));
+        await later(3000);
+        assert.equal(builds, 2);
+        await later(10 * 60000);
+        await later(3000);
+        assert.equal(builds, 3);
+    }
+    finally {
+        rmTemp(root);
+    }
+});
+
+test("the main log going quiet rebuilds once, so that nothing in it stays running", () =>
+    following(async ({ count, later }) => {
+        await later(10 * 60000);
+        await later();
+        assert.equal(count.builds, 2);
+    }));
+
+test("a changed refusal replaces the first one, also when nothing is held any more", () =>
+    (async () => {
+        const facts = { overview: { version: 1 }, steps: { version: 1 } };
+        let reason = null;
+        await following(async ({ live, file, later }) => {
+            reason = "settings";
+            append(file, f.prompt("two"));
+            const first = await later();
+            assert.equal(live.refusal(), REASONS.settings);
+            reason = "excluded";
+            const second = await later();
+            assert.equal(live.refusal(), REASONS.excluded);
+            assert.equal(second.version, first.version + 1);
+            assert.equal((await later()).version, second.version);
+        }, { build: () => {
+            if (reason)
+                throw new FactsError(reason);
+            return facts;
+        } });
+    })());
+
+test("a session that may no longer be shown loses its held facts, and the data routes say why", () =>
+    (async () => {
+        const facts = { overview: { version: 1 }, steps: { version: 1 } };
+        for (const reason of ["excluded", "blocked", "settings", "too-large", "failed"]) {
+            let refuse = false;
+            const closes = ["excluded", "blocked", "settings"].includes(reason);
+            await following(async ({ live, file, later }) => {
+                const server = await startServer(live, { port: 0, facts: true });
+                const get = async (route) => {
+                    const res = await fetch(`http://127.0.0.1:${server.port}${route}`,
+                        { headers: { Authorization: `Bearer ${server.token}` } });
+                    return [res.status, await res.json()];
+                };
+                try {
+                    refuse = true;
+                    append(file, f.prompt("two"));
+                    const state = await later();
+                    assert.deepEqual([state.version, live.trace()], closes ? [2, null] : [1, facts], reason);
+                    assert.equal((await later()).version, state.version, "dropped once");
+                    assert.equal((await get("/api/ping"))[0], 200);
+                    if (closes) {
+                        for (const route of ["/api/overview", "/api/trace"])
+                            assert.deepEqual(await get(route), [403, { success: false, error: REASONS[reason] }]);
+                    }
+                    refuse = false;
+                    assert.equal((await later()).version, state.version + 1);
+                    assert.equal(live.trace(), facts);
+                }
+                finally {
+                    await server.close();
+                }
+            }, { build: () => {
+                if (refuse)
+                    throw new FactsError(reason);
+                return facts;
+            } });
+        }
+    })());

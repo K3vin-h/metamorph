@@ -390,9 +390,39 @@ test("agents with a duplicate id are counted, and only the exact main is main", 
     assert.strictEqual(leftOut(overview), 0);
 });
 
+test("facts only: GOAL and the skill names are not shown, never none", () => {
+    const facts = { ...copy(), factsOnly: true };
+    Object.assign(facts.agents[1], { goal: null, steps: 4, skills: ["name not shown", "name not shown"] });
+    const scene = () => sceneOf(facts, facts.agents[1].id);
+    assert.deepStrictEqual([blockOf(scene(), "goal").sentence, blockOf(scene(), "goal").number], ["not shown", 4]);
+    assert.strictEqual(blockOf(scene(), "skills").sentence, "2 used; names are not shown");
+    facts.agents[1].skills = null;
+    assert.strictEqual(blockOf(scene(), "skills").sentence, "unknown");
+});
+
 test("failed and denied calls are the top ticks of their column", () => {
     const ticks = marks({ tools: [{ name: "Bash", calls: 5, errors: 1, denials: 1 }] }, "tools");
     const tops = (tone) => ticks.filter((m) => m.tone === tone).map((m) => m.y);
     assert.strictEqual(tops("failed").length, 2);
     assert.ok(Math.max(...tops("failed")) < Math.min(...tops("line")));
+});
+
+test("facts only: a count of warnings is a count of errors, since conflicts and claims are not worked out", () => {
+    const sub = { id: "a", parentId: "main", access: "open", status: "finished", errors: [] };
+    const agents = [{ id: "main", access: "open", checks: [{ ok: true }] }, sub,
+        { ...sub, id: "b", errors: null }];
+    assert.strictEqual(blockOf(sceneOf({ factsOnly: true, agents }, "main"), "result").sentence,
+        "of 1 check passed; 0 of 1 subagent has errors; 1 with unknown errors");
+    const unread = [agents[0], { ...sub, errors: null }];
+    assert.strictEqual(blockOf(sceneOf({ factsOnly: true, agents: unread }, "main"), "result").sentence,
+        "of 1 check passed; 1 with unknown errors");
+});
+
+test("facts only: an agent that was not opened is not counted as one without errors", () => {
+    const main = { id: "main", access: "open", checks: [] };
+    const shut = { id: "a", parentId: "main", access: "excluded", errors: [] };
+    const sentence = (...subs) => blockOf(sceneOf({ factsOnly: true, agents: [main, ...subs] }, "main"), "result").sentence;
+    assert.strictEqual(sentence(shut), "no checks logged; 1 not opened");
+    assert.strictEqual(sentence(shut, { id: "b", parentId: "main", access: "open", status: "finished", errors: [] }),
+        "no checks logged; 0 of 1 subagent has errors; 1 not opened");
 });

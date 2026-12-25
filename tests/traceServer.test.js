@@ -177,9 +177,45 @@ test("content is capped through the API, and the running flag is served", async 
     }
 });
 
-// Nothing reads real logs for the overview yet; only scripts/serve-sample.mjs shows one, from made-up data.
-test("the real server has no source for the overview, also with the token", async () => {
+// The text server has no overview; scripts/serve-sample.mjs adds one, from made-up data.
+test("the text server has no source for the overview, also with the token", async () => {
     await withServer(await fixtureTrace(), async (server) => {
         assert.equal((await call(server, "/api/overview")).status, 404);
     });
+});
+
+// Facts-only mode, which is what the command serves: three data routes, each result checked on the way out.
+const facts = () => ({
+    overview: { version: 1, factsOnly: true, session: { id: "session", title: null, goal: null, running: false },
+        agents: [], conflicts: [], claims: [], timeline: { start: null, end: null, spans: [], longestPath: [] },
+        notices: [] },
+    steps: { version: 1, factsOnly: true, session: { id: "session", running: false },
+        steps: [{ n: 0, type: "tool", time: null, tool: "Bash", failed: false }], notices: [] },
+});
+
+test("facts only: overview and steps are served, the text routes do not exist", async () => {
+    const data = facts();
+    const server = await startServer(f.still(data), { port: 0, facts: true });
+    try {
+        for (const [url, expected] of [["/api/overview", data.overview], ["/api/trace", data.steps]]) {
+            const res = await call(server, url);
+            assert.deepStrictEqual(JSON.parse(res.body), { success: true, data: expected }, url);
+        }
+        assert.equal((await call(server, "/api/ping")).status, 200);
+        for (const url of ["/api/findings", "/api/steps/0", "/api/steps/0/context", `/api/entries/${"a".repeat(64)}.1`,
+            `/api/entries/shape-${"a".repeat(64)}.system`])
+            assert.equal((await call(server, url)).status, 404, url);
+        assert.equal((await call(server, "/api/overview", { token: null })).status, 401);
+        // A string that is not metamorph's own never leaves, nor is it quoted.
+        data.steps.steps[0].tool = "planted-secret";
+        data.overview.notices.push("planted-secret");
+        for (const url of ["/api/overview", "/api/trace"]) {
+            const res = await call(server, url);
+            assert.equal(res.status, 500, url);
+            assert.ok(!res.body.includes("planted"), res.body);
+        }
+    }
+    finally {
+        await server.close();
+    }
 });

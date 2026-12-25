@@ -189,10 +189,11 @@
     const block = (number, sentence, drawn = { marks: [], perMark: 1 }) =>
         ({ number, sentence: text(sentence, LONG) || UNKNOWN, ...drawn });
 
+    // Facts only (a real session): no text from the log, so what is left out is said to be not shown, never "none".
     const BUILD = {
-        goal(a) {
+        goal(a, overview) {
             const steps = count(a.steps);
-            return block(steps, a.goal, run(steps || 0, across));
+            return block(steps, overview.factsOnly === true ? "not shown" : a.goal, run(steps || 0, across));
         },
         context(a) {
             const tokens = count(a.context?.totalTokens);
@@ -201,9 +202,10 @@
             const drawn = tokens === null ? undefined : run(tokens, down, undefined, per);
             return block(tokens, tokens === null ? null : "tokens in the last request", drawn);
         },
-        skills(a) {
+        skills(a, overview) {
             const skills = Array.isArray(a.skills) ? a.skills : null;
-            const names = skills && (skills.map((s) => text(s) || UNKNOWN).join(", ") || "none");
+            const names = skills && (overview.factsOnly === true ? `${short(skills.length)} used; names are not shown`
+                : skills.map((s) => text(s) || UNKNOWN).join(", ") || "none");
             return block(skills && skills.length, names, run(skills?.length || 0, down));
         },
         tools(a) {
@@ -260,14 +262,17 @@
         const unsure = (s) => warningsOf(overview, s) === null;
         const open = (s) => accessOf(s) === "open";
         const many = (test) => subs.filter(test).length;
-        if (subs.length)
-            parts.push(`${short(many(warned))} of ${counted(subs.length, "subagent")} ` +
-                `${subs.length === 1 ? "has" : "have"} warnings`);
+        // Facts only counts no conflicts or claims, so what is counted there are errors.
+        const word = overview.factsOnly === true ? "errors" : "warnings";
+        // One whose errors are unknown is in neither number; with facts only, nor is one that was not opened.
+        const known = many((s) => !unsure(s) && (overview.factsOnly !== true || open(s)));
+        if (known)
+            parts.push(`${short(many(warned))} of ${counted(known, "subagent")} ${known === 1 ? "has" : "have"} ${word}`);
         const closed = many((s) => !open(s));
         const running = many((s) => open(s) && s.status === "running");
         const unknown = many(unsure);
         const rest = [closed && `${short(closed)} not opened`, running && `${short(running)} still running`,
-            unknown && `${short(unknown)} with unknown warnings`]
+            unknown && `${short(unknown)} with unknown ${word}`]
             .filter(Boolean).join(", ");
         if (rest)
             parts.push(rest);
@@ -286,7 +291,7 @@
         const note = NOTES[access] || null;
         return {
             id: a.id, label: labelOf(a), status: (!note && text(a.status)) || UNKNOWN, access, note,
-            warnings: warningsOf(overview, a),
+            warnings: warningsOf(overview, a), factsOnly: overview.factsOnly === true,
             blocks: BLOCKS.map(([id, name, at]) => {
                 const { number, sentence, marks, perMark } = note ? block(null, note) : BUILD[id](a, overview);
                 const state = note ? "closed" : number === null ? "unknown" : "known";

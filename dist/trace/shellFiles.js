@@ -314,4 +314,4 @@ function shellFiles(command) {
     return [...found];
 }
 
-module.exports = { shellFiles };
+module.exports = { shellFiles, tokenize };

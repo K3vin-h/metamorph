@@ -22,12 +22,19 @@ const ROOT = `/tmp/a b's "c"`;
 const SHELL = `node '/tmp/a b'\\''s "c"/dist/chip/demo.js' --show`;
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const NAMES = ["GOAL", "CONTEXT", "SKILLS", "TOOLS", "FILES", "ERRORS", "RESULT"];
+const PROGRAM = `${ROOT}/dist/chip/session.js`;
+const ID = "0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d";
+const TRANSCRIPT = `/home/nobody/.claude/projects/-made-up/${ID}.jsonl`;
+const FACTS = "This session: facts only, no text from the log";
 
-type Seen = { runs: string[][]; opened: number; closed: number; toasts: string[]; copies: string[] };
+// What the session program answers; a test changes it to make a read fail.
+type Facts = { reason?: string; stdout?: string; exitCode?: number; truncated?: boolean; rejects?: boolean; notice?: string; transcript?: string; gate?: Promise<void> };
+
+type Seen = { inits: unknown[]; runs: string[][]; opened: number; closed: number; toasts: string[]; copies: string[] };
 
 // Stands for the engine and the fixed program beneath the mod.
-function world(on: any, { env = {} as Record<string, string>, platform = "linux", child = 0, osascript = 0, store = {} as Record<string, unknown> | null, copied = true, stderr = "it broke\n", root = ROOT } = {}) {
-  const seen: Seen = { runs: [], opened: 0, closed: 0, toasts: [], copies: [] };
+function world(on: any, { env = {} as Record<string, string>, platform = "linux", child = 0, osascript = 0, store = {} as Record<string, unknown> | null, copied = true, stderr = "it broke\n", root = ROOT, transcript = TRANSCRIPT, facts = {} as Facts, hookEnv = {} as Record<string, string> } = {}) {
+  const seen: Seen = { inits: [], runs: [], opened: 0, closed: 0, toasts: [], copies: [] };
   const clock = mock.clock(on);
   // Read at each call, so a test can move the session to another terminal.
   on("env.get", (_: unknown, e: { name: string }) => ({ value: env[e.name] }));
@@ -36,8 +43,8 @@ function world(on: any, { env = {} as Record<string, string>, platform = "linux"
     return { value: copied ? { isCopied: true } : { isCopied: false, reason: "no-clipboard" } };
   });
   if (store) mock.store(on, store);
-  on("process.hookEnv", () => ({ value: { CLAUDE_PLUGIN_ROOT: root } }));
-  on("session.info", () => ({ value: { platform } }));
+  on("process.hookEnv", () => ({ value: { CLAUDE_PLUGIN_ROOT: root, ...hookEnv } }));
+  on("session.info", () => ({ value: { platform, transcriptPath: facts.transcript ?? transcript } }));
   on("ui.open", () => {
     seen.opened++;
     return { value: { isPlaced: true } };
@@ -53,8 +60,23 @@ function world(on: any, { env = {} as Record<string, string>, platform = "linux"
   on("process.run", (_: unknown, e: { argv: string[] }) => {
     const argv = [...e.argv];
     seen.runs.push(argv);
+    seen.inits = [...seen.inits, e];
     const columns = Number(argv[argv.indexOf("--columns") + 1]);
     const rows = Number(argv[argv.indexOf("--rows") + 1]);
+    if (argv[1]?.endsWith("/dist/chip/session.js")) {
+      if (facts.rejects) throw new Error("SECRET spawn");
+      const frame = { png: PNG, cells: btoa("\x20\0\0\0\0\0\0\x01\0\0\0\x01".repeat(columns * rows)) };
+      const made = {
+        frames: Object.fromEntries(NAMES.map(name => [name.toLowerCase(), frame])),
+        labels: NAMES.map((name, i) => ({ id: name.toLowerCase(), name, number: String(i + 1), sentence: "not shown", col: i * 3, row: i * 2, picture: { col: i * 3 + 1, row: i * 2 + 1 } })),
+        status: "running",
+        notices: [facts.notice ?? "A made-up notice."],
+      };
+      const stdout = facts.stdout ?? JSON.stringify(facts.reason ? { reason: facts.reason } : made);
+      const answer = { value: { exitCode: facts.exitCode ?? 0, stdout, stderr: facts.exitCode ? "SECRET stderr" : "", isStdoutTruncated: facts.truncated ?? false, isStderrTruncated: false } };
+      // A gate makes this read slow: its answer is already made, and comes when the gate opens.
+      return facts.gate ? facts.gate.then(() => answer) : answer;
+    }
     const isDemo = argv[0] === "node";
     const exitCode = isDemo ? child : osascript;
     const stdout = isDemo && !exitCode
@@ -69,7 +91,7 @@ function world(on: any, { env = {} as Record<string, string>, platform = "linux"
   return { seen, clock };
 }
 
-const run = ($: any, args = "") => $.command.run({ command: "metamorph", args });
+const run = ($: any, args = "demo") => $.command.run({ command: "metamorph", args });
 
 async function mounted($: any, clock: any, surface: "terminal" | "desktop" = "terminal") {
   const ui = await $.ui.mount({ ...PANE, surface });
@@ -93,13 +115,14 @@ test("session.start registers an immediate command", async ($, on) => {
 test("the command opens the pane and returns no text", async ($, on) => {
   const { seen } = world(on);
 
-  expect(await run($)).toEqual({});
+  expect(await run($, "")).toEqual({});
   expect(await run($, "trace")).toEqual({});
-  expect(seen.opened).toBe(2);
+  expect(await run($)).toEqual({});
+  expect(seen.opened).toBe(3);
   expect(seen.toasts).toEqual([]);
 
   expect(await run($, "setup")).toEqual({});
-  expect(seen.opened).toBe(2);
+  expect(seen.opened).toBe(3);
   expect(seen.toasts).toEqual(["Not built yet."]);
 });
 
@@ -223,7 +246,7 @@ test("the keys are listed in every layout", async ($, on) => {
 
   for (let layout = 1; layout <= 3; layout++) {
     expect((await ui.find({ type: "Text", text: /^Keys:/ }))?.text).toBe(
-      "Keys: l layout, p drawing, n new terminal, c close, 1-7 block",
+      "Keys: r read again, l layout, p drawing, n new terminal, c close, 1-7 block",
     );
     await ui.press({ key: "layout" });
   }
@@ -386,6 +409,163 @@ test("Close closes the pane", async ($, on) => {
   await ui.unmount();
 });
 
+const texts = async (ui: any) => (await ui.findAll({ type: "Text" })).map((t: any) => t.text) as string[];
+
+test("/metamorph shows the running session's facts and never asks who the account is", async ($, on) => {
+  const { seen, clock } = world(on);
+  let asked = 0;
+  on("session.identity", () => {
+    asked++;
+    return { value: {} as any };
+  });
+  await run($, "");
+  const ui = await mounted($, clock);
+
+  expect((await texts(ui))[0]).toBe(FACTS);
+  expect(seen.runs[0]?.slice(0, 5)).toEqual(["node", PROGRAM, "--json", "--log", TRANSCRIPT]);
+  expect(seen.runs[0]).not.toContain("--select");
+  expect(await ui.find({ type: "Raster" })).toBeDefined();
+  expect(await texts(ui)).toContain("Main agent: running");
+  expect(await texts(ui)).toContain("A made-up notice.");
+  expect((await texts(ui)).join("\n")).not.toMatch(/made-up data|\.jsonl|nobody/);
+  await ui.press({ key: "mode" });
+  expect((await ui.find({ type: "Image" }))?.props.alt).toBe("Chip drawing (this session, facts only)");
+
+  // Every block comes with the one read, so picking one does not read the log again.
+  await ui.press({ key: "block-goal" });
+  await clock.advance(1);
+  expect((await ui.find({ type: "Text", text: /^GOAL:/ }))?.text).toBe("GOAL: 1 not shown");
+  expect(seen.runs).toHaveLength(1);
+  expect(asked).toBe(0);
+  await ui.unmount();
+});
+
+test("the rules of the running session go to the program, not into its arguments", async ($, on) => {
+  const { seen, clock } = world(on);
+  const rules = { rules: [{ behavior: "deny", rule: "Read(//made-up)", source: "session" }], directories: [] };
+  on("state.get", { plugin: "engine", key: "rules" }, () => ({ value: { value: rules, version: 1 } }));
+  await run($, "");
+  const ui = await mounted($, clock);
+
+  expect(JSON.stringify(seen.inits[0])).toContain(JSON.stringify(JSON.stringify(rules)).slice(1, -1));
+  expect(seen.runs[0]?.join()).not.toContain("made-up)");
+  await ui.unmount();
+});
+
+test("r reads the session again", async ($, on) => {
+  const { seen, clock } = world(on);
+  await run($, "");
+  const ui = await mounted($, clock);
+  expect((await ui.find({ key: "again" }))?.props.hotkey).toBe("r");
+
+  await ui.press({ key: "again" });
+  await clock.advance(1);
+
+  expect(seen.runs).toHaveLength(2);
+  await ui.unmount();
+});
+
+const WHY: Array<[string, Facts, string]> = [
+  ["no log", { reason: "no-log" }, "There is no session log that can be read yet."],
+  ["settings", { reason: "settings" }, "Reading transcripts is off, or metamorph's settings can't be used."],
+  ["denied", { reason: "blocked" }, "Your permission rules do not let metamorph open this session."],
+  ["excluded", { reason: "excluded" }, "You exclude this session."],
+  ["too large", { reason: "too-large" }, "The session log is too large to read."],
+  ["failed", { reason: "failed" }, "The facts of this session could not be worked out."],
+  ["too slow", { reason: "slow" }, "Working out the facts of this session took too long."],
+  ["a reason it does not know", { reason: "SECRET" }, "The facts of this session could not be worked out."],
+  ["cut output", { truncated: true }, "The facts program's output was cut."],
+  ["a crash", { exitCode: 1 }, "The facts program failed."],
+  ["output that is not JSON", { stdout: "SECRET{" }, "The facts program failed."],
+  ["output of another shape", { stdout: '{"x":"SECRET"}' }, "The facts program failed."],
+  ["no program or no answer", { rejects: true }, "The facts program could not be run, or took too long."],
+];
+for (const [name, facts, words] of WHY) {
+  test(`when the session can't be shown it says why: ${name}`, async ($, on) => {
+    const { seen, clock } = world(on, { facts });
+    await run($, "");
+    const ui = await mounted($, clock);
+    await clock.advance(1);
+
+    expect((await texts(ui)).slice(0, 2)).toEqual([FACTS, words]);
+    expect((await texts(ui)).join("\n")).not.toMatch(/SECRET|made-up data/);
+    expect(await ui.find({ type: "Raster" })).toBeUndefined();
+    expect(await ui.find({ type: "Image" })).toBeUndefined();
+    expect(seen.runs).toHaveLength(1);
+    await ui.unmount();
+  });
+}
+
+test("a session that keeps no log says so and runs nothing", async ($, on) => {
+  const { seen, clock } = world(on, { transcript: "" });
+  await run($, "");
+  const ui = await mounted($, clock);
+
+  expect((await texts(ui)).slice(0, 2)).toEqual([FACTS, "This session keeps no log on this machine."]);
+  await ui.press({ key: "terminal" });
+  expect(seen.runs).toEqual([]);
+  expect(seen.copies).toEqual([]);
+  expect(seen.toasts.join()).toContain("No command to paste");
+  await ui.unmount();
+});
+
+test("a failed read drops the facts read before it", async ($, on) => {
+  const facts: Facts = {};
+  const { seen, clock } = world(on, { facts });
+  await run($, "");
+  const wide = await mounted($, clock);
+  await wide.unmount();
+  facts.reason = "excluded";
+  const narrow = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 50 } });
+  await clock.advance(1);
+  await narrow.unmount();
+
+  const again = await mounted($, clock);
+
+  expect(seen.runs).toHaveLength(3);
+  expect(await texts(again)).toContain("You exclude this session.");
+  await again.unmount();
+});
+
+test("made-up data is never shown for the session, nor the session for the demo", async ($, on) => {
+  const { clock } = world(on);
+  await run($);
+  const demo = await mounted($, clock);
+  expect((await texts(demo))[0]).toBe("Prototype: made-up data");
+  await demo.unmount();
+
+  await run($, "");
+  const ui = await $.ui.mount({ ...PANE });
+  expect((await texts(ui)).join("\n")).not.toContain("made-up data");
+  expect(await ui.find({ type: "Raster" })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("New terminal shows the same session's facts, by ID and in the same folders", async ($, on) => {
+  const { seen, clock } = world(on, { hookEnv: { CLAUDE_PLUGIN_DATA: "/tmp/d d" }, env: { CLAUDE_CONFIG_DIR: "/tmp/c's" } });
+  await run($, "");
+  const ui = await mounted($, clock);
+
+  await ui.press({ key: "terminal" });
+
+  expect(seen.copies).toEqual([
+    `CLAUDE_CONFIG_DIR='/tmp/c'\\''s' CLAUDE_PLUGIN_DATA='/tmp/d d' node '/tmp/a b'\\''s "c"/dist/chip/session.js' --show --session ${ID}`,
+  ]);
+  await ui.unmount();
+});
+
+test("New terminal gives no command for a log that has no session ID", async ($, on) => {
+  const { seen, clock } = world(on, { transcript: "/home/nobody/.claude/projects/-made-up/notes.jsonl" });
+  await run($, "");
+  const ui = await mounted($, clock);
+
+  await ui.press({ key: "terminal" });
+
+  expect(seen.copies).toEqual([]);
+  expect(seen.toasts.join()).toContain("No command to paste");
+  await ui.unmount();
+});
+
 // The test kit cannot raise ui.key, so these call the hook register() gives it.
 function keyHook() {
   let hook: any;
@@ -456,7 +636,7 @@ test("a pane too low or too narrow for the chip draws the buttons and the senten
     expect(await ui.find({ type: "Raster" })).toBeUndefined();
     expect(await ui.find({ type: "Image" })).toBeUndefined();
     const keys = (await ui.findAll({ type: "Button" })).map((b: any) => b.key);
-    expect(keys).toEqual([...NAMES.map(n => `block-${n.toLowerCase()}`), "layout", "mode", "terminal", "close"]);
+    expect(keys).toEqual([...NAMES.map(n => `block-${n.toLowerCase()}`), "again", "layout", "mode", "terminal", "close"]);
     expect(await ui.find({ type: "Text", text: /made-up data/ })).toBeDefined();
     expect(await ui.find({ type: "Text", text: /^TOOLS: / })).toBeDefined();
     expect(await ui.find({ type: "Text", text: "A larger window shows the chip." })).toBeDefined();
@@ -523,4 +703,47 @@ test("iTerm2 shows pictures only in some setups, so its pane says how to go back
   await ui.press({ key: "mode" });
   expect(await ui.find({ type: "Text", text: HINT })).toBeUndefined();
   await ui.unmount();
+});
+
+for (const [name, again] of [
+  ["r", (_$: any, ui: any) => ui.press({ key: "again" })],
+  ["/metamorph", ($: any) => run($, "")],
+] as const) {
+  test(`${name} reads again during a slow read, and the older answer is never shown`, async ($, on) => {
+    let open = () => {};
+    const facts: Facts = { notice: "OLD READ", gate: new Promise<void>(resolve => { open = resolve; }) };
+    const { seen, clock } = world(on, { facts });
+    await run($, "");
+    const ui = await mounted($, clock);
+
+    facts.gate = undefined;
+    facts.notice = "NEW READ";
+    await again($, ui);
+    await clock.advance(1);
+    expect(seen.runs).toHaveLength(2);
+    open();
+    await clock.advance(1);
+
+    expect(await ui.find({ text: "NEW READ" })).toBeDefined();
+    expect(await ui.find({ text: "OLD READ" })).toBeUndefined();
+    await ui.unmount();
+  });
+}
+
+test("another session's facts are never shown under this one", async ($, on) => {
+  const facts: Facts = { notice: "FIRST SESSION" };
+  const { seen, clock } = world(on, { facts });
+  await run($, "");
+  const before = await mounted($, clock);
+  await before.unmount();
+
+  facts.transcript = TRANSCRIPT.replace("0a1b", "9f9f");
+  facts.notice = "SECOND SESSION";
+  const after = await mounted($, clock);
+
+  expect(seen.runs).toHaveLength(2);
+  expect(seen.runs[1]).toContain(facts.transcript);
+  expect(await after.find({ text: "SECOND SESSION" })).toBeDefined();
+  expect(await after.find({ text: "FIRST SESSION" })).toBeUndefined();
+  await after.unmount();
 });

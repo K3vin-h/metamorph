@@ -4,7 +4,7 @@ How metamorph is structured. Version 2 is in development: the parts below are th
 
 ## Session trace (zero tokens)
 
-In this development version `trace` is switched off.
+In this development version `trace` shows facts only, no text from the log (see [contracts.md](contracts.md)).
 
 `node dist/index.js trace` shows one session on demand. `dist/trace/` reads one Claude Code log, rebuilds what each model request contained from the log's request records, keeps the result in memory, and serves it to a web page on `127.0.0.1`. It uses only Node's standard library. It runs before the data migration and without the error log, so it writes nothing.
 
@@ -26,7 +26,7 @@ In this development version `trace` is switched off.
 
 ## Agent chip
 
-`dist/chip/` draws one agent of a multi-agent overview (the shape in [contracts.md](contracts.md)) as a die of seven blocks. The pane prototype and the web page use it; no command builds a real overview yet.
+`dist/chip/` draws one agent of a multi-agent overview (the shape in [contracts.md](contracts.md)) as a die of seven blocks. The pane and the web page use it.
 
 | File | Purpose |
 |------|---------|
@@ -34,7 +34,8 @@ In this development version `trace` is switched off.
 | `agentTree.js` | Who started whom, for the agent list. Also runs in the browser |
 | `cells.js` | The chip as terminal characters, or as a plain list where it does not fit |
 | `picture.js` | The chip as a PNG |
-| `draw.js`, `demo.js` | Draw from an overview file; the made-up drawing the pane shows |
+| `draw.js`, `demo.js` | Draw from an overview file; the made-up drawing of `/metamorph demo` |
+| `session.js` | The running session's facts, drawn for the pane or a terminal |
 
 ## Improve and rollback
 

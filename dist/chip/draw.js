@@ -110,4 +110,4 @@ function run(argv, deps, stderr = process.stderr) {
 
 if (require.main === module) process.exitCode = run(process.argv.slice(2));
 
-module.exports = { main, run };
+module.exports = { main, run, show };

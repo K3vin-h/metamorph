@@ -4,7 +4,7 @@ How metamorph is packaged and how it preserves your data across updates.
 
 ## Packaging
 
-metamorph is a Claude Code plugin. `.claude-plugin/plugin.json` (with `marketplace.json`) describes it, and `hooks/hooks.json` names its mod module, `hooks/register.tsx`. It registers one command, `/metamorph`, which opens a prototype pane filled with made-up data; it registers no session hook. The pane needs Claude Code 2.1.337 or newer, which `plugin.json` declares under `engines`. The command line is `dist/index.js`.
+metamorph is a Claude Code plugin. `.claude-plugin/plugin.json` (with `marketplace.json`) describes it, and `hooks/hooks.json` names its mod module, `hooks/register.tsx`. It registers one command, `/metamorph`, which opens a pane with the running session's facts (`/metamorph demo`: made-up data); it registers no session hook. The pane needs Claude Code 2.1.337 or newer, which `plugin.json` declares under `engines`. The command line is `dist/index.js`.
 
 `package.json`, `plugin.json` and `marketplace.json` list the **same version number**. `tests/packageValidation.test.js` fails if they drift apart.
 
@@ -29,7 +29,7 @@ metamorph stores your data in a separate, stable folder that updates don't touch
   - When the named folder holds no `config.jsonc`, the defaults apply, deny rules included. The first `paths`, `rollback-list` or `improve-list` on such a folder warns, then puts the shipped settings in it; later runs say nothing. `trace` writes nothing.
 - **`ensurePersistentData`** runs at startup (for every command except `trace`, which writes nothing and also skips the error log). The first time, it copies settings and history from the plugin's own folder into the permanent folder — only files not already present (`copyPathIfMissing`), so it never overwrites newer data — and then writes a `.migrated` marker. With the marker present it does nothing, so a file you delete is not copied back. It never reads a neighbouring folder, so nothing is imported from another version or clone.
 
-`trace` (switched off in this version) uses the same data folder to find `config.jsonc`, and falls back to the plugin folder's copy, then to the defaults. It does not pick up settings left in an older version's folder either.
+`trace` uses the same data folder to find `config.jsonc`, and falls back to the plugin folder's copy, then to the defaults. It does not pick up settings left in an older version's folder either.
 
 The files in the data folder are listed in [configuration.md](configuration.md#data-files).
 

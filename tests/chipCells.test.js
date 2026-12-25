@@ -352,3 +352,15 @@ test("where one row is left under the chip it holds the label, status and warnin
         assert.match(out, /main, running, ! 3 warnings/);
     }
 });
+
+test("facts only: the terminal view counts errors, not warnings", () => {
+    const main = { id: "main", access: "open", errors: [{ n: 1, title: "Bash failed" }] };
+    for (const [errors, words] of [[main.errors, /! 1 error(?!s)/], [null, /errors unknown/]]) {
+        const data = sceneOf({ factsOnly: true, agents: [{ ...main, errors }] }, "main");
+        for (const columns of WIDTHS) {
+            const out = text(draw(columns, {}, data));
+            assert.match(out, words);
+            assert.doesNotMatch(out, /warning/);
+        }
+    }
+});

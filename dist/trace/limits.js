@@ -34,6 +34,7 @@ const NOTICE = {
     profile: "Your organization sets rules in a way metamorph can't read, so logs and file contents are hidden. Sessions that run with metamorph installed save their rules and can be shown.",
     live: "The rules of this session are missing or damaged, so file contents are hidden.",
     folder: "The folder this session ran in is gone, and its rules with it, so file contents are hidden.",
+    unknown: "The folder this session ran in first is not known, so its rules may be missing and file contents are hidden.",
     main: "This session ran in a git worktree whose main checkout can't be found, so its rules may be missing and file contents are hidden.",
     config: "CLAUDE_CONFIG_DIR is not a full path, so your settings can't be found and logs and file contents are hidden. Set it to a full path.",
     logs: "A Read rule covers Claude Code's logs, so they are not opened.",
@@ -206,7 +207,9 @@ function loadLimits({ dataRoot, pluginRoot, folders, sessionId, live, isCurrent 
     const byFolder = folders.filter(isFullPath).map((f) => withReal([f]));
     const places = [...new Set(byFolder.flat())];
     const found = byFolder.map((same) => same.map((place) => settingsDirs(place)));
-    if (!isFullPath(folders[0]) || found[0].every((f) => f.isGone))
+    if (!isFullPath(folders[0]))
+        why.add("unknown");
+    else if (found[0].every((f) => f.isGone))
         why.add("folder");
     if (found.flat().some((f) => f.noMain))
         why.add("main");
@@ -326,4 +329,4 @@ function loadLimits({ dataRoot, pluginRoot, folders, sessionId, live, isCurrent 
         mayEdit: (file) => !(editsOnly ? !contents || isReadCovered(file) : withholds(file)) && !isEditCovered(file), ...exclude };
 }
 
-module.exports = { configRoot, loadLimits, saveLiveRules };
+module.exports = { configRoot, loadLimits, saveLiveRules, NOTICE };

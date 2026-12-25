@@ -3,11 +3,9 @@ const fs = require("fs");
 const path = require("path");
 const { findSession, TraceError, usage } = require("./findSession.js");
 const { loadPrivacy } = require("./privacy.js");
-const { buildTrace } = require("./trace.js");
-const { loadHistory } = require("./history.js");
+const { buildFacts, buildFactsTrace, subagentPaths } = require("./facts.js");
 const { followTrace } = require("./live.js");
 const { startServer } = require("./server.js");
-const { scrubSecrets } = require("../security.js");
 
 const DEFAULT_PORT = 4870;
 const SHORT_ID = /^[0-9a-f][0-9a-f-]{0,6}$/i;
@@ -15,8 +13,8 @@ const SHORT_ID = /^[0-9a-f][0-9a-f-]{0,6}$/i;
 const CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g;
 
 const printable = (text) => String(text).replace(CONTROL, "");
-// TraceError messages are our own words plus paths; anything else may quote log content.
-const errorText = (err) => printable(err instanceof TraceError ? err.message : scrubSecrets(String(err?.message ?? err)));
+// TraceError messages are our own words; anything else may quote log content or paths.
+const errorText = (err) => printable(err instanceof TraceError ? err.message : "The trace could not start.");
 
 function parseArgs(args) {
     let session = null;
@@ -74,11 +72,13 @@ function followedPrivacy(dataRoot, pluginRoot, claudeRoot) {
         catch (err) {
             if (err.message.startsWith("Transcript reading is off"))
                 err.code = "READING_OFF";
+            // live.js drops what it holds: without usable settings nothing may be shown.
+            err.closes = true;
             throw err;
         }
         const after = stamps();
         if (String(after) !== String(before) || rank(after) > used)
-            throw Object.assign(new TraceError("The settings file is gone or changing"), { code: "SETTINGS_GONE" });
+            throw Object.assign(new TraceError("The settings file is gone or changing"), { code: "SETTINGS_GONE", closes: true });
         used = rank(after);
         return privacy;
     };
@@ -86,17 +86,36 @@ function followedPrivacy(dataRoot, pluginRoot, claudeRoot) {
 
 async function runTrace(args, { dataRoot, pluginRoot, claudeRoot }) {
     const { session, port } = parseArgs(args);
-    const privacy = followedPrivacy(dataRoot, pluginRoot, claudeRoot);
-    // Refused here, before the session is looked up, when reading is off.
-    privacy();
+    const settings = followedPrivacy(dataRoot, pluginRoot, claudeRoot);
+    // Refused here, before the session is looked up, when reading is off or the settings can't be used.
+    settings();
     const projects = path.join(claudeRoot, "projects");
     const file = findSession(session, projects);
-    const history = loadHistory(dataRoot);
-    // The settings are read again for each rebuild, so a new deny rule applies to a session being followed.
+    // Facts only: nothing here builds the text of a log. The settings are read again for each rebuild, so a new
+    // exclusion applies to a session being followed; settings() before and after refuses a config that went away.
     // The log is confined again too: a folder on the way to it may since have become a link out of projects.
-    const live = await followTrace(file, async () =>
-        buildTrace(findSession(file, projects), privacy(), { history }));
-    const server = await startServer(live, { port });
+    // A config edited through a link changes only its target.
+    const configs = [dataRoot, pluginRoot].map((root) => path.join(root, "config.jsonc"))
+        .concat(path.join(claudeRoot, "settings.json"));
+    const realPath = (config) => {
+        try {
+            return fs.realpathSync(config);
+        }
+        catch {
+            return config;
+        }
+    };
+    const agentNumbers = new Map();
+    const live = await followTrace(file, async () => {
+        settings();
+        const log = findSession(file, projects);
+        const options = { dataRoot, pluginRoot, agentNumbers };
+        const data = { overview: await buildFacts(log, projects, options),
+            steps: await buildFactsTrace(log, projects, options) };
+        settings();
+        return data;
+    }, { watch: () => [...subagentPaths(file), ...configs, ...configs.map(realPath)] });
+    const server = await startServer(live, { port, facts: true });
     const stop = () => {
         console.log("Server stopped.");
         return server.close();

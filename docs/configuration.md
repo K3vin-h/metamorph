@@ -23,7 +23,7 @@ The file is `config.jsonc` in the data folder. It may contain comments when you 
 | `mode` | `suggest` only | Cannot auto-apply | Metamorph only suggests |
 | `read.transcripts` | `full`, `redacted`, `off` | `redacted` | Transcript privacy |
 | `read.denyGlobs` | up to 100 globs of up to 256 characters | `projects/**/secrets*`, `**/*.env*`, `**/.env`, `**/credentials*` | Files withheld by `trace` |
-| `trace.exclude.agents`, `.projects`, `.sessions` | up to 200 entries each, in the forms given above | empty | Agent types or IDs, project folders, and session IDs (8 or more characters) to hide. Saved, but the trace page does not apply them yet. Claude Code's `Read` rules, too, are not applied by `trace` yet |
+| `trace.exclude.agents`, `.projects`, `.sessions` | up to 200 entries each, in the forms given above | empty | Agent types or IDs, project folders, and session IDs (8 or more characters) to hide. Agent IDs are the ones in the logs: the names `trace` shows, `agent 1`, `agent 2` and so on, are not agent IDs (an ID holds no space) and match nothing here, so name the type instead. `trace` applies these and Claude Code's `Read` rules |
 | `write.targets.agents` | `true`, `false` | `true` | Allow edits to agents |
 | `write.targets.skills` | `true`, `false` | `true` | Allow edits to skills |
 | `write.targets.claudeMd` | `false`, `global`, `local`, `both`, `true` | `false` | Nothing. Kept so a version 1 file still loads and saves; metamorph never edits CLAUDE.md |
@@ -53,7 +53,7 @@ No slash command calls these yet. Run them as `node <plugin folder>/dist/index.j
 
 | Command | Purpose |
 |---------|---------|
-| `trace <session-id \| path> [--port N]` | Open one Claude Code session in a local page ([Session Trace](session-trace.md)). Switched off in this version |
+| `trace <session-id \| path> [--port N]` | Open one Claude Code session in a local page ([Session Trace](session-trace.md)). Facts only in this version |
 | `paths` | Print resolved plugin, data and host roots as JSON |
 | `improve-review <id>` | Apply the patch in memory, build and store the diff |
 | `improve-approve <id>` / `improve-reject <id>` / `improve-list` | Suggestion lifecycle, one suggestion at a time |

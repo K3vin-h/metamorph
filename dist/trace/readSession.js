@@ -135,4 +135,4 @@ async function readSession(file) {
     return { rows, stats };
 }
 
-module.exports = { readSession };
+module.exports = { readSession, openSession, linesOf, isUsable, isTooDeep, KNOWN_TYPES };

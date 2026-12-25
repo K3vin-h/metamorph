@@ -4,7 +4,9 @@
 
 ## Running it
 
-In this development version `trace` is switched off until the text filter has passed its tests; the `main` branch still has it.
+In this development version `trace` shows **facts only**: no text from the log. The page lists the agents with their counts (steps, tool calls, files by number, errors, checks) and the main agent's steps with number, type, time, tool name and whether it failed. Step details, the context view, suggestions, goals, reports, skill names and the timeline are not shown, so the parts of this page about them describe the `main` branch.
+
+In Claude Code, `/metamorph` opens a pane that shows the running session's facts on the chip (the main agent only; `r` reads again, `/metamorph demo` shows made-up data). When it can't show them it says why. Its New terminal button gives a command that shows the same session.
 
 ```bash
 node dist/index.js trace <session-id | path> [--port N]
@@ -68,11 +70,11 @@ In the Skills box: ● used, ◐ loaded only, ○ used earlier and now gone, ? u
 
 ## Following a running session
 
-A running session is followed while the page is open: new steps appear within a few seconds. On the last step the page moves along with the agent; on an earlier one it stays, and a button leads to the new steps. If a refresh fails, the last good version stays, the page says why, and it keeps trying. A log that takes over 4 seconds to read twice in a row is no longer followed.
+A running session is followed while the page is open: new steps appear within a few seconds. On the last step the page moves along with the agent; on an earlier one it stays, and a button leads to the new steps. If a refresh fails, the last good version stays (unless the session is now excluded or blocked, or the settings can't be used), the page says why, and it keeps trying. A log that takes over 4 seconds to read twice in a row is no longer followed.
 
 ## Privacy
 
-`trace` is an explicit command that shows **full content** of the session, including prompts, file contents and command output, even when `read.transcripts` is `redacted`. It refuses to run under `off`, stores nothing, scrubs secrets on a best-effort basis (some get through), and withholds content tied to credential files or your `read.denyGlobs`. Details: [privacy model](privacy-model.md#session-trace).
+`trace` is an explicit command that shows facts only, also when `read.transcripts` is `full`. It refuses to run under `off`, stores nothing, and does not open a log your permission rules deny or one you exclude. Details: [privacy model](privacy-model.md#session-trace).
 
 ## Limits
 

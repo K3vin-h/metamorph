@@ -1,15 +1,15 @@
-// Throwaway pane prototype: made-up data only. No model call, no hook on tools
-// or prompts, no log or settings read.
+// The pane: the running session's facts, or made-up data for /metamorph demo. No model
+// call and no hook on tools or prompts. The mod reads no log or settings itself; its program does.
 import { atom, read, update } from "claude-code";
 import type { EngineInterface, Register, RenderSurface } from "claude-code";
 
-import type { Drawing, Label, View } from "../types";
+import type { Drawing, Frame, Label, View } from "../types";
 
 const PANE = "metamorph";
 const LAYOUTS = ["text on picture", "buttons on picture", "labels beside"];
 const BLOCKS = ["goal", "context", "skills", "tools", "files", "errors", "result"];
 // Keys the pane draws a button for; digits pick a block.
-const KEYS = ["l", "p", "n", "c"];
+const KEYS = ["r", "l", "p", "n", "c"];
 const PICTURE_TERMS = ["xterm-ghostty", "xterm-kitty", "ghostty", "kitty", "iTerm.app"];
 // Columns the labels take beside the picture.
 const SIDE = 16;
@@ -21,17 +21,38 @@ const MIN_COLUMNS = 36;
 // The colour of a block, so a white name shows on a light theme too.
 const UNDER_NAME = "#15181f";
 
+// The program gives up at 20 s (dist/chip/session.js); this is for one that cannot.
+const TIMEOUT_MS = 30_000;
+const FACTS = "This session: facts only, no text from the log";
+const NO_LOG = "This session keeps no log on this machine.";
+const FAILED = "The facts program failed.";
+// The program's reason codes. Nothing else it says, and no error's words, reach the pane.
+const WHY: Record<string, string> = {
+  "no-log": "There is no session log that can be read yet.",
+  settings: "Reading transcripts is off, or metamorph's settings can't be used.",
+  blocked: "Your permission rules do not let metamorph open this session.",
+  excluded: "You exclude this session.",
+  "too-large": "The session log is too large to read.",
+  failed: "The facts of this session could not be worked out.",
+  slow: "Working out the facts of this session took too long.",
+};
+const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const view = atom({ plugin: "metamorph", key: "view" } as const, {
+  source: "session",
   mode: "chars",
   layout: 1,
   block: "tools",
   drawings: {},
+  reads: 0,
   command: "",
   copied: false,
 } as View);
 const CELL = { plugin: "engine", key: "cellPixels" } as const;
+// The permission rules in force now, which can hold ones that are in no settings file.
+const RULES = { plugin: "engine", key: "rules" } as const;
 
-// Sizes being drawn right now. Nothing on screen reads it.
+// Drawings being made right now. Nothing on screen reads it.
 const pending = new Set<string>();
 
 type Size = { columns: number; rows: number; pixels: string; block: string };
@@ -42,15 +63,14 @@ const ESCAPES = /(\x1b\]|\x9d)[^\x07\x1b\x9c]*(\x07|\x9c|\x1b\\)?|(\x1b\[|\x9b)[
 const plain = (text: string) =>
   Array.from(text.replace(ESCAPES, "").replace(/(?!\s)\p{C}/gu, "").replace(/\s+/g, " ")).slice(0, 200).join("");
 
-async function script($: EngineInterface) {
+async function script($: EngineInterface, name: "demo" | "session") {
   const env = await $.process.hookEnv();
-  return { env, path: `${env.CLAUDE_PLUGIN_ROOT}/dist/chip/demo.js` };
+  return { env, path: `${env.CLAUDE_PLUGIN_ROOT}/dist/chip/${name}.js` };
 }
 
-async function draw($: EngineInterface, key: string, size: Size) {
-  let drawing: Drawing;
+async function demoDrawing($: EngineInterface, size: Size): Promise<Drawing> {
   try {
-    const { env, path } = await script($);
+    const { env, path } = await script($, "demo");
     const out = await $.process.run(
       ["node", path, "--json", "--columns", String(size.columns), "--rows", String(size.rows), "--pixels", size.pixels, "--select", size.block],
       { env },
@@ -58,13 +78,47 @@ async function draw($: EngineInterface, key: string, size: Size) {
     if (out.exitCode !== 0 || out.isStdoutTruncated) {
       throw new Error(out.stderr.split("\n")[0] || `exit code ${out.exitCode}`);
     }
-    drawing = JSON.parse(out.stdout);
+    return JSON.parse(out.stdout);
   } catch (err) {
-    drawing = { error: plain(String(err instanceof Error ? err.message : err)) };
+    return { error: plain(String(err instanceof Error ? err.message : err)) };
   }
+}
+
+async function sessionDrawing($: EngineInterface, size: Size, log: string): Promise<Drawing> {
+  let out;
+  try {
+    if (!log) return { error: NO_LOG };
+    const { env, path } = await script($, "session");
+    const { value: rules } = await $.state.get(RULES);
+    out = await $.process.run(
+      ["node", path, "--json", "--log", log, "--columns", String(size.columns), "--rows", String(size.rows), "--pixels", size.pixels],
+      { env, timeoutMs: TIMEOUT_MS, stdin: JSON.stringify(rules ?? null) },
+    );
+  } catch {
+    return { error: "The facts program could not be run, or took too long." };
+  }
+  if (out.isStdoutTruncated) return { error: "The facts program's output was cut." };
+  if (out.exitCode !== 0) return { error: FAILED };
+  try {
+    const made = JSON.parse(out.stdout);
+    if (typeof made.reason === "string") return { error: WHY[made.reason] ?? WHY.failed! };
+    return made.frames && made.labels && made.notices ? made : { error: FAILED };
+  } catch {
+    return { error: FAILED };
+  }
+}
+
+async function draw($: EngineInterface, key: string, source: View["source"], size: Size, log: string) {
+  const drawing = await (source === "session" ? sessionDrawing($, size, log) : demoDrawing($, size));
   // A few sizes are kept, so two screens of different widths don't take turns redrawing.
   const keep = (made: Drawing) =>
-    update($, view, v => ({ ...v, drawings: Object.fromEntries([...Object.entries(v.drawings), [key, made]].slice(-KEPT)) }));
+    update($, view, v => {
+      // Asked for before the last "Read again": too old to keep, or to drop what was read since.
+      if (source === "session" && !key.startsWith(`session:${v.reads}:`)) return v;
+      // A read that failed may mean the session is now excluded: what was read before goes too.
+      const old = Object.entries(v.drawings).filter(([k]) => !(made.error !== undefined && source === "session" && k.startsWith("session:")));
+      return { ...v, drawings: Object.fromEntries([...old, [key, made]].slice(-KEPT)) };
+    });
   try {
     await keep(drawing);
   } catch {
@@ -85,21 +139,33 @@ async function terminal($: EngineInterface) {
 }
 
 async function newTerminal($: EngineInterface, surface: RenderSurface) {
-  const { path } = await script($);
-  // Pasted, such a path would name another folder or add a line.
-  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(path)) {
-    $.ui.toast("No command to paste: the program folder's path holds a line break or an invisible character.");
+  const { source } = await read($, view);
+  const { env, path } = await script($, source === "session" ? "session" : "demo");
+  const { platform, transcriptPath } = await $.session.info();
+  // The session goes by ID, so the command never shows the log's path.
+  const id = transcriptPath?.split(/[\\/]/).pop()?.replace(/\.jsonl$/, "") ?? "";
+  if (source === "session" && !SESSION_ID.test(id)) {
+    $.ui.toast("No command to paste: this session keeps no log that can be named by its ID.");
     return;
   }
-  const command = `node '${path.replaceAll("'", "'\\''")}' --show`;
+  // The same settings folders as here: another terminal may not have them, and they hold the exclusions.
+  const set = { CLAUDE_CONFIG_DIR: await $.env.get("CLAUDE_CONFIG_DIR"), CLAUDE_PLUGIN_DATA: env.CLAUDE_PLUGIN_DATA };
+  const folders = source === "session" ? Object.entries(set).filter((pair): pair is [string, string] => Boolean(pair[1])) : [];
+  // Pasted, such a path would name another folder or add a line.
+  if ([path, ...folders.map(([, value]) => value)].some(text => /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text))) {
+    $.ui.toast("No command to paste: a folder's path holds a line break or an invisible character.");
+    return;
+  }
+  const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
+  const command = folders.map(([name, value]) => `${name}=${quoted(value)} `).join("")
+    + `node ${quoted(path)} --show${source === "session" ? ` --session ${id}` : ""}`;
   const overSsh = Boolean((await $.env.get("SSH_CONNECTION")) || (await $.env.get("SSH_TTY")));
-  const { platform } = await $.session.info();
   if (platform === "macos" && !overSsh) {
-    const quoted = command.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+    const escaped = command.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
     try {
       const out = await $.process.run([
         "osascript",
-        "-e", `tell application "Terminal" to do script "${quoted}"`,
+        "-e", `tell application "Terminal" to do script "${escaped}"`,
         "-e", 'tell application "Terminal" to activate',
       ]);
       if (out.exitCode === 0) {
@@ -123,7 +189,7 @@ export const register: Register = on => {
   on("session.start", async ($, e, next) => {
     await $.command.register({
       name: "metamorph",
-      description: "Show the metamorph pane prototype",
+      description: "Show this session's facts (demo: made-up data)",
       immediate: true,
     });
     return next(e);
@@ -131,14 +197,15 @@ export const register: Register = on => {
 
   on("command.run", { command: "metamorph" }, async ($, e) => {
     const args = e.args.trim();
-    if (args !== "" && args !== "trace") {
+    if (args !== "" && args !== "trace" && args !== "demo") {
       $.ui.toast("Not built yet.");
       return {};
     }
     const { first, key } = await terminal($);
     const saved = await $.store.get(key);
     const mode = saved === "picture" || saved === "chars" ? saved : first;
-    await update($, view, v => ({ ...v, mode, drawings: {}, command: "" }));
+    const source = args === "demo" ? "demo" : "session";
+    await update($, view, (v): View => ({ ...v, source, mode, drawings: {}, reads: v.reads + 1, command: "" }));
     await $.ui.open({ id: PANE, title: "metamorph", focus: true, columns: 64, rows: 40 });
     return {};
   });
@@ -174,17 +241,24 @@ export const register: Register = on => {
     const rows = Math.max(8, Math.round((columns * cellWidth) / cellHeight));
     const scale = Math.min(1, 768 / Math.max(columns * cellWidth, rows * cellHeight));
     const pixels = `${Math.round(columns * cellWidth * scale)}x${Math.round(rows * cellHeight * scale)}`;
-    const shape = `${columns}x${rows}:${pixels}:`;
-    const key = shape + v.block;
+    const session = v.source !== "demo";
+    // Only session.info: $.session.identity is the account. The log's path goes to the program; the key holds only
+    // its file name, the session, so another session's facts are never shown as this one's.
+    const log = session ? (await $.session.info().then(info => info.transcriptPath, () => undefined)) ?? "" : "";
+    // A session's one read covers every block; the demo draws each selection.
+    const of = session ? `session:${v.reads}:${log.slice(log.lastIndexOf("/") + 1)}` : "demo";
+    const shape = `${of}:${columns}x${rows}:${pixels}:`;
+    const key = session ? shape : shape + v.block;
 
     if (!v.drawings[key] && !pending.has(key)) {
       pending.add(key);
       // A render hook may not write state, so the program runs from a timer.
-      $.clock.after(0, () => draw($, key, { columns, rows, pixels, block: v.block }));
+      $.clock.after(0, () => draw($, key, session ? "session" : "demo", { columns, rows, pixels, block: v.block }, log));
     }
     // While a new selection is drawn, the last picture of this size stays up.
     const drawing = v.drawings[key] ?? Object.entries(v.drawings).findLast(([k]) => k.startsWith(shape))?.[1];
     const labels: Label[] = drawing && drawing.error === undefined ? drawing.labels : [];
+    const frame: Frame | undefined = drawing && drawing.error === undefined ? (drawing.frames ? drawing.frames[v.block] : drawing) : undefined;
     const chosen = labels.find(label => label.id === v.block);
     const asText = Raster !== undefined && v.mode === "chars";
     const spot = (label: Label) => (asText ? label : label.picture);
@@ -209,7 +283,7 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column">
-        <Text dimColor>Prototype: made-up data</Text>
+        <Text dimColor>{session ? FACTS : "Prototype: made-up data"}</Text>
         {v.command !== "" && (
           <Box flexDirection="column">
             <Text>{v.copied ? "Copied. " : ""}Paste this into a terminal on this machine:</Text>
@@ -217,20 +291,20 @@ export const register: Register = on => {
           </Box>
         )}
         {!drawing && <Text>Drawing...</Text>}
-        {drawing?.error !== undefined && <Text color="error">The chip program failed: {drawing.error}</Text>}
+        {drawing?.error !== undefined && <Text color="error">{session ? drawing.error : `The chip program failed: ${drawing.error}`}</Text>}
         {compact && <Text dimColor>A larger window shows the chip.</Text>}
         {compact && (
           <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
             {labels.map(blockButton)}
           </Box>
         )}
-        {!compact && drawing && drawing.error === undefined && (
+        {!compact && frame && (
           <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
             <Box flexDirection="column" width={columns} height={rows} flexShrink={0}>
               {asText && Raster ? (
-                <Raster key="chip" columns={columns} rows={rows} cells={drawing.cells} />
+                <Raster key="chip" columns={columns} rows={rows} cells={frame.cells} />
               ) : (
-                <Image source={{ png: drawing.png }} columns={columns} rows={rows} alt="Chip drawing (made-up data)" />
+                <Image source={{ png: frame.png }} columns={columns} rows={rows} alt={`Chip drawing (${session ? "this session, facts only" : "made-up data"})`} />
               )}
               {v.layout === 1 &&
                 labels.map(label => (
@@ -267,6 +341,7 @@ export const register: Register = on => {
           </Box>
         )}
         <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
+          <Button key="again" hotkey="r" label="Read again" onPress={() => update($, view, now => ({ ...now, drawings: {}, reads: now.reads + 1 }))} />
           <Button
             key="layout"
             hotkey="l"
@@ -285,7 +360,9 @@ export const register: Register = on => {
           <Button key="terminal" hotkey="n" label="New terminal" onPress={press => newTerminal($, press.surface)} />
           <Button key="close" hotkey="c" role="dismiss" label="Close" onPress={() => $.ui.close({ id: PANE })} />
         </Box>
-        <Text dimColor>Keys: l layout, p drawing, n new terminal, c close, 1-7 block</Text>
+        <Text dimColor>Keys: r read again, l layout, p drawing, n new terminal, c close, 1-7 block</Text>
+        {drawing?.status !== undefined && <Text dimColor>Main agent: {drawing.status}</Text>}
+        {drawing?.notices?.map(notice => <Text dimColor>{notice}</Text>)}
       </Box>
     );
   });

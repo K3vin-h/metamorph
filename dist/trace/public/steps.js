@@ -313,7 +313,10 @@
         return item;
     }
 
+    // With facts only there are no step details to ask for, and the arrow keys scroll the list.
     list.addEventListener("click", (event) => {
+        if (now.factsOnly)
+            return;
         const item = event.target.closest("[role=option]");
         if (!item)
             return;
@@ -321,6 +324,8 @@
         reveal();
     });
     list.addEventListener("keydown", (event) => {
+        if (now.factsOnly)
+            return;
         if (event.key === "Enter") {
             event.preventDefault();
             show({ mode: "step" });

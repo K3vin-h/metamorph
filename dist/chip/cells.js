@@ -92,7 +92,8 @@ function read(scene) {
         };
     });
     const warnings = s.warnings === null ? null : Number(s.warnings) || 0;
-    return { label: clean(s.label) || "unknown", status: clean(s.status) || "unknown", access: clean(s.access), note, warnings, blocks };
+    return { label: clean(s.label) || "unknown", status: clean(s.status) || "unknown", access: clean(s.access), note, warnings,
+        word: s.factsOnly === true ? "error" : "warning", blocks };
 }
 
 // ---------------------------------------------------------------- the grid
@@ -255,8 +256,8 @@ function note(area, words, rects, w, h) {
 
 // ---------------------------------------------------------------- words
 
-const warned = ({ warnings }) => warnings === null ? "warnings unknown"
-    : `! ${short(warnings)} warning${warnings === 1 ? "" : "s"}`;
+const warned = ({ warnings, word }) => warnings === null ? `${word}s unknown`
+    : `! ${short(warnings)} ${word}${warnings === 1 ? "" : "s"}`;
 
 // The key beside or below the chip, and the whole drawing when there is no room
 // for one: [text, colour] per line. It stands on the terminal's own background,

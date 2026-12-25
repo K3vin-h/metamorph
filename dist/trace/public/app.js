@@ -72,8 +72,43 @@
     wirePop(byId("pop"), byId("help"), byId("help-panel"));
     wirePop(byId("used"), byId("used-help"), byId("used-tip"));
 
+    // A real session: facts only, so no step details, context or suggestions, and nothing asks for them.
+    function drawFacts(data) {
+        now.factsOnly = true;
+        version = data.version; // of the format; the ping's version says when to ask again
+        byId("main").className = "facts";
+        for (const id of ["chip", "inspector", "improve", "keys"])
+            byId(id).hidden = true;
+        byId("title").textContent = data.session.id;
+        byId("full-title").textContent = data.session.id;
+        byId("session").removeAttribute("title");
+        byId("session").textContent = "Facts only: text from the log is not shown.";
+        const steps = data.steps;
+        byId("counts").textContent = steps === null ? "steps unknown" : plural(steps.length, "step");
+        byId("status").textContent = steps === null ? "The log could not be read in full, so its steps are unknown."
+            : steps.length === 0 ? "This session has no agent activity yet." : "";
+        say("load-status", "");
+        byId("main").hidden = !steps?.length;
+        now.steps = (steps ?? []).map((s) => ({ ...s,
+            title: [s.tool, s.failed && "failed"].filter(Boolean).join(" · ") }));
+        const top = list.scrollTop;
+        list.removeAttribute("role");
+        list.replaceChildren(...now.steps.map((s) => {
+            const item = row(s);
+            item.removeAttribute("role");
+            item.removeAttribute("aria-selected");
+            return item;
+        }));
+        list.scrollTop = top;
+        // The overview changes with the log too. The first one is asked for by start().
+        if (wanted)
+            page.overview?.();
+    }
+
     // Draws a trace: the first one, or a newer one of the same log.
     function draw(data) {
+        if (data.factsOnly)
+            return drawFacts(data);
         // Everything on the page is fetched again below, so earlier failures start over.
         // The overview is not fetched again here, so a failed one is sent now.
         const overview = retries.overview;
@@ -158,6 +193,14 @@
                 draw(data);
         }
         catch (err) {
+            // The session may no longer be shown, so nothing of it stays; the overview takes its own away.
+            if (err.status === 403 && now.factsOnly) {
+                now.steps = [];
+                list.replaceChildren();
+                byId("main").hidden = true;
+                byId("counts").textContent = "";
+                page.overview?.();
+            }
             const text = `Could not load the latest steps: ${err.message}`;
             byId("status").textContent = text;
             say("load-status", text);

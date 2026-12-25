@@ -85,7 +85,7 @@ async function load(overview, status = 200, options = {}) {
         ping: null, ...options };
     const data = (url) => {
         if (url === "/api/trace") {
-            return { version: state.version, steps: state.steps, summary: { sessionId: "s", title: "A title", counts: {},
+            return state.trace ?? { version: state.version, steps: state.steps, summary: { sessionId: "s", title: "A title", counts: {},
                 usedSkills: [], fileCount: 0, stepSkills: {}, skipped: 0, unknownTypes: {} } };
         }
         if (url === "/api/ping")
@@ -97,9 +97,9 @@ async function load(overview, status = 200, options = {}) {
         return { ...STEPS[0], skillTag: null, paths: [], input: null, result: null };
     };
     const answer = (url) => {
-        const code = url === "/api/overview" ? state.status : 200;
+        const code = state.refused && url !== "/api/ping" ? 403 : url === "/api/overview" ? state.status : 200;
         const body = code === 200 ? { success: true, data: url === "/api/overview" ? state.overview : data(url) }
-            : { success: false, error: code === 404 ? "Not found" : "Internal error" };
+            : { success: false, error: code === 403 ? state.refused : (code === 404 ? "Not found" : "Internal error") };
         return { status: code, json: async () => body };
     };
     const page = vm.createContext({
@@ -774,9 +774,175 @@ test("the parts stand in the order of the look: goal, agents, callout, chip, tim
     assert.deepEqual(classes(one("ov-grid")), ["ov-agents", "ov-callout", "ov-stage"]);
 });
 
+// What the command serves for a real session.
+const agentOf = (id, parentId, fields) => ({ id, parentId, depth: parentId ? 1 : 0, type: null, description: null,
+    model: null, toolUseId: null, status: "finished", linkLabel: "logged", access: "open", goal: null, report: null,
+    startedAt: null, endedAt: null, steps: 3, requests: 1, durationMs: null, tokens: null, context: null,
+    tools: [{ name: "Bash", calls: 1, errors: 0, denials: 0 }], skills: ["name not shown"], files: [], commits: [],
+    errors: [], checks: [], ...fields });
+const factsOverview = (steps = 3) => ({ version: 1, factsOnly: true,
+    session: { id: "session", title: null, goal: null, running: true },
+    agents: [agentOf("main", null, { steps }), agentOf("agent 1", "main", { type: "Explore" })], conflicts: [],
+    claims: [], timeline: { start: null, end: null, spans: [], longestPath: [] }, notices: [] });
+const factsTrace = (steps) => ({ version: 1, factsOnly: true, session: { id: "session", running: true }, notices: [],
+    steps: steps && steps.map((type, n) => ({ n, type, time: null, tool: type === "reply" ? null : "Bash",
+        failed: type === "error" })) });
+
+test("facts only: says so, asks for no text, and shows nothing as none that is not worked out", async () => {
+    const trace = factsTrace(["reply", "tool", "error"]);
+    const page = await load(factsOverview(), 200, { trace });
+    assert.equal(page.ids.get("session").textContent, "Facts only: text from the log is not shown.");
+    for (const id of ["chip", "inspector", "improve"])
+        assert.equal(page.ids.get(id).hidden, true, id);
+    assert.equal(page.ids.get("main").hidden, false);
+    assert.match(page.list.textContent, /Bash +failed/);
+    page.list.fire("click");
+    page.list.fire("keydown", { key: "ArrowDown" });
+    page.list.fire("keydown", { key: "Enter" });
+    page.cell("result").click();
+    const text = shown(page.root());
+    assert.match(text, /Goal +not shown/);
+    assert.match(text, /Goal not shown/);
+    assert.match(text, /Report not shown/);
+    assert.match(text, /Timeline, conflicts and claims are not shown/);
+    assert.doesNotMatch(text, /commit|No report|Goal unknown|time not known/);
+    assert.match(text, /0 errors/);
+    assert.doesNotMatch(text, /\d warning/);
+
+    // The log grew: both are asked again, and what was picked stays picked.
+    page.agent("Explore").click();
+    page.cell("skills").click();
+    Object.assign(page.state, { version: 2, overview: factsOverview(9) });
+    await page.ping(3);
+    assert.equal(page.agent("Explore").attrs["aria-current"], "true");
+    assert.equal(page.cell("skills").attrs["aria-pressed"], "true");
+    assert.match(page.callout().textContent, /1 used; names are not shown/);
+    assert.equal(page.asked(), 2);
+    assert.deepEqual([...new Set(page.state.calls)].sort(), ["/api/overview", "/api/ping", "/api/trace"]);
+});
+
+test("facts only: steps that are not known read unknown, never none", async () => {
+    const page = await load(factsOverview(), 200, { trace: factsTrace(null) });
+    assert.equal(page.ids.get("counts").textContent, "steps unknown");
+    assert.equal(page.ids.get("status").textContent, "The log could not be read in full, so its steps are unknown.");
+});
+
 test("reduced motion turns off the one transition of the overview", () => {
     const css = read(path.join(PUBLIC, "overview.css"));
     assert.deepEqual(css.match(/transition:[^;}]*|animation[\w-]*:[^;}]*/g),
         ["transition: outline-color .15s", "transition: none"]);
     assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*\.ov-cell \{ transition: none; \}/);
+});
+
+test("facts only: subagents that were not read are not said to be none", async () => {
+    for (const notice of ["The subagent logs could not be listed.", "2 agent files were skipped.",
+        "Some subagents have no log that could be read.", null]) {
+        const overview = factsOverview();
+        overview.agents.splice(1);
+        overview.notices = notice ? [notice] : [];
+        const page = await load(overview, 200, { trace: factsTrace(["reply"]) });
+        page.cell("result").click();
+        assert.match(shown(page.root()), notice ? /Subagents not shown\./ : /No subagents\./);
+    }
+});
+
+test("facts only: every view says errors, and a count of agents that were not all read says so", async () => {
+    const overview = factsOverview();
+    overview.agents[1].errors = null;
+    overview.agents.push(agentOf("agent 2", "main", { errors: [{ n: 0, title: "Bash failed" }] }));
+    overview.notices = ["1 agent file was skipped."];
+    const page = await load(overview, 200, { trace: factsTrace(["reply"]) });
+    page.cell("result").click();
+    const text = shown(page.root());
+    assert.match(text, /3 agents +\(incomplete\)/);
+    assert.match(text, /errors unknown/);
+    assert.match(text, /! 1 error/);
+    assert.match(text, /a broken one has errors/);
+    assert.doesNotMatch(text, /warning/i);
+    const whole = await load(factsOverview(), 200, { trace: factsTrace(["reply"]) });
+    assert.doesNotMatch(shown(whole.root()), /incomplete/);
+});
+
+test("facts only: a refused session leaves none of its facts on the page", async () => {
+    const page = await load(factsOverview(), 200, { trace: factsTrace(["reply", "tool"]) });
+    assert.match(page.list.textContent, /Bash/);
+    Object.assign(page.state, { version: 2, refused: "You exclude this session." });
+    await page.ping(3);
+    assert.equal(page.ids.get("main").hidden, true);
+    assert.equal(page.list.textContent, "");
+    assert.equal(page.ids.get("counts").textContent, "");
+    assert.match(page.ids.get("status").textContent, /You exclude this session\./);
+    assert.doesNotMatch(shown(page.root()) ?? "", /Explore/);
+    Object.assign(page.state, { version: 3, refused: undefined });
+    await page.ping(5);
+    assert.match(page.list.textContent, /Bash/);
+    assert.match(shown(page.root()), /Explore/);
+    Object.assign(page.state, { version: 4, refused: "You exclude this session." });
+    await page.ping(3);
+    assert.doesNotMatch(shown(page.root()) ?? "", /Explore/);
+    assert.match(shown(page.root()), /You exclude this session\./);
+});
+
+test("facts only: a redraw keeps open groups, scroll positions and focus", async () => {
+    const overview = (steps) => {
+        const data = factsOverview(steps);
+        data.agents.splice(1, 1, ...[1, 2, 3].map((i) => agentOf(`agent ${i}`, "main", { type: "Explore" })));
+        data.notices = ["1 log line could not be read."];
+        return data;
+    };
+    const page = await load(overview(3), 200, { trace: factsTrace(["reply"]) });
+    const second = () => find(page.root(), "ov-agent")[2]; // all three read "Explore"
+    const toggle = () => page.one("ov-group");
+    const members = () => page.one("ov-members");
+    const boxes = () => ["ov-callout", "ov-agents", "ov-notices"].map(page.one);
+    let version = 1;
+    const grow = async () => {
+        version += 1;
+        Object.assign(page.state, { version, overview: overview(version + 3) });
+        await page.ping(3);
+    };
+    toggle().click();
+    second().click();
+    boxes().forEach((box, i) => { box.scrollTop = 120 + i; });
+    toggle().focus();
+    const before = toggle();
+    await grow();
+    assert.notStrictEqual(toggle(), before, "drawn again");
+    assert.equal(members().hidden, false);
+    assert.equal(toggle().attrs["aria-expanded"], "true");
+    assert.equal(second().attrs["aria-current"], "true");
+    assert.deepEqual(boxes().map((box) => box.scrollTop), [120, 121, 122]);
+    assert.equal(page.doc.activeElement, toggle());
+    boxes()[0].focus();
+    await grow();
+    assert.equal(page.doc.activeElement, boxes()[0]);
+    // A group the user closed stays closed, the picked agent in it or not.
+    toggle().click();
+    await grow();
+    assert.equal(members().hidden, true);
+});
+
+test("facts only: a group that forms around the picked agent is open", async () => {
+    const overview = (count) => {
+        const data = factsOverview();
+        data.agents.splice(1, 1, ...Array.from({ length: count }, (_, i) =>
+            agentOf(`agent ${i + 1}`, "main", { type: "Explore" })));
+        return data;
+    };
+    const page = await load(overview(2), 200, { trace: factsTrace(["reply"]) });
+    const second = () => find(page.root(), "ov-agent")[2];
+    second().click();
+    Object.assign(page.state, { version: 2, overview: overview(3) });
+    await page.ping(3);
+    assert.equal(page.one("ov-members").hidden, false);
+});
+
+test("a failure after the overview was taken away is said again, in the same words", async () => {
+    // Facts only asks for the overview again with every new version, so a 404 can come between two failures.
+    const page = await load(factsOverview(), 500, { trace: factsTrace(["reply"]) });
+    for (const [status, version] of [[404, 2], [500, 3]]) {
+        Object.assign(page.state, { status, version });
+        await page.ping(3);
+    }
+    assert.match(page.root().textContent, /Could not load the overview/);
 });

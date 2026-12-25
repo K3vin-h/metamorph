@@ -2,7 +2,7 @@
 // Asks for the overview and, when the server has one, puts the chip above the step list.
 (() => {
     const page = globalThis.tracePage;
-    const { byId, el, note, count, plural, clock, load, settle, failure, drawTree, drawDie, drawCallout, cutNote,
+    const { byId, el, note, count, plural, clock, load, settle, failure, drawTree, drawDie, drawCallout, cutNote, isAgentsUnread,
         stateWords } = page;
     const MINUTE = 60000;
     const MAX_GOAL = 300;
@@ -10,6 +10,11 @@
     const MAX_NOTICES = 100;
     let root; // The section, once there is something to show.
     let said; // The failure it shows, so that a retry that fails the same way is not announced again.
+    // What is picked, and what is drawn: with facts only the overview is asked again as the log grows.
+    let picked = "main";
+    let block = "goal";
+    let drawn; // The overview on the page, as text.
+    let buttons; // Its agent and block buttons, and what a redraw must leave as it was.
 
     // Made only when there is something to show, so without an overview the page has the markup it always had.
     function mount(...children) {
@@ -25,6 +30,8 @@
     function unmount() {
         root?.remove();
         root = undefined;
+        drawn = undefined;
+        said = undefined;
     }
 
     // A box that scrolls must be reachable by keyboard, with a name.
@@ -41,8 +48,8 @@
         // false means only that it is not known to be running.
         const running = overview.session?.running === true ? "running" : "status unknown";
         return el("div", "ov-goal", el("h2", "", "Goal"),
-            el("p", "ov-goal-text", goal ? `"${goal}"` : "unknown"),
-            el("p", "ov-goal-facts", running, " · ", plural(agents, "agent")),
+            el("p", "ov-goal-text", overview.factsOnly === true ? "not shown" : goal ? `"${goal}"` : "unknown"),
+            el("p", "ov-goal-facts", running, " · ", plural(agents, "agent"), isAgentsUnread(overview) && " (incomplete)"),
             cutNote(overview.session?.goal, MAX_GOAL));
     }
 
@@ -113,6 +120,7 @@
         if (data instanceof Error && data.status !== 404) {
             if (said !== data.message) {
                 said = data.message;
+                drawn = undefined;
                 mount(failure("the overview", data));
             }
             return;
@@ -122,10 +130,22 @@
             unmount();
             return;
         }
+        const facts = data.factsOnly === true;
+        const asText = JSON.stringify(data);
+        if (facts && asText === drawn)
+            return;
+        // Drawing again replaces every button, so the one in use is found again by what it stands for.
+        const first = drawn === undefined;
+        const held = root?.contains(document.activeElement) ? document.activeElement : null;
+        const heldAgent = held && [...buttons?.tree ?? []].find(([, b]) => b === held)?.[0];
+        const before = first ? undefined : buttons;
+        const scrolled = before?.boxes.map((box) => box.scrollTop);
+        const openIds = new Set(before?.groups.filter((g) => !g.members.hidden).flatMap((g) => g.ids));
+        // The user closed a group around the picked agent: it stays closed.
+        const wasShut = before?.groups.some((g) => g.members.hidden && g.members.contains(before.tree.get(picked)));
 
         let scene;
         let die;
-        let block = "goal";
         const callout = scrolls(el("div", "ov-callout"), "Selected block");
         const stage = el("div", "ov-stage");
         const live = el("p", "sr-only");
@@ -141,17 +161,19 @@
             live.textContent = `${scene.label}, ${name}: ${value}. ${sentence}`;
         }
         function pickAgent(id) {
+            picked = id;
             scene = chip.sceneOf(data, id);
             for (const [agent, own] of tree.buttons)
                 own.setAttribute("aria-current", String(agent === id));
             die = drawDie(scene, pickBlock);
             stage.replaceChildren(die.die, scene.note ? el("p", "ov-closed", scene.note) : "",
                 el("p", "ov-stage-name", scene.label));
+            buttons.die = die.buttons;
             pickBlock(block);
         }
 
         const nodes = chip.treeOf(data);
-        const tree = drawTree(nodes, pickAgent);
+        const tree = drawTree(nodes, pickAgent, data.factsOnly === true ? "error" : "warning");
         // It scrolls: reachable by keyboard. It stays a nav, so no role.
         const agentsBox = el("nav", "ov-agents", el("h2", "", "Agents"), tree.list);
         agentsBox.setAttribute("tabindex", "0");
@@ -163,32 +185,53 @@
         const noticeBox = notices.length > 0 && scrolls(el("div", "ov-notices muted",
             el("ul", "ov-list", ...notices.slice(0, MAX_NOTICES).map((n) => el("li", "ov-notice", n))),
             notices.length > MAX_NOTICES && note(`${count(notices.length - MAX_NOTICES)} more not listed.`)), "Notices");
+        buttons = { tree: tree.buttons, groups: tree.groups,
+            boxes: [callout, agentsBox, noticeBox].filter(Boolean) };
         mount(...[goalBar(data, chip.agentsOf(data).length), noticeBox,
             el("div", "ov-grid",
                 agentsBox,
                 callout, stage),
-            timeline(data, nodes), note("The steps below are the main agent's."), live].filter(Boolean));
-        pickAgent("main");
+            facts ? note("Timeline, conflicts and claims are not shown for facts only.") : timeline(data, nodes),
+            note("The steps below are the main agent's."), live].filter(Boolean));
+        pickAgent(tree.buttons.has(picked) ? picked : "main");
+        if (before) {
+            for (const g of tree.groups) {
+                g.expand(g.ids.some((id) => openIds.has(id))
+                    || !wasShut && g.members.contains(tree.buttons.get(picked)));
+            }
+            // Last: a box can be scrolled only once it is on the page and filled.
+            buttons.boxes.forEach((box, i) => { box.scrollTop = scrolled[i] ?? 0; });
+        }
+        drawn = asText;
+        said = undefined; // the next failure is new, even in the same words
         live.textContent = "";
         document.body.className = "ov-on";
         // The overview goes in above the step list; keys must not move a selection that is off the screen. A blur
         // is not enough: Tab would go on from the list, past the whole overview.
-        if (document.activeElement === byId("steps")) {
+        if (held) {
+            root.setAttribute("tabindex", "-1");
+            const group = before?.groups.find((g) => g.toggle === held);
+            const same = group && tree.groups.find((g) => g.ids.some((id) => group.ids.includes(id)));
+            (die.buttons.get(held.dataset.block) ?? tree.buttons.get(heldAgent) ?? same?.toggle
+                ?? buttons.boxes[before?.boxes.indexOf(held)] ?? root).focus({ preventScroll: true });
+        }
+        else if (first && document.activeElement === byId("steps")) {
             root.setAttribute("tabindex", "-1");
             root.focus({ preventScroll: true });
         }
     }
 
     // A fault while drawing would be the same next time, so it is shown and not asked again.
-    const drawn = (data) => {
+    const show = (data) => {
         try {
             draw(data);
         }
         catch (err) {
             said = undefined;
+            drawn = undefined;
             mount(failure("the overview", err));
         }
     };
 
-    page.overview = () => load("overview", "/api/overview", drawn);
+    page.overview = () => load("overview", "/api/overview", show);
 })();

@@ -4,7 +4,7 @@ The threats a tool like metamorph must guard against, and exactly how it defends
 
 A security review is warranted because metamorph (1) reads logs that may contain secrets, (2) can write to your agent and skill files (and restore a `CLAUDE.md` that version 1 changed), and (3) with `trace`, serves full session content to a browser. Anything that reads sensitive data or writes files deserves scrutiny.
 
-In this development version `trace` is switched off; what is said about it below applies when it is on.
+In this development version `trace` shows facts only, no text from the log; what is said about it below is about the full page on the `main` branch.
 
 ## Threats and controls
 

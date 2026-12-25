@@ -16,8 +16,8 @@ function sandbox() {
     const [home, data, plugin] = ["home", "data", "plugin"].map((name) => path.join(root, name));
     [home, data, plugin].forEach((dir) => fs.mkdirSync(dir));
     const file = f.writeSession(path.join(home, ".claude", "projects"), f.skillSession());
-    const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, CLAUDE_PLUGIN_ROOT: plugin,
-        CLAUDE_PLUGIN_DATA: data, METAMORPH_UNFINISHED_TRACE: "1" };
+    const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: path.join(home, ".claude"),
+        CLAUDE_PLUGIN_ROOT: plugin, CLAUDE_PLUGIN_DATA: data };
     // The program runs from the plugin folder, as installed: any other folder named there is ignored.
     fs.cpSync(path.join(__dirname, "..", "dist"), path.join(plugin, "dist"), { recursive: true });
     return { root, data, file, env, entry: path.join(plugin, "dist", "index.js") };
@@ -27,23 +27,49 @@ const listing = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e
     return entry.isDirectory() ? [full, ...listing(full)] : [`${full} ${fs.statSync(full).mtimeMs}`];
 }).sort();
 
-test("trace is switched off until the text filter passes: exit 1, one line, nothing read", () => {
+// The old switch is gone: setting it, as a project's settings could, changes nothing.
+test("serves facts only: no text of the log, no text routes, whatever variable is set", { timeout: 30000 }, async () => {
+    const box = sandbox();
+    let child;
+    try {
+        const secret = "Zq7vKx2mWp9t";
+        f.writeSession(path.join(box.env.HOME, ".claude", "projects"), [f.prompt(secret),
+            f.assistant([f.text(secret), f.toolUse("s1", secret, { command: secret, file_path: `/${secret}` })]),
+            f.toolResult("s1", secret, { isError: true }), "not a row"].map((row) => ({ ...row, cwd: `/${secret}` })));
+        const before = listing(box.root);
+        const port = await freePort();
+        child = spawn(process.execPath, [box.entry, "trace", box.file, "--port", String(port)],
+            { env: { ...box.env, METAMORPH_UNFINISHED_TRACE: "1" } });
+        let printed = "";
+        child.stdout.on("data", (chunk) => { printed += chunk; });
+        child.stderr.on("data", (chunk) => { printed += chunk; });
+        const token = (await started(child)).match(/#token=([0-9a-f]+)/)[1];
+        const get = (url) => fetch(`http://127.0.0.1:${port}${url}`, { headers: { Authorization: `Bearer ${token}` } });
+        for (const url of ["/api/overview", "/api/trace"]) {
+            const body = await (await get(url)).text();
+            assert.equal(JSON.parse(body).data.factsOnly, true, url);
+            printed += body;
+        }
+        for (const url of ["/api/findings", "/api/steps/0", "/api/steps/0/context", `/api/entries/${"a".repeat(64)}.1`])
+            assert.equal((await get(url)).status, 404, url);
+        assert.ok(!printed.includes(secret.slice(0, 6)), printed);
+        assert.deepEqual(listing(box.root), before);
+    }
+    finally {
+        child?.kill("SIGKILL");
+        rmTemp(box.root);
+    }
+});
+
+test("an excluded session is refused in fixed words", () => {
     const box = sandbox();
     try {
-        const before = listing(box.root);
-        for (const value of [undefined, "", "0", "true"]) {
-            const env = { ...box.env, METAMORPH_UNFINISHED_TRACE: value };
-            if (value === undefined) delete env.METAMORPH_UNFINISHED_TRACE;
-            for (const args of [[box.file], ["ffffffff"], []]) {
-                const res = spawnSync(process.execPath, [box.entry, "trace", ...args], { env, encoding: "utf8", timeout: 10000 });
-                assert.equal(res.status, 1, res.stdout + res.stderr);
-                assert.equal(res.stdout, "");
-                assert.match(withoutNote(res.stderr), /^Session trace is switched off in this development version until the text filter has passed its tests\. The `main` branch still has it\.\n$/);
-            }
-        }
-        assert.deepEqual(listing(box.root), before);
-    } finally {
-        fs.rmSync(box.root, { recursive: true, force: true });
+        fs.writeFileSync(path.join(box.data, "config.jsonc"), JSON.stringify({ trace: { exclude: { sessions: [f.SESSION_ID] } } }));
+        const res = spawnSync(process.execPath, [box.entry, "trace", box.file], { env: box.env, encoding: "utf8", timeout: 10000 });
+        assert.deepEqual([res.status, res.stdout, res.stderr], [1, "", "You exclude this session.\n"]);
+    }
+    finally {
+        rmTemp(box.root);
     }
 });
 
@@ -81,18 +107,14 @@ const freePort = () => new Promise((resolve) => {
     });
 });
 
-test("TraceError messages print in full, without control characters", () => {
+test("errors quote no folder or file name, and no control characters", () => {
     const box = sandbox();
     try {
-        // A folder name the secret rules would hide.
-        const dir = path.join(box.env.HOME, ".claude", "projects", "-home-u-code-auth-service-worktrees-fix");
+        const dir = path.join(box.env.HOME, ".claude", "projects", "-home-u-code-planted");
         fs.mkdirSync(dir);
-        const files = ["1111", "2222"].map((end) => path.join(dir, `abcdef01-${end}.jsonl`));
-        files.forEach((file) => fs.writeFileSync(file, ""));
+        ["1111", "2222"].forEach((end) => fs.writeFileSync(path.join(dir, `abcdef01-${end}.jsonl`), ""));
         const run = (...args) => spawnSync(process.execPath, [box.entry, "trace", ...args], { env: box.env, encoding: "utf8" });
-        const many = run("abcdef01").stderr;
-        for (const file of files)
-            assert.ok(many.includes(`\n${file}`), many);
+        assert.equal(withoutNote(run("abcdef01").stderr), '"abcdef01" matches 2 sessions. Pass the path of one.\n');
         const hostile = run("--x\u001b]0;title\u0007\u009b31m\r").stderr;
         assert.match(hostile, /Unexpected argument "--x]0;title31m"/);
     }
@@ -150,35 +172,6 @@ for (const signal of ["SIGTERM", "SIGINT"]) {
     });
 }
 
-test("findings ignore a v1 saved history and leave it as it was", { timeout: 20000 }, async () => {
-    const box = sandbox();
-    let child;
-    try {
-        f.writeSession(path.join(box.env.HOME, ".claude", "projects"), f.heavySession());
-        fs.mkdirSync(path.join(box.data, "data"));
-        const profile = path.join(box.data, "data", "profile.json");
-        const saved = JSON.stringify({ sessions: { other: { skillLoads: { "kit:skill3": 1 },
-            toolCalls: [{ toolName: "WebFetch" }] } } });
-        fs.writeFileSync(profile, saved);
-        const before = listing(box.root);
-        const port = await freePort();
-        child = spawn(process.execPath, [box.entry, "trace", box.file, "--port", String(port)], { env: box.env });
-        const token = (await started(child)).match(/#token=([0-9a-f]+)/)[1];
-        const res = await fetch(`http://127.0.0.1:${port}/api/findings`, { headers: { Authorization: `Bearer ${token}` } });
-        const { data } = await res.json();
-        const tools = data.findings.find((c) => c.id === "tools");
-        assert.equal(tools.items.find((i) => i.name === "WebFetch").note, null);
-        assert.equal(data.findings.find((c) => c.id === "skills").more, 15);
-        assert.deepEqual(data.notChecked, ["Other sessions: no saved history of them could be read."]);
-        assert.equal(fs.readFileSync(profile, "utf8"), saved);
-        assert.deepEqual(listing(box.root), before);
-    }
-    finally {
-        child?.kill("SIGKILL");
-        rmTemp(box.root);
-    }
-});
-
 test("the default port is 4870", { timeout: 20000 }, async () => {
     const box = sandbox();
     let child;
@@ -231,21 +224,52 @@ async function followed(run) {
 const callRow = () => f.assistant([f.toolUse("z", "Bash", { command: "cat private-notes.txt" })]);
 const DENY = '{"read":{"denyGlobs":["**/private-notes.txt"]}}';
 
-test("following: a deny rule written during the run withholds an earlier step", { timeout: 30000 }, () =>
-    followed(async ({ get, until, append, config }) => {
-        append(callRow());
-        await until((s) => s.version === 2);
-        const { steps } = await get("/api/trace");
-        const n = steps.length - 1;
-        assert.match(steps[n].title, /private-notes/);
-        fs.writeFileSync(config, DENY);
+test("following: an exclusion written during the run closes the facts at the next change", { timeout: 30000 }, () =>
+    followed(async ({ get, until, append, config, errors }) => {
+        fs.writeFileSync(config, JSON.stringify({ trace: { exclude: { sessions: [f.SESSION_ID] } } }));
         append(f.prompt("after"));
-        await until((s) => s.version === 3);
-        assert.doesNotMatch((await get("/api/trace")).steps[n].title, /private-notes/);
-        assert.equal((await get(`/api/steps/${n}`)).input.withheld, true);
+        const state = await until((s) => s.reason !== null);
+        assert.deepEqual([state.version, state.reason], [2, "You exclude this session"]);
+        assert.equal(await get("/api/trace"), undefined);
+        assert.equal(errors(), "trace: a refresh failed (FactsError); nothing is shown\n");
     }));
 
-test("following: a removed data config keeps the last trace rather than dropping its deny rules", { timeout: 40000 }, () =>
+test("following: a subagent log or an exclusion changes while the main log does not", { timeout: 40000 }, () =>
+    followed(async ({ box, get, until, config }) => {
+        const dir = path.join(box.file.slice(0, -".jsonl".length), "subagents");
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, "agent-x.jsonl"), `${JSON.stringify(f.prompt("sub", { isSidechain: true }))}\n`);
+        await until((s) => s.version === 2);
+        assert.equal((await get("/api/overview")).agents.length, 2);
+        fs.writeFileSync(config, JSON.stringify({ trace: { exclude: { sessions: [f.SESSION_ID] } } }));
+        assert.equal((await until((s) => s.reason !== null)).reason, "You exclude this session");
+    }));
+
+test("following: a deny rule added to Claude Code's settings alone closes the facts", { timeout: 30000 }, () =>
+    followed(async ({ box, get, until }) => {
+        const root = box.env.CLAUDE_CONFIG_DIR;
+        fs.writeFileSync(path.join(root, "settings.json"),
+            JSON.stringify({ permissions: { deny: [`Read(/${root}/projects/**)`] } }));
+        assert.equal((await until((s) => s.reason !== null)).version, 2);
+        assert.equal(await get("/api/trace"), undefined);
+    }));
+
+test("following: an agent keeps its number when one is added", { timeout: 40000 }, () =>
+    followed(async ({ box, get, until }) => {
+        const dir = path.join(box.file.slice(0, -".jsonl".length), "subagents");
+        const add = (raw) => fs.writeFileSync(path.join(dir, `agent-${raw}.jsonl`),
+            `${JSON.stringify(f.prompt("sub", { isSidechain: true }))}\n`);
+        const ids = async () => (await get("/api/overview")).agents.map((a) => a.id);
+        fs.mkdirSync(dir, { recursive: true });
+        add("x");
+        await until((s) => s.version === 2);
+        // Listed ahead of the one that was there first.
+        add("a");
+        await until((s) => s.version === 3);
+        assert.deepEqual(await ids(), ["main", "agent 2", "agent 1"]);
+    }));
+
+test("following: a removed data config closes the facts rather than dropping its deny rules", { timeout: 40000 }, () =>
     followed(async ({ get, until, append, config, errors }) => {
         fs.writeFileSync(config, DENY);
         append(callRow());
@@ -253,23 +277,22 @@ test("following: a removed data config keeps the last trace rather than dropping
         fs.rmSync(config);
         append(f.prompt("after"));
         const state = await until((s) => s.version > 2 || s.reason !== null);
-        assert.deepEqual([state.version, state.reason], [2, "the log or the settings can't be read"]);
-        const { steps } = await get("/api/trace");
-        assert.ok(!JSON.stringify(steps).includes("private-notes"));
+        assert.deepEqual([state.version, state.reason], [3, "the log or the settings can't be read"]);
+        assert.equal(await get("/api/trace"), undefined);
         // Put back, it is followed again without a change to the log.
         fs.writeFileSync(config, DENY);
-        await until((s) => s.reason === null && s.version === 3);
-        assert.match(errors(), /^trace: a refresh failed \(SETTINGS_GONE\); the last version is still shown\n$/);
+        await until((s) => s.reason === null && s.version === 4);
+        assert.match(errors(), /^trace: a refresh failed \(SETTINGS_GONE\); nothing is shown\n$/);
     }));
 
-test("following: reading turned off keeps the last trace and says so", { timeout: 30000 }, () =>
+test("following: reading turned off closes the facts and says so", { timeout: 30000 }, () =>
     followed(async ({ get, until, append, config, errors }) => {
         fs.writeFileSync(config, '{"read":{"transcripts":"off"}}');
         append(f.prompt("after"));
         const state = await until((s) => s.reason !== null);
-        assert.deepEqual([state.version, state.reason], [1, "reading transcripts is turned off in the settings"]);
-        assert.equal((await get("/api/trace")).steps.length, 7);
-        assert.equal(errors(), "trace: a refresh failed (READING_OFF); the last version is still shown\n");
+        assert.deepEqual([state.version, state.reason], [2, "reading transcripts is turned off in the settings"]);
+        assert.equal(await get("/api/trace"), undefined);
+        assert.equal(errors(), "trace: a refresh failed (READING_OFF); nothing is shown\n");
     }));
 
 test("following: a project folder swapped for a link out of projects is not read", { timeout: 30000 }, () =>
@@ -281,10 +304,10 @@ test("following: a project folder swapped for a link out of projects is not read
         fs.symlinkSync(outside, project);
         const state = await until((s) => s.version > 1 || s.reason !== null);
         assert.equal(state.version, 1);
-        assert.ok(!JSON.stringify((await get("/api/trace")).steps).includes("from outside"));
+        assert.equal((await get("/api/trace")).steps.length, 7);
     }));
 
-test("following: a removed plugin config, the one in use, keeps the last trace", { timeout: 40000 }, () =>
+test("following: a removed plugin config, the one in use, closes the facts", { timeout: 40000 }, () =>
     followed(async ({ box, get, until, append }) => {
         const config = path.join(box.env.CLAUDE_PLUGIN_ROOT, "config.jsonc");
         fs.writeFileSync(config, DENY);
@@ -293,8 +316,8 @@ test("following: a removed plugin config, the one in use, keeps the last trace",
         fs.rmSync(config);
         append(f.prompt("after"));
         const state = await until((s) => s.version > 2 || s.reason !== null);
-        assert.equal(state.version, 2);
-        assert.ok(!JSON.stringify((await get("/api/trace")).steps).includes("private-notes"));
+        assert.equal(state.version, 3);
+        assert.equal(await get("/api/trace"), undefined);
     }));
 
 const { followedPrivacy } = require("../dist/trace/cli.js");

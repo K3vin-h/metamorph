@@ -47,6 +47,25 @@ function box(x, y, w, h) {
     return [x0, y0, clamp(x + w, x0, 100), clamp(y + h, y0, 100)];
 }
 
+// The square the die takes, and the space inside its frame where the blocks go.
+function space(width, height) {
+    const side = Math.min(width, height);
+    const left = Math.floor((width - side) / 2);
+    const top = Math.floor((height - side) / 2);
+    const frame = Math.max(2, Math.round(side * 0.05));
+    const inset = frame + Math.round(side * 0.03);
+    return { side, left, top, frame, inset, inner: side - 2 * inset };
+}
+// A block's [x0, y0, x1, y1] in pixels, so the pane can put its name on it; null for a box that is not one.
+function place(block, width, height) {
+    const at = Array.isArray(block) && box(...block);
+    if (!at) return null;
+    const { left, top, inset, inner } = space(width, height);
+    const [x0, x1] = [at[0], at[2]].map((v) => left + inset + Math.round((v / 100) * inner));
+    const [y0, y1] = [at[1], at[3]].map((v) => top + inset + Math.round((v / 100) * inner));
+    return [x0, y0, x1, y1];
+}
+
 // The die: rounded corners, a frame whose colour turns around the centre.
 function paintDie(px, width, left, top, side, frame) {
     const half = side / 2;
@@ -78,10 +97,7 @@ function paintDie(px, width, left, top, side, frame) {
 
 function paint(scene, width, height, selected) {
     const px = new Uint8Array(width * height);
-    const side = Math.min(width, height);
-    const left = Math.floor((width - side) / 2);
-    const top = Math.floor((height - side) / 2);
-    const frame = Math.max(2, Math.round(side * 0.05));
+    const { side, left, top, frame } = space(width, height);
     paintDie(px, width, left, top, side, frame);
 
     const fill = (x0, y0, x1, y1, color) => {
@@ -99,8 +115,6 @@ function paint(scene, width, height, selected) {
         }
     };
 
-    const inset = frame + Math.round(side * 0.03);
-    const inner = side - 2 * inset;
     const edge = Math.max(1, Math.round(side / 600));
     const pad = edge + Math.max(1, Math.round(side / 120));
     const thickest = Math.max(1, Math.round(side / 160));
@@ -108,10 +122,9 @@ function paint(scene, width, height, selected) {
     const head = Math.round(side * 0.06);
     const blocks = Array.isArray(scene?.blocks) ? scene.blocks.slice(0, MAX_BLOCKS) : [];
     for (const block of blocks) {
-        const at = Array.isArray(block?.at) && box(...block.at);
+        const at = place(block?.at, width, height);
         if (!at) continue;
-        const [bx0, bx1] = [at[0], at[2]].map((v) => left + inset + Math.round((v / 100) * inner));
-        const [by0, by1] = [at[1], at[3]].map((v) => top + inset + Math.round((v / 100) * inner));
+        const [bx0, by0, bx1, by1] = at;
         // Three looks: a count has a solid edge, unknown a lighter dashed one, and a closed agent is hatched.
         const closed = Boolean(scene.note);
         if (block.number === null && !closed) ring(bx0, by0, bx1, by1, edge, LINE, Math.max(2, Math.round(side / 90)));
@@ -212,4 +225,4 @@ function png(scene, { width, height, selected } = {}) {
     ]);
 }
 
-module.exports = { png, hue, turnOf };
+module.exports = { png, paint, place, PALETTE, hue, turnOf };
