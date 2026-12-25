@@ -397,17 +397,35 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
         (0, hookErrors_js_1.logHookError)(pluginRoot, "write-manifest", err);
         // Make ok:false truthful: undo the target write
         const reason = err instanceof Error ? err.message : err;
+        const recover = backupPath ? ` Restore manually from backup ${backupPath}.` : " It is a new file; delete it manually.";
+        // Only our own bytes are taken back: a save made since is the user's
+        const changedSince = () => {
+            let now = null;
+            try {
+                now = fs.readFileSync(confined);
+            }
+            catch (readErr) {
+                if (!(0, hookErrors_js_1.isNodeError)(readErr, "ENOENT"))
+                    throw readErr;
+            }
+            return !now?.equals(Buffer.from(proposedContent, "utf8"));
+        };
+        const keep = () => {
+            if (changedSince())
+                throw new Error("the file changed since, so it was left as it is");
+        };
         try {
             if (existed)
-                (0, atomicWrite_js_1.atomicWrite)(confined, currentBytes);
-            else
+                (0, atomicWrite_js_1.atomicWrite)(confined, currentBytes, { beforeRename: keep });
+            else {
+                keep();
                 fs.unlinkSync(confined);
+            }
         }
         catch (undoErr) {
             return {
                 ok: false,
-                error: `File ${confined} was written but the manifest update failed (${reason}) and the automatic undo failed (${undoErr}).` +
-                    (backupPath ? ` Restore manually from backup ${backupPath}.` : " It is a new file; delete it manually."),
+                error: `File ${confined} was written but the manifest update failed (${reason}) and the automatic undo failed (${undoErr}).` + recover,
             };
         }
         removeBackup(backupPath);
