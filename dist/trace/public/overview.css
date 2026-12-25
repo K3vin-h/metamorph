@@ -111,6 +111,8 @@ body.ov-on { display: block; height: auto; }
     grid-template-areas: "agents stage" "callout stage"; grid-template-rows: auto 1fr; }
   .ov-agents, .ov-callout { max-height: 420px; }
   .ov-stage { max-width: 600px; }
+  /* The callout is 240px here, and "unknown" must not break. */
+  .ov-number { font-size: 42px; }
 }
 @media (max-width: 679px) {
   #overview { padding: 10px; }
@@ -123,7 +125,6 @@ body.ov-on { display: block; height: auto; }
   .ov-face { padding: 4px; }
   .ov-cell-head { padding: 1px 3px 0; font-size: 10px; line-height: 12px; }
   .ov-cell-name { letter-spacing: .03em; }
-  .ov-number { font-size: 44px; }
   .ov-span { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); row-gap: 0; margin-bottom: 6px; }
   .ov-span .ov-when { grid-column: 1 / -1; }
 }

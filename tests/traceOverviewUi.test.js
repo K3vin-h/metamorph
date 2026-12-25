@@ -454,6 +454,13 @@ test("a running agent's bar reaches the end of the axis", async () => {
             `${bar.style.left} + ${bar.style.width}`);
 });
 
+// In the 240px callout, "unknown" in bold DejaVu is 5.124em and a classic scrollbar leaves 219px: 42px at most.
+test("below 1200px the big number is small enough for the word unknown", () => {
+    const css = read(path.join(PUBLIC, "overview.css"));
+    const narrow = css.slice(css.indexOf("@media (max-width: 1199px)"));
+    assert.deepStrictEqual([...narrow.matchAll(/\.ov-number \{ font-size: (\d+)px; \}/g)].map((m) => m[1]), ["42"]);
+});
+
 test("the chip's blocks are a group with the agent's name", async () => {
     const { one } = await load(FIXTURE);
     assert.equal(one("ov-die").attrs.role, "group");
