@@ -1,8 +1,8 @@
 "use strict";
 // Trace-only hardening: stricter redaction and denied-path detection for text shown on the trace page.
 // Best effort, not a guarantee. Every rule is bounded so hostile input stays close to linear.
-// Known limits, left on purpose: secrets in prose ("the password is X") and unquoted values that read as code
-// (password = abc.def, token: newToken, password: $NAME).
+// Known limits, left on purpose: prose is read only as "password is X" and "use X as the password", in English; unquoted
+// values that read as code (password = abc.def, token: newToken, password: $NAME) stay.
 const path = require("path");
 const { scrubSecrets, scrubTokenShapes } = require("../security.js");
 
@@ -145,6 +145,7 @@ const ASSIGN = /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{1,100})((?:\\{0,7}["']|\*\*|`)?
 const LINE_START = /(?<=(?:^|\n)[ \t]{0,40}(?:\d{1,9}(?:\t|\u2192)|- )?[ \t]{0,40}["']?)/y;
 const PROSE = /[^,;(){}=|<>#"'`[\]\n]{0,4000}(?=\n|$)/y;
 
+const SEE = /[ \t]{1,4}(?:below|above)[.)]{0,2}[ \t]{0,8}(?=\r?\n|\\|["']|$)/y;
 const COMMA = /[^\s,;"'`(){}[\]=:]{1,500}(?:,[^\s,;"'`(){}[\]=:]{1,500}){1,20}(?=[ \t]*\r?(?:\n|$))/y;
 
 // Index after the bracket that closes the one at i, or the end of the text.
@@ -194,6 +195,9 @@ function findAssignment(m, text) {
     if (!sensitive && (found.value.length < 8 || /^(?:-?[\d.]+|~?\.{0,2}\/[\w./-]*)$/.test(found.value)))
         return null;
     let { value } = found;
+    // "password: see below" points elsewhere
+    if (found.value === "see" && at(SEE, text, found.start + 3))
+        return null;
     // YAML "password: several plain words" on its own line
     if (!found.quoted && /^["']?:[ \t]+$/.test(sep) && at(LINE_START, text, m.index)) {
         const prose = at(PROSE, text, found.start);
@@ -201,6 +205,148 @@ function findAssignment(m, text) {
             value = prose[0].trimEnd();
     }
     return [found.start, found.start + value.length];
+}
+
+// ---------------------------------------------------------------- a value on the lines after its label
+
+// A real line break, or one still written "\n" inside a JSON string.
+const EOL = /(\r?\n|(?:\\{1,7}r)?\\{1,7}n\uE001?)/;
+// indentation, a line number, list and quote marks
+const LEAD = /^[ \t]{0,80}(?:\d{1,9}(?:\t|\u2192))?[ \t]{0,80}(?:(?:>|[-*+]|\d{1,3}\.)[ \t]{1,8}){0,4}/;
+const FENCE = /^(?:(?:```|~~~)[\w-]{0,20})?$/;
+const LABEL = /(?<![A-Za-z0-9])(?:[A-Za-z0-9_-]{0,60}?(?:(?:password|passwd|passphrase|passcode|secret)s?|token|(?:api|private|access)[ _-]?keys?)|(?<![A-Za-z])(?:pass|pwd|pin))["'*_`]{0,4}[ \t]{0,4}:[ \t*_`]{0,8}["']?$/i;
+// "Password for the router:" says less, so only a lone word on the next line counts
+const ABOUT = /(?:password|passphrase|passcode)[^:\n]{0,80}:[ \t*_`]{0,8}$/i;
+const OPENED = /(?:^|["'])(?:<([A-Za-z][\w-]{0,40})(?:[ \t][^<>]{0,100})?>|\[([A-Za-z][\w-]{0,40})\])$/;
+const SENTENCE = /^(?:the|a|an|see|then|and|or|after|before|now|press|make|do|open|go|send|copy|paste|keep|use|enter|type|please|set|must|should|can|will|run|choose|click|check|leave|your|this|it|if|to|you|we|no|not|pass|return|raise|break|continue|default)(?![\w-])/i;
+const MAX_SKIP = 5;
+const MAX_BLOCK = 50;
+const MAX_WORDS = 6;
+
+// The part of the line after a label that is a value, or null when it reads as prose, YAML or code.
+function loose(content, phrase) {
+    let value = content;
+    if (!/^["'`]/.test(value))
+        value = value.replace(/(?:\\{0,7}["'}\],]){1,8}$/, "");
+    const quoted = /^(["'`])(.+)\1,?$/.exec(value);
+    if (quoted)
+        return isHarmless(quoted[2], "", { quoted: true }) ? null : quoted[2];
+    if (!/[A-Za-z0-9]/.test(value) || PEM_HEADER.test(value) || /^(?:[<[{|]|#{1,6}[ \t])/.test(value))
+        return null;
+    if (!/[ \t]/.test(value))
+        return /:$/.test(value) || SENTENCE.test(value) || isHarmless(value, "", { env: true }) ? null : value;
+    return !phrase || value.split(/[ \t]+/, MAX_WORDS + 1).length > MAX_WORDS || /[.:?!]$|:\s|[=(){};]/.test(value)
+        || SENTENCE.test(value) ? null : value;
+}
+
+function sweepBelow(text) {
+    const pieces = text.split(EOL); // lines at even places, the breaks between them at odd ones
+    const starts = [];
+    let offset = 0;
+    for (const piece of pieces) {
+        starts.push(offset);
+        offset += piece.length;
+    }
+    // where the content of line i begins, and the content itself
+    const line = (i) => {
+        const lead = LEAD.exec(pieces[i])[0].length;
+        return { from: starts[i] + lead, content: pieces[i].slice(lead).trimEnd() };
+    };
+    const skip = (i) => {
+        for (let n = 0; n < MAX_SKIP && i < pieces.length && FENCE.test(line(i).content); n++)
+            i += 2;
+        return i < pieces.length ? i : -1;
+    };
+    // <password> ... </password>, or a [password] section: every line of it is the value
+    const block = (i, name) => {
+        const closer = `</${name}>`;
+        let close = -1;
+        for (let j = i, n = 0; n < MAX_BLOCK && j < pieces.length && close === -1; j += 2, n++)
+            if (pieces[j].includes(closer))
+                close = j;
+        let start = -1;
+        let end = -1;
+        for (let j = i, n = 0; n < MAX_BLOCK && j < pieces.length; j += 2, n++) {
+            const { from, content } = line(j);
+            const value = j === close ? content.slice(0, content.indexOf(closer)).trimEnd() : content;
+            if (close === -1 && (/^(?:<|\[[^\]]*\]$)/.test(value) || value.includes("</") || (value === "" && start !== -1)))
+                break;
+            if (!FENCE.test(value)) {
+                if (start === -1)
+                    start = from;
+                end = from + value.length;
+            }
+            if (j === close)
+                break;
+        }
+        // scrubSecrets removes a key block whole; cutting into it here would leave its body
+        return start === -1 || PEM_HEADER.test(text.slice(start, end)) ? null : [start, end];
+    };
+    let out = "";
+    let done = 0;
+    for (let i = 0; i + 2 < pieces.length; i += 2) {
+        const tail = line(i).content.slice(-160);
+        const opened = OPENED.exec(tail);
+        const name = opened && (opened[1] ?? opened[2]);
+        const tagged = name && name.toLowerCase() !== "auth" && isSensitiveName(name);
+        const phrase = !tagged && LABEL.test(tail);
+        if (!tagged && !phrase && !ABOUT.test(tail))
+            continue;
+        let span = null;
+        if (tagged) {
+            span = block(i + 2, name);
+        }
+        else {
+            const j = skip(i + 2);
+            if (j !== -1) {
+                const { from, content } = line(j);
+                const value = loose(content, phrase);
+                if (value !== null)
+                    span = [from + content.indexOf(value), from + content.indexOf(value) + value.length];
+            }
+        }
+        if (!span || span[1] <= span[0] || span[0] < done)
+            continue;
+        out += text.slice(done, span[0]) + MARK;
+        done = span[1];
+    }
+    return done === 0 ? text : out + text.slice(done);
+}
+
+// ---------------------------------------------------------------- a value stated in a sentence
+
+// "password is X", "my wifi passphrase for the router is now X"
+const STATED = /(?<![A-Za-z0-9])(password|passwd|passphrase|passcode|api[ _-]?key|secret|token)(?![A-Za-z0-9_-])[*`"']{0,4}(?:[ \t]{1,4}(?:for|of|on|to)(?:[ \t]{1,4}(?!(?:is|was)(?![\w-]))[\w'’.-]{1,30}){1,4}?)?[ \t]{1,4}(?:is|was|will be|would be)(?![\w-])(?:[ \t]{1,4}(?:now|currently|still|just|actually|set to|changed to)(?![\w-]))?[ \t]{0,4}:?(?:[ \t]{1,4}|[ \t]{0,4}\r?\n[ \t]{0,8})/gi;
+// "use X as the password"
+const USE_AS = /(?<![\w-])(?:use|using|enter|type)[ \t]{1,4}(?:(["'`])([^"'`\n]{3,60})\1|([^\s"'`]{3,60}))[ \t]{1,4}as[ \t]{1,4}(?:the|your|my|a|an|our)[ \t]{1,4}(?:[\w-]{1,20}[ \t]{1,4}){0,2}?(?:password|passphrase|passcode|secret|token)(?![\w-])/dgi;
+const WORD = /[*`]{0,3}([^\s"'`,;()<>|\\*]{1,2000})/dy;
+// what a sentence says about a password, as opposed to the password itself
+const TALK = /^(?:the|a|an|not|no|never|always|also|still|only|just|now|in|on|at|of|for|from|by|to|too|so|very|then|with|without|under|inside|wrong|right|correct|incorrect|valid|invalid|safe|secure|insecure|weak|strong|long|short|new|old|same|different|empty|blank|null|none|optional|missing|unknown|ready|fine|ok|okay|done|set|unset|sent|kept|held|there|here|what|which|where|how|why|when|whatever|this|that|these|those|it|its|them|your|my|our|their|his|her|one|case-sensitive|read-only|one-time|gone|lost|mandatory|sensitive|important|public|private|unique|random|visible|hidden|up|out|off|more|less|than|as|if|and|or|but|see|depends|varies|matters|belongs|expires|lives|goes|works|needs|must|can|should|may|might|will|whether|unclear|yours|mine|theirs)$/i;
+const INFLECTED = /^[a-z]{2,20}(?:-[a-z]{2,20}){0,3}(?:ed|ing|ly|able|ible|ive)$/;
+// after "token is" and "secret is" only something that does not read as a word counts
+const SHAPED = /\d|[^A-Za-z.-]|[a-z][A-Z]/;
+
+const talk = (value) => TALK.test(value) || INFLECTED.test(value);
+
+function findStated(m, text) {
+    const start = m.index + m[0].length;
+    const quoted = at(QUOTED, text, start) || at(ESCAPED, text, start);
+    if (quoted) {
+        const from = start + quoted[1].length;
+        return isHarmless(quoted[2], "", { quoted: true }) ? null : [from, from + quoted[2].length];
+    }
+    const found = at(WORD, text, start);
+    if (!found)
+        return null;
+    const value = found[1].replace(/[.!?:\]}]{1,8}$/, "");
+    if (value.length < 3 || talk(value) || isHarmless(value, "") || (/^(?:secret|token)$/i.test(m[1]) && !SHAPED.test(value)))
+        return null;
+    return [found.indices[1][0], found.indices[1][0] + value.length];
+}
+
+function findUsed(m) {
+    const value = m[2] ?? m[3];
+    return talk(value) || isHarmless(value, "", { quoted: m[2] !== undefined }) ? null : m.indices[2] ?? m.indices[3];
 }
 
 const FLAG = /(?<![A-Za-z0-9_-])--[A-Za-z0-9_-]{0,40}?(?:password|passwd|secret|token|api[-_]?key|private[-_]key|access[-_]key)(?:[ \t]{1,8}(?!-)|\\{0,7}["'][ \t]{0,8},\s{0,16}(?=\\{0,7}["']))/gi;
@@ -365,6 +511,9 @@ const JOINED = new RegExp("_(?=gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]
 function redact(text) {
     let out = text.replace(/[\uE000\uE001]/g, "\uFFFD").replace(GLUE, `$&${SPLIT}`);
     out = sweep(out, BLOCK_KEY, findBlock);
+    out = sweepBelow(out);
+    out = sweep(out, STATED, findStated);
+    out = sweep(out, USE_AS, findUsed);
     out = sweepPairs(out);
     out = sweep(out, SETTER, findSetter);
     out = sweep(out, ELEMENT, findElement);

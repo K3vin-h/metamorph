@@ -39,6 +39,7 @@ All notable changes to this project are documented here, following [Keep a Chang
 
 ### Fixed
 
+- Session Trace hides a password or token that stands on the line below its label or inside a `<password>`-style or `[password]` block, and one stated in a sentence ("the password is ...", "use ... as the password").
 - Session Trace withholds a token split by `__` or `:` in hook names, `<command-name>` tags, types, denial kinds and API error values, and more split forms in tool and skill names (a stray `_` beside the separator, a token holding `__`).
 - Session Trace hides a skill list that quotes a denied file however its content is nested, and lists no shell-command paths for a withheld step.
 - Session Trace no longer scrubs a call's title again for every error, denial or context part of that call, and bounds the name checks per session, so a crafted log cannot stall it that way.
