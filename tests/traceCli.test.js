@@ -372,9 +372,9 @@ test("settings: a broken link or a link loop stops startup with the usual messag
 test("usage names the script by its full path", () => {
     const box = sandbox();
     try {
-        const usage = `Usage: node "${box.entry}" trace <session-id | path> [--port N]`;
+        const usage = `Usage: node '${box.entry}' trace <session-id | path> [--port N]`;
         for (const args of [[], ["--nope"]])
-            assert.ok(spawnSync(process.execPath, [box.entry, "trace", ...args], { env: box.env, encoding: "utf8" }).stderr.includes(usage));
+            assert.ok(spawnSync(process.execPath, [box.entry, "trace", ...args], { env: box.env, encoding: "utf8" }).stderr.includes(usage.replace("node ", `CLAUDE_PLUGIN_DATA='${box.env.CLAUDE_PLUGIN_DATA}' node `)));
         assert.throws(() => require("../dist/trace/findSession.js").findSession(undefined, box.root), { message: usage.replace(box.entry, ENTRY) });
     }
     finally {

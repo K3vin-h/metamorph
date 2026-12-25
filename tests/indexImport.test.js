@@ -77,7 +77,7 @@ test("no arguments lists the commands and exits 1, --help exits 0, and neither w
     assert.equal(help.status, 0, help.stderr);
     const usage = help.stdout;
     assert.equal(bare.stderr, usage);
-    assert.ok(usage.includes(`node "${ENTRY}" <command>`), usage);
+    assert.ok(usage.includes(`node '${ENTRY}' <command>`), usage);
     for (const name of ["trace", "rollback-list", "rollback-file", "rollback-run", "improve-review",
       "improve-approve", "improve-reject", "improve-list", "config-set", "config-write", "paths"]) {
       assert.match(usage, new RegExp(`^  ${name}( |$)`, "m"));
@@ -94,7 +94,7 @@ test("a suggestion command without an id says so and how to list them", () => {
     for (const command of ["improve-approve", "improve-review", "improve-reject"]) {
       const res = cli(root, [command]);
       assert.equal(res.status, 1, command);
-      assert.ok(res.stderr.includes(`Missing suggestion id. List suggestions with: CLAUDE_PLUGIN_DATA='${root}' node "${ENTRY}" improve-list`), res.stderr);
+      assert.ok(res.stderr.includes(`Missing suggestion id. List suggestions with: CLAUDE_PLUGIN_DATA='${root}' node '${ENTRY}' improve-list`), res.stderr);
     }
   } finally {
     rmTemp(root);

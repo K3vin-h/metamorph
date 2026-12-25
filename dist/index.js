@@ -101,7 +101,7 @@ async function runImproveReject(id) {
 }
 async function runImproveList() {
     const { listImprovements } = await Promise.resolve().then(() => __importStar(require("./improve/improver.js")));
-    console.log(listImprovements(DATA_ROOT));
+    console.log((0, utils_js_1.printable)(listImprovements(DATA_ROOT)));
 }
 async function runRollbackList() {
     const { rollbackList } = await Promise.resolve().then(() => __importStar(require("./rollback/rollback.js")));
@@ -121,7 +121,7 @@ async function runRollbackRun(runId) {
     if (status.failed)
         process.exitCode = 1;
 }
-const USAGE = `Usage: ${utils_js_1.CLI} <command>
+const USAGE = `${utils_js_1.usage("<command>")}
 
 Commands:
   trace <session-id | path> [--port N]
@@ -140,7 +140,7 @@ async function main() {
     try {
         const needs = { "improve-approve": "id", "improve-review": "id", "improve-reject": "id", "rollback-file": "path", "rollback-run": "run ID" };
         if (needs[command] === "id" && !args[0])
-            throw new Error(`Missing suggestion id. List suggestions with: ${utils_js_1.CLI} improve-list`);
+            throw new Error(`Missing suggestion id. ${utils_js_1.printable(`List suggestions with: ${utils_js_1.CLI} improve-list`)}`);
         if (Object.hasOwn(needs, command) && !args[0])
             throw new Error(`Usage: ${command} <${needs[command]}>`);
         switch (command) {

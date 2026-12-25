@@ -1,7 +1,7 @@
 "use strict";
 const fs = require("fs");
 const path = require("path");
-const { findSession, TraceError, USAGE } = require("./findSession.js");
+const { findSession, TraceError, usage } = require("./findSession.js");
 const { loadPrivacy } = require("./privacy.js");
 const { buildTrace } = require("./trace.js");
 const { loadHistory } = require("./history.js");
@@ -29,12 +29,12 @@ function parseArgs(args) {
                 throw new TraceError("--port must be a number from 1 to 65535");
         }
         else if (args[i].startsWith("-") || session !== null)
-            throw new TraceError(`Unexpected argument "${args[i]}". ${USAGE}`);
+            throw new TraceError(`Unexpected argument "${args[i]}". ${usage()}`);
         else
             session = args[i];
     }
     if (!session)
-        throw new TraceError(USAGE);
+        throw new TraceError(usage());
     if (SHORT_ID.test(session) && !fs.existsSync(session))
         throw new TraceError(`"${session}" is too short. Session IDs need at least 8 characters.`);
     return { session, port };

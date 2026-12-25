@@ -2,10 +2,11 @@
 const fs = require("fs");
 const path = require("path");
 const { confinePath } = require("../security.js");
-const { CLI } = require("../utils.js");
+const utils = require("../utils.js");
 
 class TraceError extends Error {}
-const USAGE = `Usage: ${CLI} trace <session-id | path> [--port N]`;
+// Built when needed: the command in it is known only once the data folder is.
+const usage = () => utils.usage("trace <session-id | path> [--port N]");
 
 const ID_RE = /^[0-9a-f][0-9a-f-]{7,35}$/i;
 // File and folder names can carry terminal escape codes.
@@ -37,7 +38,7 @@ function matchesById(id, projectsRoot) {
 // Resolve a session ID (8+ characters) or a path to one readable log inside projectsRoot.
 function findSession(arg, projectsRoot) {
     if (!arg)
-        throw new TraceError(USAGE);
+        throw new TraceError(usage());
     let candidate = path.resolve(arg);
     if (ID_RE.test(arg)) {
         const found = matchesById(arg, projectsRoot);
@@ -63,4 +64,4 @@ function findSession(arg, projectsRoot) {
     return real;
 }
 
-module.exports = { findSession, TraceError, USAGE };
+module.exports = { findSession, TraceError, usage };

@@ -769,7 +769,7 @@ test("improve-list prints commands that work from any folder", () => {
   try {
     const { id } = prepare(fx);
     const out = improver.listImprovements(fx.pluginRoot);
-    const script = `node "${path.join(REPO, "dist", "index.js")}"`;
+    const script = `node '${path.join(REPO, "dist", "index.js")}'`;
     for (const verb of ["review", "approve", "reject"]) assert.ok(out.includes(`${script} improve-${verb} ${id}`), out);
     assert.doesNotMatch(out, /node dist\//);
   } finally { fx.cleanup(); }
@@ -797,8 +797,47 @@ test("a printed command keeps a data folder the program would not take by itself
     fs.cpSync(path.join(REPO, "dist"), path.join(data, "dist"), { recursive: true });
     for (const extra of [{}, { CLAUDE_PLUGIN_DATA: data }]) {
       const own = run('node "$SCRIPT" improve-list', { ...extra, SCRIPT: path.join(data, "dist", "index.js") });
-      assert.ok(review(own.stdout).startsWith('node "'), own.stdout + own.stderr);
+      assert.ok(review(own.stdout).startsWith("node '"), own.stdout + own.stderr);
     }
+  } finally { fx.cleanup(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a printed command quotes the program folder, and none is printed for a path that cannot be pasted", () => {
+  const fx = fixture(`${FM}body\n`);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mm-cmd-"));
+  try {
+    const { id, ctx } = prepare(fx);
+    writePatch(ctx, id, [{ old: "body", new: "changed" }]);
+    const env = { PATH: `${path.dirname(process.execPath)}:${process.env.PATH}`, HOME: dir, CLAUDE_CONFIG_DIR: fx.claudeRoot,
+      METAMORPH_UNFINISHED_TRACE: "1" };
+    const install = (name) => {
+      const to = path.join(dir, name);
+      fs.cpSync(fx.pluginRoot, to, { recursive: true });
+      fs.cpSync(path.join(REPO, "dist"), path.join(to, "dist"), { recursive: true });
+      return path.join(to, "dist", "index.js");
+    };
+    const run = (args, extra) => spawnSync(process.execPath, args, { cwd: fx.project, env: { ...env, ...extra }, encoding: "utf8" });
+
+    const odd = run([install('a $HOME "b" \'c\''), "improve-list"]);
+    const line = odd.stdout.split("\n").find((l) => l.startsWith("  Review:")).slice("  Review:".length).trim();
+    const pasted = spawnSync("sh", ["-c", line], { cwd: fx.project, env, encoding: "utf8" });
+    assert.equal(pasted.status, 0, line + pasted.stderr);
+    assert.match(pasted.stdout, /# run-id:/);
+
+    const data = path.join(dir, "data\nfolder");
+    fs.cpSync(fx.pluginRoot, data, { recursive: true });
+    const main = path.join(REPO, "dist", "index.js");
+    for (const [entry, extra, folder] of [[main, { CLAUDE_PLUGIN_DATA: data }, "data"], [install("pro\u200bgram"), {}, "program"]]) {
+      const why = new RegExp(`No command to paste: the ${folder} folder's path `);
+      for (const args of [["improve-list"], ["--help"], ["improve-review"], ["trace"]]) {
+        const res = run([entry, ...args], extra);
+        const out = res.stdout + res.stderr;
+        assert.equal(out.split("\n").filter((l) => why.test(l)).length, 1, `${folder} ${args}: ${out}`);
+        assert.doesNotMatch(out, /node ['"]|CLAUDE_PLUGIN_DATA=|\0/, `${folder} ${args}`);
+      }
+    }
+    const usage = run([main, "trace"], { CLAUDE_PLUGIN_DATA: fx.pluginRoot });
+    assert.ok(usage.stderr.includes(`Usage: CLAUDE_PLUGIN_DATA='${fx.pluginRoot}' node '${main}' trace <`), usage.stderr);
   } finally { fx.cleanup(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
