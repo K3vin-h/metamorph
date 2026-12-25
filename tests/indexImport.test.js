@@ -94,7 +94,7 @@ test("a suggestion command without an id says so and how to list them", () => {
     for (const command of ["improve-approve", "improve-review", "improve-reject"]) {
       const res = cli(root, [command]);
       assert.equal(res.status, 1, command);
-      assert.ok(res.stderr.includes(`Missing suggestion id. List suggestions with: node "${ENTRY}" improve-list`), res.stderr);
+      assert.ok(res.stderr.includes(`Missing suggestion id. List suggestions with: CLAUDE_PLUGIN_DATA='${root}' node "${ENTRY}" improve-list`), res.stderr);
     }
   } finally {
     rmTemp(root);

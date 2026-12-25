@@ -1,11 +1,39 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.SAFE_ID_RE = void 0;
+const fs = require("fs");
 const path = require("path");
+const { resolveDataRoot } = require("./runtime.js");
 // How an error ends when a suggestion can only be rejected.
 exports.NO_NEW = "new suggestions are not available in this version.";
 // The full path: these commands are run from the project folder, not the plugin's.
-exports.CLI = `node "${path.join(__dirname, "index.js")}"`;
+const PROGRAM = `node "${path.join(__dirname, "index.js")}"`;
+exports.CLI = PROGRAM;
+exports.useDataRoot = useDataRoot;
+const real = (p) => { try {
+    return fs.realpathSync(p);
+}
+catch {
+    return path.resolve(p);
+} };
+/** Puts CLAUDE_PLUGIN_DATA in front of printed commands when a fresh shell would take another data folder. */
+function useDataRoot(dataRoot) {
+    // Ask runtime what this program takes with nothing set, so the rule lives in one place.
+    const set = process.env.CLAUDE_PLUGIN_DATA;
+    delete process.env.CLAUDE_PLUGIN_DATA;
+    let own;
+    try {
+        own = resolveDataRoot(path.join(__dirname, ".."));
+    }
+    catch { /* an unusable default is not the folder in use */ }
+    finally {
+        if (set !== undefined)
+            process.env.CLAUDE_PLUGIN_DATA = set;
+    }
+    // Single quotes keep everything literal in a shell; control characters must not reach the terminal.
+    const quoted = `'${dataRoot.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "?").replace(/'/g, "'\\''")}'`;
+    exports.CLI = own !== undefined && real(own) === real(dataRoot) ? PROGRAM : `CLAUDE_PLUGIN_DATA=${quoted} ${PROGRAM}`;
+}
 exports.parseFrontmatter = parseFrontmatter;
 exports.assertSafeId = assertSafeId;
 exports.splitList = splitList;

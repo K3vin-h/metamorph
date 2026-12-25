@@ -52,6 +52,7 @@ catch (err) {
     console.error(`metamorph: ${err.message}`);
     process.exit(1);
 }
+utils_js_1.useDataRoot(DATA_ROOT);
 function logError(context, err) {
     (0, hookErrors_js_1.logHookError)(DATA_ROOT, context, err);
 }

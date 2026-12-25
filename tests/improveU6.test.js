@@ -770,6 +770,33 @@ test("improve-list prints commands that work from any folder", () => {
   } finally { fx.cleanup(); }
 });
 
+test("a printed command keeps a data folder the program would not take by itself", () => {
+  const fx = fixture(`${FM}body\n`);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mm-cmd-"));
+  try {
+    const { id, ctx } = prepare(fx);
+    writePatch(ctx, id, [{ old: "body", new: "changed" }]);
+    const env = { PATH: `${path.dirname(process.execPath)}:${process.env.PATH}`, HOME: dir, CLAUDE_CONFIG_DIR: fx.claudeRoot };
+    const data = path.join(dir, "it's my $data");
+    fs.cpSync(fx.pluginRoot, data, { recursive: true });
+    const run = (command, extra) => spawnSync("sh", ["-c", command], { cwd: fx.project, env: { ...env, ...extra }, encoding: "utf8" });
+    const review = (out) => out.split("\n").find((l) => l.startsWith("  Review:")).slice("  Review:".length).trim();
+
+    const elsewhere = run(`node "${path.join(REPO, "dist", "index.js")}" improve-list`, { CLAUDE_PLUGIN_DATA: data });
+    assert.ok(review(elsewhere.stdout).startsWith("CLAUDE_PLUGIN_DATA='"), elsewhere.stdout + elsewhere.stderr);
+    const copied = run(review(elsewhere.stdout)); // pasted into a shell that has no CLAUDE_PLUGIN_DATA
+    assert.equal(copied.status, 0, copied.stderr);
+    assert.match(copied.stdout, /# run-id:/);
+
+    // A program whose own folder holds the data: nothing to add, set or not.
+    fs.cpSync(path.join(REPO, "dist"), path.join(data, "dist"), { recursive: true });
+    for (const extra of [{}, { CLAUDE_PLUGIN_DATA: data }]) {
+      const own = run('node "$SCRIPT" improve-list', { ...extra, SCRIPT: path.join(data, "dist", "index.js") });
+      assert.ok(review(own.stdout).startsWith('node "'), own.stdout + own.stderr);
+    }
+  } finally { fx.cleanup(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("a broken suggestion record says new suggestions are not available", async () => {
   const fx = fixture(`${FM}body\n`);
   try {
