@@ -170,3 +170,15 @@ test("G-shellblob: shell-mode output of a denied file that exists only in a stor
     const tr = await t(req([f.text("<bash-input>cat .env</bash-input>"), f.text("<bash-stdout>TOPSECRET</bash-stdout>")]));
     assert.ok(!all(tr, 0).includes("TOPSECRET"));
 });
+
+test("a value on the line after its label is absent from the built page", async () => {
+    const secrets = ["Gazelle-1963", "Walrus-2874", "Heron-3785"];
+    const call = ["t", "u"].map((id) => f.toolUse(id, "Read", { file_path: "/w/notes.txt" }));
+    const b = f.blob("assistant", call);
+    const tr = await t([...req([f.text(`password:\n${secrets[0]}`)]), f.assistant(call, { requestRef: "r" }), b.row,
+        f.toolResult("t", [f.text(`     1→password:\n     2→${secrets[1]}`)]),
+        f.toolResult("u", [f.text("<password>"), f.text(`${secrets[2]}\n</password>`)])]);
+    const page = JSON.stringify([tr.steps?.map?.((s, n) => tr.step(s.n ?? n)), all(tr, 0)]);
+    for (const secret of secrets)
+        assert.ok(!page.includes(secret), secret);
+});
