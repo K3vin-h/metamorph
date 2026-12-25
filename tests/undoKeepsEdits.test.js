@@ -413,6 +413,7 @@ for (const command of Object.keys(COMMANDS)) {
   }
 
   // The restore itself needs permissions.js to accept a linked home (SHI-11); here: no false refusal
+  // TODO once SHI-11 is on main: drop |permission denied and assert the file holds OLD again
   test(`${command}: a home reached through a link is not taken for a new link`, (t) => {
     const home = setup(t);
     const link = path.join(home.home, "linked-home");
@@ -667,3 +668,60 @@ for (const command of Object.keys(COMMANDS)) {
     assert.deepEqual(fs.readFileSync(home.file), before);
   });
 }
+
+// The folder of the file is gone or closed: undo and the list say the same, never "outside"
+for (const command of Object.keys(COMMANDS)) {
+  for (const [name, breakIt] of [
+    ["deleted", (dir) => fs.rmSync(dir, { recursive: true })],
+    ["replaced by a file", (dir) => { fs.rmSync(dir, { recursive: true }); fs.writeFileSync(dir, "x"); }],
+  ]) {
+    test(`${command}: a folder that was ${name} is a changed file, not outside the roots`, (t) => {
+      const home = setup(t);
+      breakIt(path.dirname(home.file));
+      assertKept(home, command, null);
+      assert.match(home.run("rollback-list").stdout, /\[ORIGINAL MISSING\]/);
+    });
+  }
+
+  test(`${command}: an unreadable folder higher up is reported as unreadable`,
+    { skip: process.getuid?.() === 0 && "root reads everything" }, (t) => {
+      const home = setup(t);
+      const root = path.join(home.home, ".claude");
+      fs.chmodSync(root, 0);
+      const r = home.run(command, COMMANDS[command]);
+      fs.chmodSync(root, 0o700);
+      assert.notEqual(r.status, 0);
+      assert.match(r.stdout + r.stderr, /Cannot read current file/);
+      assert.equal(fs.readFileSync(home.file, "utf8"), NEW);
+    });
+
+  test(`${command}: a link put in place just before the restore is not written over`, (t) => {
+    const home = setup(t);
+    const moved = home.file + ".moved";
+    const r = runWith(home, atReplace(
+      `fs.renameSync(FILE, ${JSON.stringify(moved)}); fs.symlinkSync(${JSON.stringify(moved)}, FILE)`,
+    ), command, COMMANDS[command]);
+    assert.notEqual(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout + r.stderr, /Not restored/);
+    assert.ok(fs.lstatSync(home.file).isSymbolicLink());
+    assert.equal(fs.readFileSync(moved, "utf8"), NEW);
+  });
+}
+
+test("rollback-list: a file replaced by a link to another place is not clean", (t) => {
+  const home = setup(t);
+  const other = path.join(home.home, ".claude", "other.md");
+  fs.renameSync(home.file, other);
+  fs.symlinkSync(other, home.file);
+  const { stdout } = home.run("rollback-list");
+  assert.match(stdout, /\[REPLACED BY A LINK\]/);
+  assert.doesNotMatch(stdout, /clean/);
+});
+
+test("rollback-run: a backup folder that became a file means the backup is not found", (t) => {
+  const home = setup(t);
+  const dir = path.dirname(home.backups()[0]);
+  fs.rmSync(dir, { recursive: true });
+  fs.writeFileSync(dir, "x");
+  assert.match(home.run("rollback-run", "r1").stdout, /backup not found/);
+});

@@ -32,7 +32,7 @@ metamorph compares checksums to see whether you edited a file yourself since its
 
 You are the metamorph rollback handler.
 
-**`--list`:** Run `node "$ROOT/dist/index.js" rollback-list`. Print each restorable file: original path, backup timestamp, run ID, checksum status (matches / diverged = manual edits detected). A file that cannot be checked is listed as `ORIGINAL MISSING`, `ORIGINAL UNREADABLE` or `OUTSIDE CURRENT ROOTS` (for example, another project's file).
+**`--list`:** Run `node "$ROOT/dist/index.js" rollback-list`. Print each restorable file: original path, backup timestamp, run ID, checksum status (matches / diverged = manual edits detected). A file that cannot be checked is listed as `ORIGINAL MISSING`, `ORIGINAL UNREADABLE`, `REPLACED BY A LINK` (undo refuses it) or `OUTSIDE CURRENT ROOTS` (for example, another project's file).
 
 **`--file <path>`:**
 1. Run `node "$ROOT/dist/index.js" rollback-file '<path>'`

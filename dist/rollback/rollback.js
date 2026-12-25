@@ -61,6 +61,17 @@ function isGone(p) {
     }
 }
 const CORRUPT_MSG = "Backup manifest is corrupt or unreadable; see the hook error log. A preserved copy may exist as manifest.json.corrupt-*.";
+// confinePath also gives null when a folder on the way is gone or closed: then the nearest one
+// that is there decides, so such a file is not called "outside the roots"
+function confineRecorded(p, roots) {
+    const direct = (0, security_js_1.confinePath)(p, roots);
+    if (direct)
+        return direct;
+    let existing = p;
+    while (!fs.existsSync(existing) && existing !== path.dirname(existing))
+        existing = path.dirname(existing);
+    return !p.split(/[\\/]/).includes("..") && (0, security_js_1.confinePath)(existing, roots) ? p : null;
+}
 function rollbackList(pluginRoot) {
     const loaded = (0, writer_js_1.loadManifest)(pluginRoot);
     if (loaded.corrupt)
@@ -79,12 +90,9 @@ function rollbackList(pluginRoot) {
             lines.push(`  ${relPath} [NEW FILE — no prior version to restore] · Run: ${entry.runId}`);
             continue;
         }
-        // The nearest part of the path that exists decides the root, so a deleted folder is not "outside"
-        let existing = entry.originalPath;
-        while (!fs.existsSync(existing) && existing !== path.dirname(existing))
-            existing = path.dirname(existing);
+        const confined = confineRecorded(entry.originalPath, listRoots);
         let currentChecksum = "";
-        let problem = (0, security_js_1.confinePath)(existing, listRoots) ? null : "OUTSIDE CURRENT ROOTS";
+        let problem = !confined ? "OUTSIDE CURRENT ROOTS" : confined !== entry.originalPath ? "REPLACED BY A LINK" : null;
         if (!problem) {
             try {
                 currentChecksum = (0, security_js_1.sha256)(fs.readFileSync(entry.originalPath));
@@ -154,7 +162,7 @@ function rollbackFileLocked(pluginRoot, filePath, expect) {
     const allowedRoots = [claudeRoot];
     if (projectRoot)
         allowedRoots.push(projectRoot);
-    const confinedTarget = (0, security_js_1.confinePath)(entry.originalPath, allowedRoots);
+    const confinedTarget = confineRecorded(entry.originalPath, allowedRoots);
     if (!confinedTarget) {
         return { ok: false, error: `Restore rejected: target path is outside allowed roots: ${entry.originalPath}` };
     }
@@ -199,7 +207,7 @@ function rollbackFileLocked(pluginRoot, filePath, expect) {
         currentBytes = fs.readFileSync(confinedTarget);
     }
     catch (err) {
-        if (!(0, hookErrors_js_1.isNodeError)(err, "ENOENT")) {
+        if (!(0, hookErrors_js_1.isNodeError)(err, "ENOENT") && !(0, hookErrors_js_1.isNodeError)(err, "ENOTDIR")) {
             return { ok: false, error: `Cannot read current file before restore: ${err instanceof Error ? err.message : err}` };
         }
     }
@@ -211,7 +219,7 @@ function rollbackFileLocked(pluginRoot, filePath, expect) {
         try {
             // shortcut: a save between this re-read and the rename is still lost; closing that needs a lock editors honor
             (0, atomicWrite_js_1.atomicWrite)(confinedTarget, backupBytes, { beforeRename: () => {
-                    if (!fs.existsSync(confinedTarget) || (0, security_js_1.sha256)(fs.readFileSync(confinedTarget)) !== entry.writtenChecksum)
+                    if (!fs.lstatSync(confinedTarget, { throwIfNoEntry: false })?.isFile() || (0, security_js_1.sha256)(fs.readFileSync(confinedTarget)) !== entry.writtenChecksum)
                         throw new Error(kept);
                 } });
         }
