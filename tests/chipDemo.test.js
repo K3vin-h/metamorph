@@ -157,6 +157,19 @@ test("in picture mode each name sits where its block is in the picture", () => {
   }
 });
 
+test("the frame around the selected block is whole, also in the narrowest drawing", () => {
+  for (const { id } of labelsFor(MIN_COLUMNS, MIN_COLUMNS / 2, MIN_COLUMNS * 8, MIN_COLUMNS * 8)) {
+    const raw = zlib.inflateSync(chunks(png(MIN_COLUMNS, MIN_COLUMNS, id)).IDAT);
+    const lit = (x, y) => raw[y * (MIN_COLUMNS + 1) + 1 + x] === 6;
+    const all = [...Array(MIN_COLUMNS).keys()];
+    const xs = all.filter((x) => all.some((y) => lit(x, y)));
+    const ys = all.filter((y) => all.some((x) => lit(x, y)));
+    const count = (of, test) => of.filter(test).length;
+    assert.equal(count(all, (y) => lit(xs.at(-1), y)), count(all, (y) => lit(xs[0], y)), `${id}: right side`);
+    assert.equal(count(all, (x) => lit(x, ys.at(-1))), count(all, (x) => lit(x, ys[0])), `${id}: bottom`);
+  }
+});
+
 test("--show fits an 80x24 window: the made-up line and the whole chip", () => {
   const lines = show({ NO_COLOR: "1" }, 80, 24).replace(/\n$/, "").split("\n");
   assert.ok(lines.length <= 23, `${lines.length} lines leave no room for the prompt`);

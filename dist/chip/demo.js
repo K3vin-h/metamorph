@@ -141,14 +141,17 @@ function paint(width, height, selected) {
                 fill(x + t * bar, y + h - tall, bar - line, tall, GRADIENT + Math.floor((t / bars) * STEPS * 0.75));
             }
         }
-        if (id === selected) {
-            const edge = Math.max(1, Math.round(side / 110));
-            fill(bx - edge, by - edge, bw + 2 * edge, edge, WHITE);
-            fill(bx - edge, by + bh, bw + 2 * edge, edge, WHITE);
-            fill(bx - edge, by, edge, bh, WHITE);
-            fill(bx + bw, by, edge, bh, WHITE);
-        }
     });
+    // The selection goes on last: in a small drawing the next block reaches into it.
+    const chosen = BLOCKS.findIndex(({ id }) => id === selected);
+    if (chosen >= 0) {
+        const [bx, by, bw, bh] = rects[chosen];
+        const edge = Math.max(1, Math.round(side / 110));
+        fill(bx - edge, by - edge, bw + 2 * edge, edge, WHITE);
+        fill(bx - edge, by + bh, bw + 2 * edge, edge, WHITE);
+        fill(bx - edge, by, edge, bh, WHITE);
+        fill(bx + bw, by, edge, bh, WHITE);
+    }
     return px;
 }
 
