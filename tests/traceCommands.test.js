@@ -86,8 +86,7 @@ test("cd, settings and output redirects are taken off", () => {
 
 test("anything else is just a command", () => {
     none([undefined, null, 5, "", "   ", `echo ${"a".repeat(10_000)}`,
-        "npm test | tail", "npm test; ls", "npm test || true", "npm test && ls", "npm test &", "(npm test)", "cat < a", "cat <<EOF\nx\nEOF",
-        "npm test\nls", "npm test >", "npm test > ; ls", "cd a ; npm test", "cd && npm test",
+        "npm test &", "(npm test)", "cat < a", "cat <<EOF\nx\nEOF", "npm test >",
         "'A=b' npm test", "A=\"x y\" npm test",
         "'npm' test", "\"git\" status", "$CMD test", "n*m test", "./deploy.sh", "/usr/bin/git status", "constructor", "toString x", "__proto__",
         "git 'status'", "git $X", "git", "git frobnicate", "npx secret-tool", "npx", "make deploy", "cmake .", "cargo fmt",
@@ -151,7 +150,7 @@ test("common short forms keep their words", () => {
 
 test("carriage returns, (( and many newlines", () => {
     is(["npm test\r\n", "npm test\r\n\n"], "Ran the tests", "npm");
-    none(["npm test\r", "npm\rtest", "npm test\r; ls", "((i++)) npm test", "npm test ((x))", "echo a > ((b))"]);
+    none(["npm test\r", "npm\rtest", "((i++)) npm test", "npm test ((x))", "echo a > ((b))"]);
 });
 
 test("many newlines don't make it slow", () => {
@@ -166,7 +165,134 @@ test("tokenize: \\' does not end a $'...' quote", () => {
     const words = (text) => tokenize(text).map((t) => t.op ?? t.word);
     assert.equal(words("echo $'a\\'; rm x; echo b' c").length, 3);
     assert.deepEqual(words("echo \\$'a\\' ; ls").slice(-2), [";", "ls"]);
-    none(["echo $(printf $'a\\')') ; ls"]);
+    assert.equal(commandOf("echo $(printf $'a\\')') ; ls").command, "Listed files");
+});
+
+const CLAIM = /^(?:Ran the tests|Ran the build|Ran lint|Checked types|Installed packages|Removed packages|Sent the work|Saved the work)/;
+const says = (rows) => {
+    for (const [text, command, program, hasFailed] of rows) {
+        assert.deepEqual(commandOf(text, hasFailed), { command, program }, `${JSON.stringify(text)} ${hasFailed === true}`);
+        assert.ok(COMMANDS.has(command), command);
+    }
+};
+
+// The forms an agent really writes: [command, words, program]
+const REAL = [
+    ["cd /x && npm test 2>&1 | tail -20", "Ran the tests", "npm"],
+    ["git status --short; git diff --stat", "Checked changes", "git"],
+    ["grep -rn a src | head; sed -n 1,20p f", "Searched text, and more", "grep"],
+    ["cd x; for f in *; do echo $f; done", "Ran a command", null],
+    ["cat > f <<'EOF'\nconst a = ((1)); // npm test\nEOF\nnode f", "Ran a script, and more", "node"],
+    ["npm run lint && npm test", "Ran the tests, and more", "npm"],
+    ["timeout 60 node --test a.test.js", "Ran the tests", "node"],
+    ["ls; echo done", "Listed files", "ls"],
+    ["cd /x && git add -A && git commit -m 'fix: a; b' && git push -u origin x", "Sent the work, and more", "git"],
+    ["cd /x\nnpm run build 2>&1 | grep -E 'error|warn' | head -5", "Ran the build", "npm"],
+    ["export CI=1; cd a && npx tsc --noEmit -p tsconfig.json 2>&1 | wc -l", "Checked types", "npx"],
+    ["git log --oneline | head -3 && git status --short", "Checked changes", "git"],
+    ["grep -rn x src | sort | uniq -c | sort -rn", "Searched text", "grep"],
+    ["find . -name '*.js' | xargs grep -l x", "Searched for files", "find"],
+    ["mkdir -p a && cp b a/ && ls a", "Made a folder, and more", "mkdir"],
+    ["set -e\nnpm ci\nnpm test", "Ran the tests, and more", "npm"],
+    ["cat a.js; echo ---; cat b.js", "Read a file", "cat"],
+    ["for f in a b; do cat $f; done; git status", "Checked changes, and more", "git"],
+    ["sleep 30; tail -5 log", "Read a file", "tail"],
+    ["npm test || echo failed", "Ran the tests", "npm"],
+];
+
+test("chains and pipes are described by their most telling part", () => {
+    says(REAL);
+    says([
+        ["ls; grep x a", "Searched text, and more", "grep"],
+        ["grep x a; grep y b", "Searched text", "grep"],
+        ["rg x; find . -type f", "Searched text, and more", "rg"],
+        ["git diff; node a.js", "Ran a script, and more", "node"],
+        ["ls | wc -l", "Listed files", "ls"],
+        ["ls | xargs rm", "Listed files, and more", "ls"],
+        ["ls | xargs -n 1 echo", "Listed files", "ls"],
+        ["cat a | python3 b.py", "Read a file, and more", "cat"],
+        ["ls | sed s/a/b/", "Listed files, and more", "ls"],
+        ["echo y | npx jest", "Printed text, and more", "echo"],
+        ["ls |& grep x", "Listed files", "ls"],
+        ["ls &&\nnpm test", "Ran the tests, and more", "npm"],
+        ["./x.sh; ls", "Listed files, and more", "ls"],
+        ["FOO=\"a b\"; ls", "Listed files", "ls"],
+        ["X=$(ls); git status", "Checked changes, and more", "git"],
+        ["git commit -m \"$(cat <<'EOF'\nfix: a thing; npm test\nEOF\n)\"", "Saved the work", "git"],
+        ["echo a; sleep 1", "Printed text", "echo"],
+        ["cd a; export B=1; set -x; true", "Ran a command", null],
+        ["", "Ran a command", null],
+        [";;;", "Ran a command", null],
+    ]);
+});
+
+test("only what surely ran is claimed", () => {
+    says([
+        ["cd a && npm test", "Ran the tests", "npm", true],
+        ["export A=1 && set -x && true && B=2 && npm test", "Ran the tests", "npm", true],
+        ["npm test && git push", "Ran the tests, and more", "npm"],
+        ["npm test && git push", "Ran the tests, and more", "npm", true],
+        ["grep x a && npm test", "Ran the tests, and more", "npm"],
+        ["grep x a && npm test", "Searched text, and more", "grep", true],
+        ["false && npm test; ls", "Listed files, and more", "ls"],
+        ["false && npm test || true", "Ran a command", null],
+        ["ls || npm test", "Listed files, and more", "ls"],
+        ["ls || cat a && npm test", "Listed files, and more", "ls"],
+        ["npm test &", "Ran a command", null],
+        ["npm test & ls", "Listed files, and more", "ls"],
+        ["npm test &\nls", "Listed files, and more", "ls"],
+        ["npm test & # later\n\nls", "Listed files, and more", "ls"],
+        ["cd a && npm test & ls", "Listed files, and more", "ls"],
+        ["npm run dev & sleep 2; tail log", "Started the app, and more", "npm"],
+        ["ls; npm test", "Ran the tests, and more", "npm", true],
+        ["ls\nnpm test", "Ran the tests, and more", "npm", true],
+        ["set -e; ls; npm test", "Ran the tests, and more", "npm"],
+        ["set -e; ls; npm test", "Listed files, and more", "ls", true],
+        ["set -euo pipefail\ncd a\nnpm test", "Ran the tests", "npm", true],
+        ["set -o errexit; ls; npm test", "Listed files, and more", "ls", true],
+        ["exit 0; npm test", "Ran a command", null],
+        ["test -f x || exit 0; npm test", "Ran a command", null],
+        ["if x; then return; fi; npm test", "Ran a command", null],
+        ["exec ls; npm test", "Ran a command", null],
+    ]);
+});
+
+test("what sits inside a construct, a quote, a comment or a heredoc is never claimed", () => {
+    for (const text of ["echo 'a; npm test'", "echo \"a && npm test\"", "ls # ; npm test", "cat <<EOF\nnpm test\nEOF", "cat <<-EOF\n\tnpm test\n\tEOF",
+        "cat <<\"E F\"\nnpm test\nE F", "cat <<E\"O\"F\nE\nnpm test\nEOF", "cat <<'E'F\nE\nnpm test\nEF", "echo $'a\\'; npm test; '",
+        "echo $(ls; npm test)", "echo `; npm test`", "cat <(npm test)", "(ls; npm test)", "( (ls); npm test )", "{ ls; npm test; }",
+        "for f in a; do npm test; done", "for f in done; do npm test; done", "for ((i=0;i<3;i++)); do npm test; done", "while false; do npm test; done",
+        "until true; do npm test; done", "if false; then npm test; fi", "if a; then if b; then ls; fi; npm test; fi", "case a in b) npm test;; esac",
+        "case a in (b) ls;; c) npm test;; esac", "select x in a; do npm test; done", "f() { npm test; }", "f () {\n npm test\n}", "f()\n{ npm test; }",
+        "function f { npm test; }", "function f() { npm test; }", "[[ -n a || npm ]] && ls", "! { npm test; }", "time { npm test; }",
+        "{ ls; } | cat; { npm test; }", "ls\r; npm\rtest", "((i++)) npm test", "if ((1)); then npm test; fi", "if true; then\nnpm test",
+        "echo \"; npm test"]) {
+        for (const hasFailed of [false, true]) {
+            const { command } = commandOf(text, hasFailed);
+            assert.ok(COMMANDS.has(command) && !CLAIM.test(command), `${JSON.stringify(text)}: ${command}`);
+        }
+    }
+});
+
+test("forms that claim nothing alone claim nothing inside a chain", () => {
+    const attacks = ["npx playwright install", "jest --listTests", "vitest list", "pytest --collect-only", "ctest -N", "make -n", "make test -j -n",
+        "cargo test --no-run", "go test -c", "ruff format", "tsc --init", "git push --dry-run", "git push -d origin x", "git commit --dry-run",
+        "npm install --dry-run", "PIP_DRY_RUN=1 pip install x", "npm test -- --listTests", "yarn test list", "'A=b' npm test", "'npm' test",
+        "$CMD test", "/usr/bin/git push", "npm test --help", "git commit -V", "npm\rtest", "((x)) npm test", "npm test ((x))", "mocha init"];
+    for (const attack of attacks) {
+        for (const text of [`ls; ${attack}`, `${attack}; ls`, `cd a && ${attack}`, `${attack} | tail`, `${attack} 2>&1 | tail -5; echo done`,
+            `git status && ${attack}`, `ls\n${attack}\nls`]) {
+            const { command } = commandOf(text);
+            assert.ok(!CLAIM.test(command), `${JSON.stringify(text)}: ${command}`);
+        }
+    }
+});
+
+test("long chains stay quick", () => {
+    cpuTimed(500, () => {
+        for (const piece of ["ls;", "a|", "{ ", "if ", "((", "<<A ", "\n", "x=1 ", "echo $(a) && "])
+            commandOf(piece.repeat(Math.floor(9999 / piece.length)));
+    }, "long chains");
 });
 
 test("no text of a command reaches a result", () => {
@@ -174,7 +300,7 @@ test("no text of a command reaches a result", () => {
     const templates = ["{}", "{} test", "npm {}", "npm run {}", "npx {}", "git {}", "git -C {} status", "cat {}", "curl -H 'Authorization: {}' u",
         "A={} npm test", "A='{}' npm test", "{}=1 npm test", "npm test --token={}", "cd {} && ls", "/home/{}/bin/tool", "./{}",
         "node {}", "bash -c '{}'", "python -c \"{}\"", "echo '{}'", "echo \"{}\"", "cat <<{}\n{}\n{}", "cat <<'EOF'\n{}\nEOF",
-        "echo hi > {}", "docker {}", "grep {} a", "{} --help", "'{}' x", "$({}) x", "`{}`", "echo \"{}"];
+        "ls; {}", "{} | tail", "ls && {} a", "{}() { ls; }", "for {} in {}; do {}; done; ls", "cat > {} <<'{}'\n{}\n{}\nnode {}", "echo hi > {}", "docker {}", "grep {} a", "{} --help", "'{}' x", "$({}) x", "`{}`", "echo \"{}"];
     for (const template of templates) {
         for (const word of [planted, "hunter2hunter2"]) {
             const result = commandOf(template.replaceAll("{}", word));
