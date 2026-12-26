@@ -387,24 +387,50 @@ model 0+2000, Read 2000+1000 with own 500, Bash 2000+3000 with own 2500, model 5
 
 ## 3. What a command did
 
-`dist/trace/commands.js`: `commandOf(text) -> { command, program }`, `COMMANDS` (Set of words), `PROGRAMS` (Set of names).
+`dist/trace/commands.js`: `commandOf(text, hasFailed = false) -> { command, program }`, `COMMANDS` (Set of words), `PROGRAMS` (Set of names).
+`hasFailed`: the call ended in an error.
 `factsCheck.js` imports both sets. Only for the `Bash` tool. No match: `{ command: "Ran a command", program: null }`.
 
-**The parsing rule.** It uses `tokenize` of `shellFiles.js`, unchanged. Every "no match" below ends the search.
+**Parts.** A command is split at the top level into simple parts, by `;`, newline, `|`, `|&`, `&&`, `||` and `&`. A loop, `if`, `case`,
+function, `{ }` or `( )` group, `[[ ]]`, `((`, and a command with a heredoc are not looked into: each is one unknown part. `$(...)`
+and backticks are not looked into either; a command keeps its description when they are its arguments, and a setting that runs
+one (`X=$(ls)`) is an unknown part. Text over 10,000 characters, or a heredoc delimiter the tokenizer would read wrongly (`<<"E F"`,
+`<<E"O"F`): no match for the whole command.
 
-1. Not a string, or over 10,000 characters: no match.
-2. Drop newlines at the end. Take off `cd WORD &&` at the start, any number of times.
-3. Text holding `((` at the start of a command or a lone carriage return: no match. Any operator left except an output redirect (`>`, `>>`, `>|`, `>&`, `&>`, `&>>`): no match. So pipes, `;`, `||`, `&&`, `&`, `(`, `<`, `<<` and
-   newlines give no match.
-4. Drop each redirect with the word after it. No word after it: no match.
-5. Take off `NAME=value` words at the start (`/^[A-Za-z_]\w*=/`). One that is marked as quoted: no match, because the whole word may have been
-   quoted (`'A=b' npm test` runs no test).
-6. The first word is the program. It must be plain: not quoted, nothing the shell expands, no `/`, and exactly a program in the table (`Map`, not an
+**The rule for one part.** It uses `tokenize` of `shellFiles.js`, after putting a space into every `((` and making a lone carriage
+return part of its word. Every "no match" below makes the part unknown.
+
+1. Any operator left except an output redirect (`>`, `>>`, `>|`, `>&`, `&>`, `&>>`): no match. Drop each redirect with the word after it. No word
+   after it: no match.
+2. Take off `NAME=value` words at the start (`/^[A-Za-z_]\w*=/`), then `timeout N` (`N` may end in `s`, `m`, `h`, `d`). A setting that is marked as
+   quoted: no match, because the whole word may have been quoted (`'A=b' npm test` runs no test).
+3. The first word is the program. It must be plain: not quoted, nothing the shell expands, no `/`, and exactly a program in the table (`Map`, not an
    object key). Else no match.
-7. `--help` or `--version` anywhere before a `--`: no match.
-8. For `git`, take off `-C WORD` and `--no-pager`. For `npm`, `pnpm`, `yarn` and `bun`, take off `-s` and `--silent`, and one `run`; remember the `run`.
-9. The next word chooses the row. It must be plain and equal exactly; `-m X` looks at two words. `-h` or `-V` anywhere after it: no match.
-10. No such row: the program's "any" row, when it has one and `-h` or `-V` isn't the only word after the program. No row: no match, and no program.
+4. `--help` or `--version` anywhere before a `--`: no match.
+5. For `git`, take off `-C WORD` and `--no-pager`. For `npm`, `pnpm`, `yarn` and `bun`, take off `-s` and `--silent`, and one `run`; remember the `run`.
+6. The next word chooses the row. It must be plain and equal exactly; `-m X` looks at two words. `-h` or `-V` anywhere after it: no match.
+7. No such row: the program's "any" row, when it has one and `-h` or `-V` isn't the only word after the program. No row: no match, and no program.
+
+A row whose words claim a result (tests, build, lint, types, installed, removed, sent, saved) has a short list of options and
+arguments known to still do it, in the code. Anything else is no match, and so is any setting but `CI`, `NODE_ENV`, `FORCE_COLOR` and
+`NO_COLOR` before it. `find` with `-delete` or `-exec`, `fd -x`, `git checkout --`, and `git merge`, `rebase` or `cherry-pick` with `--abort` or `--quit`
+are no match.
+
+**The telling part.** `cd`, `echo`, `printf`, `export`, `set`, `true`, `sleep`, a setting alone, and after a pipe `head`, `tail`, `grep`, `sort`, `wc`,
+`sed -n`, `awk`, `cut`, `tr`, `uniq`, `jq`, `cat`, `less` and `xargs` with none or one of these (or `echo`) are helpers: they count only when no other
+part has a description. A pipe is described by its first part. Of the described parts the most telling one gives words and program,
+in this order, the first of equals: tests; build; lint; types; installed or removed packages; sent the work; saved the work; other git
+changes; started the app, processes or containers; changed files; ran a script; checked changes; searched; read or listed files; the
+rest. When another part that is no helper is unknown or has other words, the words end in `, and more`. No described part: `Ran a command`.
+
+**Only what surely ran is claimed.** A part with claiming words is not the telling one when:
+
+- it follows `||` in its list, or its list is sent to the background with `&`;
+- it follows `&&` (after anything but `cd`, `export`, `set`, `true` or a setting) and `hasFailed` is true, a later `;` or newline starts another
+  list, or a later `||` follows: the command can then end well without it;
+- an `exit`, `return` or `exec` stands before it, anywhere.
+
+After `set -e`, `;` and newline join like `&&`.
 
 **After `run`** only `test`, `build`, `lint`, `typecheck`, `start` and `dev` count: any other word is the name of somebody's script (`npm run install`).
 **`npm` without `run`** has no `build`, `lint`, `typecheck` or `dev`.
@@ -465,7 +491,7 @@ model 0+2000, Read 2000+1000 with own 500, Bash 2000+3000 with own 2500, model 5
 
 **Checks** have their own rules (`checksOf` and `FORMS` in `factsLog.js`). `ok` is `true` only for a known test, build or lint command with known options
 whose success is the whole command's success, `false` only when such a command stands alone and ends with `Exit code` 1 to 123, else null. So `npm test | tail` is a check of kind `test` with `ok` null, and its step
-says "Ran a command". Both are true.
+says "Ran the tests". Both are true.
 
 **`same`:** checks are the same when `kind`, the row's `cwd` and the command, trimmed, are equal. Compare hashes. The numbers
 start at 1 in each agent, in order of first use.

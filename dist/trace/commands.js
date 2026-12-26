@@ -1,5 +1,6 @@
 "use strict";
 // What a Bash command did, in fixed words. Only this table's own strings are returned, never a word of the command.
+// A chain or pipe is split into simple parts and described by the most telling one.
 const { tokenize } = require("./shellFiles.js");
 
 const MAX_COMMAND = 10_000;
@@ -135,23 +136,30 @@ add("echo printf", "Printed text", [ANY]);
 add("sleep", "Waited", [ANY]);
 add("ps kill pkill", "Worked with processes", [ANY]);
 
+const MORE = ", and more";
 const PROGRAMS = new Set(PROGRAM_ROWS.keys());
-const COMMANDS = new Set([NO_MATCH, ...[...PROGRAM_ROWS.values()].flatMap((entry) => [...entry.rows.values()].map((row) => row.words))]);
+const WORDS = [...PROGRAM_ROWS.values()].flatMap((entry) => [...entry.rows.values()].map((row) => row.words));
+const COMMANDS = new Set([NO_MATCH, ...WORDS, ...WORDS.map((words) => words + MORE)]);
+// The words that claim a result: only for a part that surely ran.
+const CLAIMS = new Set(["Ran the tests", "Ran the build", "Ran lint", "Checked types", "Installed packages", "Removed packages",
+    "Sent the work", "Saved the work"]);
+// The most telling first; words not listed come last.
+const RANKS = [
+    ["Ran the tests"], ["Ran the build"], ["Ran lint"], ["Checked types"], ["Installed packages", "Removed packages"], ["Sent the work"],
+    ["Saved the work"],
+    ["Prepared changes", "Got changes", "Worked with branches", "Joined changes", "Set changes aside or undid them"],
+    ["Started the app", "Worked with processes", "Worked with containers"],
+    ["Made a folder", "Made a file", "Removed files", "Moved files", "Copied files", "Changed permissions", "Packed or unpacked files"],
+    ["Ran a script"], ["Checked changes"], ["Searched text", "Searched for files"], ["Read a file", "Listed files"],
+];
+const rankOf = (words) => {
+    const at = RANKS.findIndex((same) => same.includes(words));
+    return at === -1 ? RANKS.length : at;
+};
 
 const isPlain = (token) => token !== undefined && !token.quoted && !token.dynamic;
 // Any other variable can make a claiming command only list or skip, as PYTEST_ADDOPTS and PIP_DRY_RUN do.
 const PLAIN_VARIABLE = /^(?:CI|NODE_ENV|FORCE_COLOR|NO_COLOR)=/;
-// "((" starts arithmetic, which the tokenizer steps over; a lone "\r" is not a space to the shell.
-const UNREADABLE = /(?:^|[ \t\n;&|<>])\(\(|\r(?!\n)/;
-
-// Not a regular expression: one for trailing newlines is quadratic.
-function withoutLastNewlines(text) {
-    let end = text.length;
-    while (text[end - 1] === "\n")
-        end -= text[end - 2] === "\r" ? 2 : 1;
-    return text.slice(0, end);
-}
-
 // Every word is an option known to still do it, that option's value, or an argument the row accepts.
 function isKnown({ bare, valued, isArgument, attached }, words) {
     const before = [];
@@ -175,17 +183,81 @@ function isKnown({ bare, valued, isArgument, attached }, words) {
     return true;
 }
 
-// The words of one simple command, without its cd, output redirects and settings; null for anything else.
-function simpleWords(text) {
-    const trimmed = withoutLastNewlines(text);
-    if (UNREADABLE.test(trimmed))
-        return null;
-    const tokens = tokenize(trimmed);
-    let at = 0;
-    while (isPlain(tokens[at]) && tokens[at].word === "cd" && tokens[at + 1]?.word !== undefined && tokens[at + 2]?.op === "&&")
-        at += 3;
+const SEPARATORS = new Set([";", "\n", "|", "|&", "&&", "||", "&", ";;"]);
+// A word that opens a construct where a command can start, and the word that closes it
+const OPENERS = new Map([["if", "fi"], ["for", "done"], ["while", "done"], ["until", "done"], ["select", "done"], ["case", "esac"],
+    ["{", "}"], ["[[", "]]"]]);
+// After these, a command can start.
+const LEADERS = new Set(["if", "while", "until", "{", "then", "elif", "else", "do", "!", "time"]);
+// A heredoc delimiter the tokenizer would read wrongly, so that its body would pass for commands
+const ODD_HEREDOC = /(?<!<)<<(?!<)-?[ \t]*(?:\\?[\w.-]+['"\\$`]|(['"])[\w.-]*(?!\1)[^\w.-]|(['"])[\w.-]+\2[\w'"\\$.-])/;
+
+// The parts of a command between its top-level separators. A part that holds a construct is unknown as a whole.
+function splitParts(tokens) {
+    const parts = [];
+    const open = []; // the closers still awaited
+    let part = { sep: "", tokens: [], isUnknown: false };
+    let canStart = true; // a command can start here, so a keyword is one
+    let naming = 0; // after "function": the name, then the body
+    const close = () => {
+        if (part.tokens.length > 0)
+            parts.push(part);
+    };
+    for (const token of tokens) {
+        const { op, word } = token;
+        if (open.length === 0 && SEPARATORS.has(op)) {
+            // A line break after "&&", "||" or "|" doesn't end what they join, and after "&" it says nothing new.
+            const isJoined = part.tokens.length === 0 && (op === "\n" || op === ";") && /^(?:&&?|\|\|?|\|&)$/.test(part.sep);
+            if (!isJoined) {
+                close();
+                part = { sep: op, tokens: [], isUnknown: false };
+            }
+            canStart = true;
+            continue;
+        }
+        part.tokens.push(token);
+        if (op === "(") {
+            open.push(")");
+            part.isUnknown = canStart = true;
+        }
+        else if (op === ")") {
+            // A "case" pattern closes a ")" that nothing opened.
+            if (open.at(-1) === ")")
+                open.pop();
+            part.isUnknown = canStart = true;
+        }
+        else if (op !== undefined) {
+            canStart = SEPARATORS.has(op);
+            part.isUnknown ||= op === "<<" || op === "<<-";
+        }
+        else if (naming > 0)
+            canStart = --naming === 0;
+        else if (!token.quoted && (canStart || word === "]]") && word === open.at(-1)) {
+            open.pop();
+            canStart = false;
+        }
+        else if (!token.quoted && canStart && open.at(-1) !== "]]") {
+            if (OPENERS.has(word)) {
+                open.push(OPENERS.get(word));
+                part.isUnknown = true;
+            }
+            if (word === "function" || word === "coproc") {
+                part.isUnknown = true;
+                naming = 1;
+            }
+            canStart = LEADERS.has(word);
+        }
+        else
+            canStart = false;
+    }
+    close();
+    return parts;
+}
+
+// A part's words without its output redirects, settings and "timeout N"; null for anything else.
+function simpleWords(tokens) {
     const words = [];
-    for (; at < tokens.length; at++) {
+    for (let at = 0; at < tokens.length; at++) {
         const { op } = tokens[at];
         if (op === undefined)
             words.push(tokens[at]);
@@ -193,21 +265,26 @@ function simpleWords(text) {
             return null;
     }
     let hasOptionSetting = false;
-    while (words.length > 0 && SETTING.test(words[0].word)) {
-        const { word, quoted } = words.shift();
-        // The whole word may have been quoted: 'A=b' npm test runs no test.
-        if (quoted)
-            return null;
+    let hasQuotedSetting = false;
+    let hasSubstitution = false;
+    let settings = 0;
+    while (settings < words.length && SETTING.test(words[settings].word)) {
+        const { word, quoted, dynamic } = words[settings++];
+        hasQuotedSetting ||= quoted;
+        // Something the shell expands and no "$" left to show: it ran a command of its own.
+        hasSubstitution ||= dynamic && !word.includes("$");
         hasOptionSetting ||= !PLAIN_VARIABLE.test(word);
     }
-    return { words, hasOptionSetting };
+    const rest = words.slice(settings);
+    if (isPlain(rest[0]) && rest[0].word === "timeout" && /^\d+[smhd]?$/.test(rest[1]?.word))
+        rest.splice(0, 2);
+    return { words: rest, hasOptionSetting, hasQuotedSetting, isAssignment: settings > 0 && rest.length === 0 && !hasSubstitution };
 }
 
-function lookUp(text) {
-    if (typeof text !== "string" || text.length > MAX_COMMAND)
-        return null;
-    const { words, hasOptionSetting } = simpleWords(text) ?? {};
-    const entry = words && isPlain(words[0]) ? PROGRAM_ROWS.get(words[0].word) : undefined;
+// What one simple command did, or null.
+function describe({ words, hasOptionSetting, hasQuotedSetting }) {
+    // The whole word may have been quoted: 'A=b' npm test runs no test.
+    const entry = !hasQuotedSetting && isPlain(words[0]) ? PROGRAM_ROWS.get(words[0].word) : undefined;
     if (!entry)
         return null;
     const args = words.slice(1);
@@ -267,6 +344,95 @@ function lookUp(text) {
     return { command, program: name };
 }
 
-const commandOf = (text) => lookUp(text) ?? { command: NO_MATCH, program: null };
+// Never a description of their own when another part has one
+const HELPERS = new Set(["cd", "echo", "printf", "export", "set", "true", "sleep"]);
+// What a part before "&&" can be without the next one depending on it
+const SURE = new Set(["cd", "export", "set", "true"]);
+const FILTERS = new Set(["head", "tail", "grep", "sort", "wc", "sed", "awk", "cut", "tr", "uniq", "jq", "cat", "less", "xargs"]);
+const LEAVES = new Set(["exit", "return", "exec"]);
+
+function isFilter([first, ...args]) {
+    if (first?.word === "sed")
+        return args.some((a) => a.word === "-n");
+    // xargs runs what it is given: a filter or printing is nothing of note.
+    if (first?.word === "xargs") {
+        const run = args.find(({ word }) => !/^(?:-.*|\d+|\{\})$/.test(word))?.word;
+        return run === undefined || run === "echo" || (FILTERS.has(run) && run !== "sed");
+    }
+    return FILTERS.has(first?.word);
+}
+
+// Every part with what it did, whether it is a helper, and whether it surely ran.
+function readParts(text, hasFailed) {
+    // "((" would be stepped over unseen, and a lone "\r" is no space to the shell.
+    const tokens = tokenize(text.replace(/\((?=\()/g, "( ").replace(/\r(?!\n)/g, "\u0001"));
+    let hasLeft = false; // an "exit" or "return" may have ended the command before this part
+    let isStrict = false; // "set -e": a later line depends on the ones before it, as after "&&"
+    let list = 0; // parts joined by "&&", "||" and "|" share one
+    let isAfterOr = false;
+    let isGuarded = false; // runs only if an earlier part did well
+    let isDepending = false; // some earlier part of the list can fail
+    const orAt = new Map(); // the last part of each list that follows "||"
+    const background = new Set();
+    const parts = splitParts(tokens).map(({ sep, tokens: own, isUnknown }, at) => {
+        const starts = sep === "&" || (!isStrict && (sep === ";" || sep === "\n" || sep === ";;"));
+        if (sep === "&")
+            background.add(list);
+        if (starts) {
+            list++;
+            isAfterOr = isGuarded = isDepending = false;
+        }
+        else if (sep === "||") {
+            isAfterOr = true;
+            orAt.set(list, at);
+        }
+        else if (sep !== "|" && sep !== "|&" && sep !== "")
+            isGuarded ||= isDepending;
+        const simple = isUnknown ? null : simpleWords(own);
+        const first = simple && isPlain(simple.words[0]) ? simple.words[0].word : "";
+        const isPiped = sep === "|" || sep === "|&";
+        const part = {
+            at, list, isPiped, isAfterOr, isGuarded,
+            isHelper: simple !== null && (HELPERS.has(first) || simple.isAssignment || (isPiped && isFilter(simple.words))),
+            did: simple && describe(simple),
+            hasLeft,
+        };
+        isDepending ||= !(simple && (SURE.has(first) || simple.isAssignment));
+        hasLeft ||= simple ? LEAVES.has(first) : own.some((t) => !t.quoted && LEAVES.has(t.word));
+        isStrict ||= first === "set" && simple.words.some((a) => /^(?:-[A-Za-z]*e[A-Za-z]*|errexit)$/.test(a.word));
+        return part;
+    });
+    // "&" comes after the list it sends to the background.
+    const last = parts.at(-1);
+    const lastToken = tokens.findLast((t) => t.op !== "\n");
+    if (last && lastToken?.op === "&")
+        background.add(last.list);
+    return parts.map((part) => ({
+        ...part,
+        isSure: !part.hasLeft && !part.isAfterOr && !background.has(part.list)
+            && (!part.isGuarded || (!hasFailed && part.list === last.list && !(orAt.get(part.list) > part.at))),
+    }));
+}
+
+// hasFailed: the call ended in an error, so what came after "&&" may never have run.
+function commandOf(text, hasFailed = false) {
+    const none = { command: NO_MATCH, program: null };
+    if (typeof text !== "string" || text.length > MAX_COMMAND || ODD_HEREDOC.test(text))
+        return none;
+    const parts = readParts(text, hasFailed);
+    // A pipe is described by its first part.
+    const told = parts.filter((p) => !p.isPiped && p.did && (p.isSure || !CLAIMS.has(p.did.command)));
+    const own = told.filter((p) => !p.isHelper);
+    let best;
+    for (const part of own.length > 0 ? own : told) {
+        if (!best || rankOf(part.did.command) < rankOf(best.did.command))
+            best = part;
+    }
+    if (!best)
+        return none;
+    const { command, program } = best.did;
+    const hasMore = parts.some((p) => p !== best && !p.isHelper && p.did?.command !== command);
+    return { command: hasMore ? command + MORE : command, program };
+}
 
 module.exports = { commandOf, COMMANDS, PROGRAMS };
