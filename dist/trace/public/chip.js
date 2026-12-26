@@ -34,9 +34,6 @@
 
     // ---- what is drawn ----
 
-    const amountOf = (o, isTokens) => o.value === null ? SAYS.unknown : o.value === 0 && (isTokens || !o.missing) ? SAYS.none
-        : isTokens ? words.many(o.value, "token") : words.amount({ ms: o.value, about: o.about, missing: o.missing, isTool: o.kind === "tool" });
-
     // The blocks of the whole session, or of the shared block that the path of keys opens. null: the path leads nowhere.
     function blocksAt({ flame, overview }, path) {
         let only = null;
@@ -55,14 +52,14 @@
         if (row) {
             const parts = words.partsOf(row);
             return { depth: Infinity, members: [row.id], places: layout.partsChip(parts, WEB).map((place, i) => ({ ...place,
-                tip: `${parts[i].name}, ${parts[i].value}`, rows: [place.key], go: { ...state, part: place.key, at: 0 } })) };
+                tip: words.tip(parts[i].name, parts[i].value), rows: [place.key], go: { ...state, part: place.key, at: 0 } })) };
         }
         const blocks = blocksAt(data, state.part) || blocksAt(data, "");
         const byKey = new Map(blocks.map((b) => [b.key, b]));
         const path = state.part ? `${state.part}/` : "";
         return { depth: path.split("/").length, members: blocks.flatMap((b) => b.agents), places: layout.chipOf(blocks, WEB).map((place) => {
             const b = byKey.get(place.key), isOne = b.agents.length === 1;
-            return { ...place, tip: `${b.label}, ${amountOf(b)}`, rows: b.agents, start: b.start,
+            return { ...place, tip: words.tip(b.label, words.lengthOf(b)), rows: b.agents, start: b.start,
                 go: { ...state, agent: isOne ? b.agents[0] : null, part: isOne ? "" : path + b.key, at: 0 } };
         }) };
     }
@@ -71,7 +68,7 @@
         return { depth: 0, members: [], places: layout.flameOf(root, WEB).map((place) => {
             const box = flameApi.findBox(root, place.key), owner = flameApi.findBox(root, place.key.slice(0, Math.max(0, place.key.lastIndexOf("/"))));
             const name = owner && owner !== root ? SAYS.inside(box.label, owner.label) : box.label;
-            return { ...place, tip: `${name}, ${amountOf(box, isTokens)}`,
+            return { ...place, tip: words.tip(name, words.lengthOf(box, isTokens)),
                 rows: box.kind === "small" ? [box.key, ...box.children.map((c) => c.key)] : [box.key],
                 go: { ...state, part: box.kind === "all" ? "" : box.key, at: 0 } };
         }) };
@@ -207,7 +204,7 @@
         const isKnown = (id) => overview.agents.some((a) => a.id === id);
         const under = (parent) => {
             const list = overview.agents.filter((a) => (isKnown(a.parentId) ? a.parentId : null) === parent);
-            return list.length ? el("ul", "", ...list.map((a) => el("li", "", `${a.name}, ${ends.get(a.id)}`, under(a.id)))) : null;
+            return list.length ? el("ul", "", ...list.map((a) => el("li", "", words.tip(a.name, ends.get(a.id)), under(a.id)))) : null;
         };
         const top = under(null);
         top.setAttribute("aria-label", SAYS.tree);
