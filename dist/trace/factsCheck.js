@@ -62,19 +62,22 @@ const isIsoTime = (s) => {
     return year >= 2020 && year <= 2100 && date.toISOString() === s;
 };
 
-const SKIPPED_FILES = /^[1-9]\d* agent files? (?:was|were) skipped\.$/;
-const BROKEN_LINES = /^[1-9]\d* log lines? could not be read\.$/;
+// A number in a string is at most six digits: a longer one could be somebody's number.
+const NUMBER = "[1-9]\\d{0,5}";
+const MOST = 999999;
+const SKIPPED_FILES = new RegExp(`^${NUMBER} agent files? (?:was|were) skipped\\.$`);
+const BROKEN_LINES = new RegExp(`^${NUMBER} log lines? could not be read\\.$`);
 const UNREAD_LOG = "A log could not be read in full, so its numbers are unknown.";
 const UNREAD_FOLDER = "The subagent logs could not be listed.";
 const UNLOGGED_AGENTS = "Some subagents have no log that could be read.";
-const skippedNotice = (n) => `${n} agent ${n === 1 ? "file was" : "files were"} skipped.`;
-const brokenNotice = (n) => `${n} log ${n === 1 ? "line" : "lines"} could not be read.`;
+const skippedNotice = (n) => `${Math.min(n, MOST)} agent ${n === 1 ? "file was" : "files were"} skipped.`;
+const brokenNotice = (n) => `${Math.min(n, MOST)} log ${n === 1 ? "line" : "lines"} could not be read.`;
 const NO_SETTINGS = "No metamorph settings were found in CLAUDE_PLUGIN_DATA, so the defaults apply.";
 const NOTICES = new Set([...Object.values(NOTICE), UNREAD_LOG, UNREAD_FOLDER, UNLOGGED_AGENTS, NO_SETTINGS]);
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const AGENT_ID = /^(?:main|agent-[1-9]\d*)$/;
-const NAMED = /^(.*?)(?: [1-9]\d*)?$/;
+const AGENT_ID = new RegExp(`^(?:main|agent-${NUMBER})$`);
+const NAMED = new RegExp(`^(.*?)(?: ${NUMBER})?$`);
 const oneOf = (...words) => (s) => words.includes(s);
 
 const isAgentType = (s, names) => AGENT_TYPES.has(s) || names.agents.has(s);

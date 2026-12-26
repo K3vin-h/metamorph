@@ -6,6 +6,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { buildSnapshot, stillAllowed, newNumbers, checkFacts, FactsError } = require("../dist/trace/facts.js");
+const { brokenNotice, skippedNotice } = require("../dist/trace/factsCheck.js");
 const { checkSnapshot } = require("./_snapshotCheck.js");
 const f = require("./_traceFixture.js");
 
@@ -553,6 +554,74 @@ test("1,000 agents that each name the next one as parent are placed about as fas
         [1001, 1, 1000]);
     assert.ok(took < 2 * flat.took + 1000, `${took} ms against ${flat.took} ms`);
 }));
+
+// ---------------------------------------------------------------- unknown parents
+
+// main runs a workflow; metas says what the info file of each agent in the run holds.
+function run(w, metas) {
+    const r = rows(w);
+    w.log(w.main, [r.prompt(0), r.use(1, "q1", ["wf", "Workflow", {}]), r.result(2, "wf", { toolUseResult: { runId: "wf_1" } })]);
+    Object.entries(metas).forEach(([id, meta], i) => {
+        w.log(w.flow("wf_1", id), [rows(w, { isSidechain: true }).prompt(10 + i)]);
+        w.write(w.flow("wf_1", id, "meta.json"), { agentType: "Plan", ...meta });
+    });
+}
+// The shown agents as [start, parentId], and how many are hidden.
+const family = async (w) => {
+    const s = checked(await w.snapshot({ now: LATER() }));
+    return [s.overview.agents.slice(1).map((a) => [a.start, a.parentId]).sort((a, b) => a[0] - b[0]), s.overview.hidden];
+};
+const exclude = (w, name) => w.config({ trace: { exclude: { agents: [name] } } });
+
+test("in a run, the parent an info file names comes before the run", () => world(async (w) => {
+    run(w, { kid: { parentAgentId: "sec" }, gkid: { parentAgentId: "kid" }, orphan: { parentAgentId: "far" }, plain: {} });
+    w.log(w.agent("sec"), [rows(w, { isSidechain: true }).prompt(5)]);
+    w.write(w.agent("sec", "meta.json"), { agentType: "secretive", parentAgentId: "main" });
+    // The log of orphan's parent is a link, which is never read.
+    w.log(w.at("elsewhere/agent-far.jsonl"), [rows(w, { isSidechain: true }).prompt(6)]);
+    fs.symlinkSync(w.at("elsewhere/agent-far.jsonl"), w.agent("far"));
+    const [shown] = await family(w);
+    assert.deepStrictEqual(shown.map((a) => a[0]), [5, 10, 11, 12, 13]);
+    const s = await w.snapshot({ now: LATER() });
+    const idAt = (start) => s.overview.agents.find((a) => a.start === start).id;
+    assert.deepStrictEqual(shown.map((a) => a[1]), ["main", idAt(5), idAt(10), null, "main"]);
+    exclude(w, "secretive");
+    // Only the agent that the run places is left.
+    assert.deepStrictEqual(await family(w), [[[13, "main"]], 4]);
+}));
+
+test("a deeper agent that names no parent has an unknown one", () => world(async (w) => {
+    // The first is the Workflow call's own, which main's log holds.
+    run(w, { one: { spawnDepth: 1, toolUseId: "wf" }, two: { spawnDepth: 2 }, stray: { toolUseId: "nowhere" } });
+    assert.deepStrictEqual(await family(w), [[[10, "main"], [11, null], [12, null]], 0]);
+    exclude(w, "nobody");
+    assert.deepStrictEqual(await family(w), [[[10, "main"]], 2]);
+}));
+
+test("an info file rewritten with its size and time kept is read again", () => world(async (w) => {
+    w.log(w.main, [rows(w).prompt(0)]);
+    w.log(w.agent("kid"), [rows(w, { isSidechain: true }).prompt(1)]);
+    const meta = w.agent("kid", "meta.json");
+    const put = (agentType) => {
+        w.write(meta, { agentType, parentAgentId: "main" });
+        fs.utimesSync(meta, 1.7e9, 1.7e9);
+    };
+    put("Plan");
+    exclude(w, "Test");
+    const s = await w.snapshot();
+    // The change time is coarse on some file systems.
+    await new Promise((done) => setTimeout(done, 20));
+    put("Test");
+    assert.strictEqual(stillAllowed(s), "changed");
+}));
+
+test("no number of more than six digits leaves", () => {
+    const names = { agents: new Set(), skills: new Set() };
+    for (const tree of [{ name: "custom agent 4111111111111111" }, { name: "Explore 1000000" }, { id: "agent-4111111111111111" },
+        { notices: ["4111111111111111 log lines could not be read."] }, { notices: ["1000000 agent files were skipped."] }])
+        assert.throws(() => checkFacts(tree, names), FactsError, JSON.stringify(tree));
+    checkFacts({ name: "custom agent 999999", id: "agent-999999", notices: [brokenNotice(5e6), skippedNotice(5e6)] }, names);
+});
 
 // ---------------------------------------------------------------- names
 
