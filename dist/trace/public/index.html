@@ -2,98 +2,29 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>metamorph trace</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>metamorph</title>
 <link rel="stylesheet" href="/style.css">
-<link rel="stylesheet" href="/overview.css">
 </head>
 <body>
-<header>
-  <h1 id="title">metamorph trace</h1>
-  <span id="counts"></span>
-  <span id="running" hidden></span>
-  <span id="pop" class="pop">
-    <button type="button" id="help" aria-expanded="false" aria-controls="help-panel">About</button>
-    <span id="help-panel" class="pop-panel" hidden>
-      <span id="full-title"></span>
-      <span id="keys">Up and Down move one step, Page Up and Page Down ten, Home and End jump. Enter shows the step.</span>
-      <span>If you reload, open the URL from the terminal again.</span>
-    </span>
-  </span>
-  <p id="session" title="Used means tagged by Claude Code (the skill tag on a step)."></p>
-  <p id="disconnected" role="alert" hidden>Disconnected. Run the command again.</p>
-  <p id="status">Loading session…</p>
-  <p id="improve-status" class="sr-only" role="status"></p>
-  <p id="follow-status" class="sr-only" role="status"></p>
-  <p id="load-status" class="sr-only" role="status"></p>
-</header>
-<details id="improve" hidden>
-  <summary><h2 id="improve-title">What to improve</h2></summary>
-  <div id="improve-body" tabindex="0" role="region" aria-labelledby="improve-title"></div>
-</details>
-<main id="main" hidden>
-  <section class="trace" aria-labelledby="trace-title">
-    <div class="bar">
-      <h2 id="trace-title">Trace</h2>
-      <button type="button" id="newest" hidden></button>
-      <span id="fresh" class="sr-only" role="status"></span>
-    </div>
-    <ul id="steps" role="listbox" tabindex="0" aria-labelledby="trace-title"></ul>
-  </section>
-  <section id="chip" class="chip" aria-labelledby="chip-title">
-    <h2 id="chip-title">In the agent's context</h2>
-    <p id="basis"></p>
-    <p id="totals"></p>
-    <div id="die" class="die">
-      <div class="floor">
-        <button type="button" class="block" data-kind="instructions"></button>
-        <button type="button" class="block" data-kind="memory"></button>
-        <button type="button" class="block" data-kind="hooks"></button>
-        <button type="button" class="block" data-kind="conversation"></button>
-        <button type="button" class="block" data-kind="skills"></button>
-        <button type="button" class="block" data-kind="results"></button>
-        <button type="button" class="block" data-kind="files"></button>
-        <button type="button" class="block" data-kind="tools"></button>
-        <button type="button" class="block" data-kind="system"></button>
-        <button type="button" class="block" data-kind="unknown"></button>
-      </div>
-    </div>
-    <details class="legend">
-      <summary>Key</summary>
-      <p>
-      <span class="key logged">logged</span>
-      <span class="key inferred">inferred</span>
-      <span class="key unknown">unknown</span>
-      <span>Fill: share of known text</span>
-      <span>Skills: ● used</span>
-      <span>◐ loaded only</span>
-      <span>○ used earlier, now gone</span>
-      <span>? used, context unknown</span>
-      </p>
-    </details>
-  </section>
-  <section id="inspector" class="inspector" aria-labelledby="shown">
-    <div class="bar">
-      <button type="button" id="back" hidden>Back</button>
-      <h2 id="shown">Step</h2>
-      <span id="used" class="pop" hidden>
-        <button type="button" id="used-help" aria-expanded="false" aria-controls="used-tip">What does "used" mean?</button>
-        <span id="used-tip" class="pop-panel" hidden>Tagged by Claude Code. Does not prove the instructions were followed.</span>
-      </span>
-      <p id="size"></p>
-    </div>
-    <div id="view" tabindex="0" role="region" aria-labelledby="shown"></div>
-  </section>
-</main>
+<header><div class="in">
+<span class="brand">metamorph</span>
+<nav id="nav" aria-label="Views"></nav>
+<div class="status"><span id="status"></span><button id="why" type="button" aria-label="Notes about this session" aria-expanded="false" aria-controls="notes" hidden>i</button><ul id="notes" hidden></ul></div>
+</div></header>
+<p id="tell" class="in" role="status" hidden></p>
+<main id="main" class="in"><section id="info" aria-label="Details"></section><section id="stage" aria-label="Drawing"></section></main>
+<p id="say" class="sr" aria-live="polite"></p>
+<script src="/chip/flame.js"></script>
+<script src="/chip/words.js"></script>
+<script src="/chip/layout.js"></script>
+<script src="/chip/pattern.js"></script>
 <script src="/api.js"></script>
-<script src="/context.js"></script>
+<script src="/motion.js"></script>
+<script src="/info.js"></script>
+<script src="/chip.js"></script>
+<script src="/timeline.js"></script>
 <script src="/steps.js"></script>
-<script src="/chip/scene.js"></script>
-<script src="/chip/agentTree.js"></script>
-<script src="/tree.js"></script>
-<script src="/die.js"></script>
-<script src="/callout.js"></script>
-<script src="/overview.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>
