@@ -167,7 +167,7 @@ function refusal(value) {
         process.env.CLAUDE_PROJECT_DIR,
         process.env.CLAUDE_CODE_PROJECT_DIR,
         cwd,
-    ].filter((dir) => dir && dir.trim());
+    ].filter(Boolean);
     // A "project" at or above the home folder would cover the user's own folders.
     // A deleted working folder cannot say which project it was in: any marked one on the way counts.
     return (standing === null && steps.some(isPartOfProject))

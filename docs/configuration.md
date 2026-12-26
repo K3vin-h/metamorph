@@ -22,7 +22,7 @@ The file is `config.jsonc` in the data folder. It may contain comments when you 
 |---------|--------|---------|----------|
 | `mode` | `suggest` only | Cannot auto-apply | Metamorph only suggests |
 | `read.transcripts` | `full`, `redacted`, `off` | `redacted` | Transcript privacy |
-| `read.denyGlobs` | up to 100 globs of up to 256 characters | `projects/**/secrets*`, `**/*.env*`, `**/.env`, `**/credentials*` | Withheld files. The trace shows no file name or content, so here it only keeps names from being read from them |
+| `read.denyGlobs` | up to 100 globs of up to 256 characters | `projects/**/secrets*`, `**/*.env*`, `**/.env`, `**/credentials*` | Withheld files. A pattern starting `/` is an absolute path, `~/` is below your home folder, any other is relative to `~/.claude` ([details](privacy-model.md#deny-read-globs)). The trace shows no file name or content, so here it only keeps names from being read from them |
 | `trace.exclude.agents`, `.projects`, `.sessions` | up to 200 entries each, in the forms given above | empty | Agent types or logged IDs, project folders, and session IDs (8 or more characters) to hide. See below |
 | `trace.names` | `true`, `false` | `true` | Show the names of your own agents and skills, taken from their file names |
 | `write.targets.agents` | `true`, `false` | `true` | Allow edits to agents |

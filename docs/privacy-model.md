@@ -45,6 +45,27 @@ A wait for your permission is inside the tool's time, because the log does not m
 
 Claude Code's permission rules, `trace.exclude` and `trace.names` are followed. Since no file name or content is shown, `read.denyGlobs` changes nothing on screen except that names are not read from a folder or file it covers. `read.transcripts: "off"` makes `trace` refuse; `redacted` and `full` show the same facts. A log that is excluded or denied is not opened. The rules are checked again before every answer: when limits or names changed, the held facts are dropped before the session is read again. When the session may no longer be shown (excluded, blocked, settings unusable, `read.transcripts: "off"`, the `config.jsonc` in use removed), the facts go and a fixed sentence says why. When only a log or file can't be read, the last facts stay on show. The terminal gets one line with an error code, never log text or a path.
 
+### Deny-read globs
+
+How a `read.denyGlobs` pattern is read:
+
+| Pattern starts with | Means |
+|---------------------|-------|
+| `/` (or `//`) | an absolute path, such as `/srv/keys/**` |
+| `~/` | a path below your home folder, such as `~/private/**` |
+| anything else | a path relative to Claude Code's folder (`~/.claude`, or `CLAUDE_CONFIG_DIR`); for a file outside it, the absolute path without its leading `/` |
+
+A linked home folder or a linked Claude Code folder does not get round a rule: both the link and the real spelling are tried. Not covered:
+
+- links anywhere else, such as a folder inside `~/.claude` that points elsewhere, or a rule or log path that passes through another link: they are not followed
+- `~` on its own, `~user/...`, `$HOME` or `${HOME}`, a drive letter (`C:/...`), and `.` or `..` parts in a `/` or `~/` pattern: these match no file, so write `~/...` or `/...`. A backslash in a pattern is not a separator: use `/`
+- a folder named without `/**` (`~/private`): that names the folder, not the files in it. In a `/` or `~/` pattern a trailing `/` covers them; in any other pattern a trailing `/` matches no file
+- `[abc]` and `{a,b}`: read as written. Apart from `*` and `**`, only `?` is special: it is any one character except `/`, or itself (in a pattern not starting `/` or `~/` it can also make the character before it optional, which only denies more)
+- spaces at the start or end of a pattern are not trimmed: they are part of it
+- a quoted path with parentheses in a shell command, such as `cat 'app/(auth)/page.tsx'`, is cut at the parentheses: it can miss a rule that names the file, and `app/**` too. A rule that names the folder above them itself (`**/app`) covers it
+
+## Scrubbing
+
 The pane also follows the permission rules of the running session, and keeps their deny and ask rules about files in the data folder (mode 0600), so that New terminal and `trace` follow them too.
 
 **Writes nothing else.** `trace` writes nothing to disk. Facts are held in memory and are gone when the command or pane closes.

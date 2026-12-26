@@ -563,3 +563,10 @@ test("from a deleted working directory a data folder under a project is still re
   const own = path.join(box.home, "mydata");
   assert.equal(paths(runWithoutCwd(box, { CLAUDE_PLUGIN_DATA: own }, "paths")).dataRoot, own);
 });
+
+test("a project folder variable holding only spaces still counts as a folder", (t) => {
+  const box = sandbox(t);
+  const value = path.join(box.home, " ", "data");
+  fs.mkdirSync(value, { recursive: true });
+  assertRefused(box, run(box, { CLAUDE_PLUGIN_DATA: value, CLAUDE_PROJECT_DIR: " " }, { cwd: box.home }), value, /inside the current project/);
+});

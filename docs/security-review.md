@@ -60,7 +60,7 @@ Then the writer asks Claude Code's own rules, with the project root (or the curr
 
 Rollback is the one exception: it may restore a `CLAUDE.md` that version 1 changed, from its backup, unless a deny rule covers it.
 
-Glob matching itself is hardened: `**/` compiles to an unambiguous linear-time regex (no catastrophic backtracking), Windows backslash separators are normalized to slashes before matching so deny rules hold on every platform, and glob lists are capped (100 entries, 256 chars each) so a pathological config can't stall permission checks.
+Glob matching itself is hardened: `**/` compiles to an unambiguous linear-time regex (no catastrophic backtracking), Windows backslash separators are normalized to slashes before matching so deny rules hold on every platform, and glob lists are capped (100 entries, 256 chars each) so a pathological config can't stall permission checks. A deny-read pattern may name an absolute path (`/...`) or one below your home folder (`~/...`); see [Deny-read globs](privacy-model.md#deny-read-globs) for how patterns are read and what they do not cover.
 
 ## Control 3 — config safety (`setConfigValue`)
 
