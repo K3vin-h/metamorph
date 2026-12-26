@@ -1,7 +1,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-require("./_setup.js");
+const { cpuTimed } = require("./_setup.js");
 const { commandOf, COMMANDS, PROGRAMS } = require("../dist/trace/commands.js");
 
 const NONE = { command: "Ran a command", program: null };
@@ -80,7 +80,7 @@ test("the other rows", () => {
 });
 
 test("cd, settings and output redirects are taken off", () => {
-    is(["cd a && npm test", "cd 'a b' && cd c && npm test\n\n", "CI=1 A=b npm test", "cd a && CI=1 npm test > out.txt",
+    is(["cd a && npm test", "cd 'a b' && cd c && npm test\n\n", "CI=1 NODE_ENV=test npm test", "cd a && CI=1 npm test > out.txt",
         "npm test 2>&1", "npm test &> log", "npm test >> log", "npm test >| log"], "Ran the tests", "npm");
 });
 
@@ -93,7 +93,80 @@ test("anything else is just a command", () => {
         "git 'status'", "git $X", "git", "git frobnicate", "npx secret-tool", "npx", "make deploy", "cmake .", "cargo fmt",
         "node", "node -v", "python", "python -m http.server", "python -i", "node $SCRIPT",
         "npm test --help", "git log --version", "ls --help", "npm test -h", "git commit -V", "node a.js -h", "ls -h", "grep -V"]);
-    is(["npm test -- --help"], "Ran the tests", "npm");
+});
+
+test("a claim needs a form known to still do it", () => {
+    none(["npx playwright install", "npx playwright show-report", "npx playwright codegen", "npx playwright test --list",
+        "jest --listTests", "jest --clearCache", "npx jest --listTests", "vitest list", "npx vitest list", "pytest --collect-only", "pytest --co",
+        "pytest --fixtures", "pytest -h", "python -m pytest --collect-only", "ctest -N", "mocha --dry-run", "make -n", "make test -n",
+        "cargo test --no-run", "cargo test -- --list", "go test -list .", "go test -c", "go build -n", "npm test -- --listTests",
+        "npm test -- --help", "ruff format", "ruff clean", "ruff .", "ruff check --show-files", "tsc --init", "tsc --build --clean", "tsc @args",
+        "eslint --print-config a.js", "git push --dry-run", "git push -n", "git commit --dry-run", "git commit --short",
+        "npm install --dry-run", "npm ci --dry-run", "pip install --dry-run x", "apt-get install -s x", "apt remove --simulate x",
+        "docker build --check .", "cmake --build -x", "pytest $ARGS", "git push $(cat f)",
+        "PYTEST_ADDOPTS=--collect-only pytest", "MAKEFLAGS=n make test", "npm_config_dry_run=true npm ci",
+        "PIP_DRY_RUN=1 pip install x", "A=b npm test", "make -s test VERBOSE=1",
+        "find . -delete", "find . -name a -exec rm {} +", "find . -execdir ls +", "fd -x rm", "fd a --exec-batch ls", "git checkout -- a.js"]);
+});
+
+test("the forms used every day keep their words", () => {
+    for (const [command, texts] of [
+        ["Ran the tests", ["npm test", "npm test -- tests/a.js", "npm test -- --coverage", "pytest -q tests/x.py", "pytest -k 'a b' -x --tb=short",
+            "node --test tests/a.test.js", "node --test tests/*.test.js", "node --test --test-reporter=tap a.js", "npx playwright test --headed",
+            "npx vitest run auth", "jest --ci auth", "go test -v -run TestA ./...", "cargo test -- --nocapture",
+            "python -m unittest discover -s tests", "ctest -V --output-on-failure"]],
+        ["Ran the build", ["npm run build", "docker build -t app:1 .", "cmake --build build -j 4", "cargo build --release"]],
+        ["Ran lint", ["eslint . --fix", "ruff check src", "npm run -s lint", "npm run lint -s"]],
+        ["Checked types", ["tsc --noEmit", "npx tsc --noEmit -p tsconfig.json", "mypy --strict src"]],
+        ["Saved the work", ["git commit -m \"fix: a thing\"", "git commit -am 'x'", "git commit --amend --no-edit",
+            "git commit -m \"$(cat msg)\""]],
+        ["Sent the work", ["git push -u origin x", "git push --force-with-lease"]],
+        ["Installed packages", ["npm install --save-dev x", "npm ci", "npm install -D @types/node", "pnpm add @scope/pkg", "pnpm add -D x", "pip install -r requirements.txt"]],
+        ["Removed packages", ["npm uninstall -D x", "apt-get remove -y x"]],
+        ["Worked with branches", ["git checkout -b x"]],
+        ["Searched for files", ["find . -type f", "fd -e js"]],
+    ]) {
+        is(texts, command);
+    }
+});
+
+test("a value is no option, and what deletes, cleans or aborts claims nothing", () => {
+    none(["make test -j -n", "ctest -j -N", "jest -t --listTests", "git push -d origin x", "git push --delete origin x", "git push origin :x",
+        "cmake --build build -t clean", "cmake --build build --target clean", "mocha init", "npx mocha init", "git merge --abort",
+        "git rebase --quit", "git cherry-pick --abort", "yarn test list", "npm test -- list", "npm run build -- clean", "pnpm lint clean",
+        "node -c a.js", "ruby -c a.rb", "pytest -xvh", "make -j4 -n", "make -n -j4"]);
+});
+
+test("common short forms keep their words", () => {
+    is(["pytest -xvs", "pytest -qx tests/a.py"], "Ran the tests", "pytest");
+    is(["python -m pytest -xvs"], "Ran the tests", "python");
+    is(["make -j4", "make -j8 build"], "Ran the build", "make");
+    is(["make test -j4", "make -j4 test"], "Ran the tests", "make");
+    is(["cmake --build build -j8"], "Ran the build", "cmake");
+    is(["mocha test/init.js", "mocha tests init"], "Ran the tests", "mocha");
+    is(["git push origin main:main", "git push -u origin x"], "Sent the work", "git");
+    is(["git merge x"], "Joined changes", "git");
+    is(["yarn test tests/a.js"], "Ran the tests", "yarn");
+});
+
+test("carriage returns, (( and many newlines", () => {
+    is(["npm test\r\n", "npm test\r\n\n"], "Ran the tests", "npm");
+    none(["npm test\r", "npm\rtest", "npm test\r; ls", "((i++)) npm test", "npm test ((x))", "echo a > ((b))"]);
+});
+
+test("many newlines don't make it slow", () => {
+    cpuTimed(200, () => {
+        for (let i = 0; i < 5; i++)
+            commandOf(`npm test${"\n".repeat(9900)}x`);
+    }, "newlines");
+});
+
+test("tokenize: \\' does not end a $'...' quote", () => {
+    const { tokenize } = require("../dist/trace/shellFiles.js");
+    const words = (text) => tokenize(text).map((t) => t.op ?? t.word);
+    assert.equal(words("echo $'a\\'; rm x; echo b' c").length, 3);
+    assert.deepEqual(words("echo \\$'a\\' ; ls").slice(-2), [";", "ls"]);
+    none(["echo $(printf $'a\\')') ; ls"]);
 });
 
 test("no text of a command reaches a result", () => {

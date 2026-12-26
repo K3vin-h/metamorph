@@ -151,12 +151,14 @@ test("nameFolders lists the folders to watch, existing or not, and the real one 
     w.dir("out/real");
     w.link("out/real", "config/agents");
     w.dir(`${PLUGIN}/skills`);
-    const folders = nameFolders({ configRoot: w.at("config"), projects: [w.at("repo")] });
+    const folders = nameFolders({ configRoot: w.at("config"), projects: [w.at("repo")], limits: { names: true, withholds: () => false } });
     for (const name of ["config/agents", "out/real", "config/skills", "repo/.claude/agents", "repo/.claude/skills", "config/plugins/cache",
         "config/plugins/cache/market", "config/plugins/cache/market/tools", PLUGIN, `${PLUGIN}/agents`, `${PLUGIN}/skills`])
         assert.ok(folders.includes(w.at(name)), name);
     const under = (limits) => nameFolders({ configRoot: w.at("config"), projects: [], limits }).filter((f) => f.startsWith(w.at(PLUGIN)));
     assert.equal(under({ names: true, withholds: () => false }).length, 3);
+    for (const limits of [undefined, null, { names: false, withholds: () => false }, { withholds: () => false }])
+        assert.deepEqual(nameFolders({ configRoot: w.at("config"), projects: [w.at("repo")], limits }), []);
     assert.deepEqual(under({ names: true, withholds: (file) => file.endsWith("/tools") }), []);
     assert.deepEqual(under({ names: false, withholds: () => false }), []);
 }));
@@ -169,9 +171,45 @@ test("match: whole names, or one entry that ends in the short name", () => {
     assert.equal(match(new Set(), "reviewer"), null);
 });
 
+test("bad arguments never throw, and only full paths are projects", () => world((w) => {
+    w.file("cwd/.claude/agents/from-cwd.md");
+    const limits = { names: true, withholds: () => false };
+    const was = process.cwd();
+    process.chdir(w.at("cwd"));
+    try {
+        for (const given of [undefined, null, {}, { limits: null }, { limits }, { limits, projects: ["", ".", null, 5] }, { limits, configRoot: ".claude" },
+            { limits, configRoot: 5, projects: "x" }, { limits: { names: true } }]) {
+            const found = loadNames(given);
+            assert.deepEqual([...found.agents, ...found.skills], []);
+            assert.ok(Array.isArray(nameFolders(given)));
+        }
+    }
+    finally {
+        process.chdir(was);
+    }
+    for (const folder of [undefined, null, 5, {}, { toString: null, valueOf: null }, "", "/"])
+        assert.equal(wholeSkill(folder), "");
+}));
+
+test("an entry of the wrong type isn't asked about, and only so many are looked at", () => world((w) => {
+    for (let i = 0; i < 2100; i++)
+        w.file(`config/skills/file${String(i).padStart(4, "0")}`);
+    w.dir("config/skills/zz-late");
+    const asked = [];
+    assert.deepEqual(w.load({ withheld: (file) => (asked.push(file), false) }).skills, []);
+    assert.ok(!asked.some((file) => file.includes("file0")));
+    for (let i = 0; i < 2100; i++)
+        w.dir(`config/plugins/cache/m/p/v${String(i).padStart(4, "0")}`);
+    asked.length = 0;
+    w.load({ withheld: (file) => (asked.push(file), false) });
+    const walked = asked.filter((file) => /\/v\d+$/.test(file)).length;
+    assert.ok(walked > 0 && walked < 2000, String(walked));
+}));
+
 test("wholeSkill keys a slash command by its folder", () => {
     assert.equal(wholeSkill("/h/.claude/plugins/cache/market/tools/1.0.0/skills/check"), "tools:check");
     assert.equal(wholeSkill("/h/.claude/plugins/cache/market/tools/1.0.0/skills/check/"), "tools:check");
     assert.equal(wholeSkill("/h/.claude/skills/check"), "check");
     assert.equal(wholeSkill("check"), "check");
+    assert.equal(wholeSkill("plugins/cache/m/p/v/skills"), "skills");
 });
