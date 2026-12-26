@@ -410,4 +410,4 @@ function literalAt(text, i, bare = WIDE) {
 }
 
 module.exports = { MARK, CUT, NARROW, WIDE, at, isHarmless, readValue, sweep, literalAt, ASSIGN, findAssignment, FLAG, findFlag,
-    USER, findUser, SCHEME, findUrl };
+    USER, findUser, SCHEME, findUrl, ESCAPED, QUOTED, PLACEHOLDER, REFERENCE, TYPE_WORD };

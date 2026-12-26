@@ -1,8 +1,8 @@
 "use strict";
 // Trace-only hardening: stricter redaction and denied-path detection for text shown on the trace page.
 // Best effort, not a guarantee. Every rule is bounded so hostile input stays close to linear.
-// Known limits, left on purpose: secrets in prose ("the password is X") and unquoted values that read as code
-// (password = abc.def, token: newToken, password: $NAME).
+// Known limits, left on purpose: prose is read only as "password is X" and "use X as the password", in English; unquoted
+// values that read as code (password = abc.def, token: newToken, password: $NAME) stay.
 const os = require("os");
 const path = require("path");
 const { LOGIN_GLOBS, LOGIN_HINT, LOGIN_SAMPLES, printsLogins, loginPointers, holdsLogins } = require("./loginFiles.js");
@@ -16,6 +16,7 @@ const { sweepCalls } = require("./secretCalls.js");
 const { sweepLayout, sweepContinued } = require("./secretLayout.js");
 const { passwordShaped } = require("./secretLabels.js");
 const { sweepShapes, findBuilt } = require("./secretShapes4.js");
+const { sweepStated } = require("./secretBelow.js");
 const { sweepWindow, mayName } = require("./secretWindow.js");
 const { sweepForms, maskShape, namesSecret, NAME_KEY, VALUE_KEY } = require("./secretForms.js");
 const { denyPlaces, compileGlobs: compile } = require("../permissions.js");
@@ -235,7 +236,8 @@ function redact(text) {
     out = sweepWindow(out);
     // Whole first: a split inside a longer token ("Bearer ops_eyJ...") would leave its tail readable.
     out = sweepContinued(out);
-    return scrubTokens(out, scrubSecrets).replaceAll(MARK, "[REDACTED]");
+    // The stated and next-line rules only add to what is hidden: run earlier, they could eat a label a rule above needs.
+    return sweepStated(scrubTokens(out, scrubSecrets)).replaceAll(MARK, "[REDACTED]");
 }
 
 function scrubTokens(text, scrub) {
