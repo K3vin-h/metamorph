@@ -18,7 +18,7 @@
         ...globalThis.metamorphWords.SAYS,
         needsUrl: "Open the full URL printed in the terminal: this link's access token is missing or wrong.",
         restarted: "Disconnected. Open the new URL printed in the terminal.",
-        silent: "Disconnected. Trying again.", trouble: "The session can't be shown right now. Trying again.",
+        silent: "Disconnected. Trying again.", trouble: "The session can't be shown right now. Trying again.", reading: "The second session is being read.",
         lost: (reason) => `Not following: ${reason}. Trying again.`,
         compare: "Compare",
     };

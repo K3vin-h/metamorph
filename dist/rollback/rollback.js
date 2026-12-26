@@ -56,6 +56,7 @@ function isGone(p) {
         return (0, hookErrors_js_1.isNodeError)(err, "ENOENT") || (0, hookErrors_js_1.isNodeError)(err, "ENOTDIR");
     }
 }
+const UNWRITABLE = ["EACCES", "EPERM", "EROFS", "ENOSPC"];
 const CORRUPT_MSG = "Backup manifest is corrupt or unreadable; see the hook error log. A preserved copy may exist as manifest.json.corrupt-*.";
 // confinePath also gives null when a folder on the way is gone or closed: then the nearest one
 // that is there decides, so such a file is not called "outside"
@@ -75,15 +76,22 @@ function isMoved(claudeRoot, recorded, confined) {
 }
 // Names and paths come from the backup records: none may add a line or steer the terminal.
 const { clean } = require("../runtime.js");
-function rollbackList(pluginRoot) {
+// status.failed is set when the list can't be read; status.damaged: a list's records were not all brought in
+function rollbackList(pluginRoot, status = {}) {
     const loaded = (0, writer_js_1.loadManifest)(pluginRoot);
-    if (loaded.corrupt)
+    if (loaded.corrupt) {
+        status.failed = true;
         return CORRUPT_MSG;
+    }
     const manifest = loaded.manifest;
     const listProject = (0, permissions_js_1.resolveProjectRoot)();
     const entries = Object.entries(manifest.entries);
-    if (entries.length === 0)
-        return "No backups available.";
+    if (entries.length === 0) {
+        if (!status.damaged)
+            return "No backups available.";
+        status.failed = true;
+        return "No backups are listed, but a backup list is damaged, so there may be some that are not shown.";
+    }
     const lines = ["Restorable backups:", ""];
     for (const [relPath, entry] of entries) {
         if (!entry.backupPath) {
@@ -118,7 +126,16 @@ function rollbackList(pluginRoot) {
 }
 // expect ({ runId, backupPath }) is verified under the lock so a concurrent write cannot swap the entry.
 async function rollbackFile(pluginRoot, filePath, expect) {
-    const result = await (0, writer_js_1.withManifestLock)(pluginRoot, () => rollbackFileLocked(pluginRoot, filePath, expect));
+    let result;
+    try {
+        result = await (0, writer_js_1.withManifestLock)(pluginRoot, () => rollbackFileLocked(pluginRoot, filePath, expect));
+    }
+    catch (err) {
+        // The lock in the backups folder comes first, so a folder that can't be written stops here
+        if (!UNWRITABLE.includes(err.code))
+            throw err;
+        result = { ok: false, error: `Not restored: could not use ${err.path ?? pluginRoot} (${err.code}). Nothing was changed.` };
+    }
     return result.ok ? { ...result, message: clean(result.message) } : { ...result, error: clean(result.error) };
 }
 // A config that can't be read for certain leaves only the built-in confinement: roots, agent and skill files.
@@ -242,6 +259,8 @@ function rollbackFileLocked(pluginRoot, filePath, expect) {
                 } });
         }
         catch (err) {
+            if (UNWRITABLE.includes(err.code))
+                return { ok: false, error: `Not restored: ${relPath}. Could not write ${confinedTarget} (${err.code}). Nothing was changed.` };
             return { ok: false, error: err.message === kept ? kept : `Failed to restore: ${err}` };
         }
     }

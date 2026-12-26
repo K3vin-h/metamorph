@@ -17,6 +17,9 @@ const SLASH_COMMAND = /^\s*<command-(?:name|message)>/;
 const COMMAND_OUTPUT = /^\s*<local-command-(?:stdout|stderr)>/;
 const EDITORS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 const MAX_COMMAND = 10000;
+const MAX_FOLDER = 4096;
+// Characters of the paths worked out for one log's calls: MAX_PARTS paths of 200 characters each.
+const MAX_PATH_TEXT = 40e6;
 // Far more than a real log holds; past it the log is not read in full, so that it can't fill the memory.
 const MAX_CALLS = 100000;
 // And of the files and checks of those calls: one command can name hundreds.
@@ -201,6 +204,9 @@ function linesChanged(result) {
     return added === null && read === null ? null : { added, removed, read };
 }
 
+// No real folder is longer. Every path of a call is resolved against it, so a longer one is taken as none.
+const folderOf = (row) => typeof row.cwd === "string" && row.cwd.length <= MAX_FOLDER ? row.cwd : undefined;
+
 // The files of a search whose result shows that the path it was given is one; the path may as well be a folder. Glob's
 // always is.
 function searchedFiles(call, row) {
@@ -211,10 +217,12 @@ function searchedFiles(call, row) {
     if (result?.mode === "content")
         return typeof result.content === "string" && result.content.split("\n").every((l) => /^\d+:/.test(l))
             ? call.files : [];
-    const cwd = typeof row.cwd === "string" ? row.cwd : "/";
-    const found = new Set((Array.isArray(result?.filenames) ? result.filenames : [])
-        .filter((f) => typeof f === "string").map((f) => sha256(path.resolve(cwd, f))));
-    return call.files.filter((f) => found.has(f.hash));
+    // A search of one file can list no other one, and a long list would cost a hash of the folder for each entry.
+    const listed = result?.filenames;
+    if (!Array.isArray(listed) || listed.length !== 1 || typeof listed[0] !== "string")
+        return [];
+    const hash = sha256(path.resolve(folderOf(row) ?? "/", listed[0]));
+    return call.files.filter((f) => f.hash === hash);
 }
 
 // What the result of an agent's call says of that agent's end: null for a launch in the background, which says nothing.
@@ -246,7 +254,8 @@ function finalRequest(request) {
 // they point at their steps, which get their numbers only when the whole log is read.
 function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
     const log = { steps: [], moments: [], calls: [], requests: new Set(), spawns: new Map(), children: new Map(),
-        runs: new Set(), model: null, first: null, started: null, firstQueued: null, parts: 0, isOver: false, ids: new Set() };
+        runs: new Set(), model: null, first: null, started: null, firstQueued: null, parts: 0, pathText: 0, isOver: false,
+        ids: new Set() };
     const open = new Map(); // id -> the call a result with that id answers
     const usedIds = log.ids;
     const seenRows = new Set();
@@ -283,7 +292,7 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
         step.skill = { name: name ?? SKILL_NAME, id: name ?? keyOf(logged) ?? "" };
     };
     const onCall = (row, block, index, request) => {
-        if (log.calls.length >= MAX_CALLS || log.parts >= MAX_PARTS) {
+        if (log.calls.length >= MAX_CALLS || log.parts >= MAX_PARTS || log.pathText >= MAX_PATH_TEXT) {
             log.isOver = true;
             return;
         }
@@ -301,7 +310,9 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
         if (step.type === "skill")
             skillStep(step, input.skill);
         const action = EDITORS.has(name) ? "edited" : "read";
-        const files = new Map(pathsOf(name, input, row.cwd).map((f) => [sha256(f.path), f.label]));
+        const paths = pathsOf(name, input, folderOf(row));
+        log.pathText += paths.reduce((sum, f) => sum + f.path.length, 0);
+        const files = new Map(paths.map((f) => [sha256(f.path), f.label]));
         call.files = [...files].map(([hash, label]) => ({ hash, action, label }));
         if (name === "Bash") {
             // The words for a command that worked, and for one that failed or whose end nobody knows. The second holds

@@ -36,18 +36,22 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.DEFAULTS = void 0;
 exports.loadConfig = loadConfig;
 exports.writeConfig = writeConfig;
+exports.warnLeftOut = warnLeftOut;
+exports.configBeforeSave = configBeforeSave;
 exports.setConfigValue = setConfigValue;
 exports.assertValidPayload = assertValidPayload;
 exports.keepExclusions = keepExclusions;
 exports.readConfigForUpdate = readConfigForUpdate;
 exports.mergeWithDefaults = mergeWithDefaults;
 exports.stripJsoncComments = stripJsoncComments;
+const { isDeepStrictEqual } = require("util");
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const os = __importStar(require("os"));
 const atomicWrite_js_1 = require("./atomicWrite.js");
 const hookErrors_js_1 = require("./hookErrors.js");
 const { EXCLUDES, excludeList, excludeProblem } = require("./trace/excludeConfig.js");
+const { clean } = require("./runtime.js");
 const DEFAULTS = {
     mode: "suggest",
     warmupSessions: 5,
@@ -236,12 +240,59 @@ function assertPlainConfigFile(configPath) {
 function writeConfig(pluginRoot, config) {
     const configPath = path.join(pluginRoot, "config.jsonc");
     const json = JSON.stringify(config, null, 2);
-    fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    const cannotWrite = (err) => new Error(`Cannot write ${clean(configPath)} (${err.code}). Nothing was changed.`);
+    try {
+        fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    }
+    catch (err) {
+        throw cannotWrite(err);
+    }
     const stat = assertPlainConfigFile(configPath);
     if (stat && !stat.isFile()) {
         throw new Error("config.jsonc in the data folder is not a regular file. Nothing was changed.");
     }
-    (0, atomicWrite_js_1.atomicWrite)(configPath, json);
+    try {
+        (0, atomicWrite_js_1.atomicWrite)(configPath, json);
+    }
+    catch (err) {
+        throw cannotWrite(err);
+    }
+}
+// Dotted names of the keys that do not come through mergeWithDefaults: ones it cannot keep, and known ones whose
+// value goes back to the default. Names only: values may be private.
+function notKept(given, kept, defaults, prefix = "") {
+    return Object.keys(given).flatMap((key) => {
+        const name = `${prefix}${key}`;
+        if (!Object.hasOwn(kept, key))
+            return [{ name, unknown: true }];
+        if (isPlainObject(given[key]) && isPlainObject(kept[key]))
+            return notKept(given[key], kept[key], defaults?.[key], `${name}.`);
+        const isReset = !isDeepStrictEqual(given[key], kept[key]) && isDeepStrictEqual(kept[key], defaults?.[key]);
+        return isReset ? [{ name, unknown: false }] : [];
+    });
+}
+// before: the settings being replaced. A value of theirs that the new ones give again is not reset.
+function warnLeftOut(before, given = {}) {
+    const has = (name) => name.split(".").reduce((o, k) => (isPlainObject(o) && Object.hasOwn(o, k) ? o[k] : undefined), given) !== undefined;
+    const [old, now] = [before, given].map((config) => notKept(config, mergeWithDefaults(config), DEFAULTS));
+    const found = [...old.filter((f) => f.unknown || !has(f.name)), ...now];
+    for (const [unknown, text] of [
+        [true, "config.jsonc was saved without these keys, which it cannot keep"],
+        [false, "these settings had a value metamorph cannot use and are now at the default"],
+    ]) {
+        const names = new Set(found.filter((f) => f.unknown === unknown).map((f) => clean(f.name)));
+        if (names.size > 0)
+            console.warn(`metamorph: ${text}: ${[...names].join(", ")}`);
+    }
+}
+// The settings a save is about to replace, for the warning above; a file that can't be read gives none
+function configBeforeSave(dataRoot, pluginRoot) {
+    try {
+        return readConfigInUse(dataRoot, pluginRoot, "").config;
+    }
+    catch {
+        return {};
+    }
 }
 const SAFE_KEY_RE = /^[a-zA-Z][a-zA-Z0-9_]*$/;
 const isPlainObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -343,13 +394,17 @@ function keepExclusions(dataRoot, pluginRoot, payload) {
 }
 // Every rule must be readable. isSaving: the file is about to be written back, so it must not be a link.
 function readConfigForUpdate(dataRoot, pluginRoot, isSaving = true) {
+    return mergeWithDefaults(readCheckedConfig(dataRoot, pluginRoot, isSaving));
+}
+function readCheckedConfig(dataRoot, pluginRoot, isSaving) {
     const outcome = "Nothing was changed; fix the file and try again.";
     const { config, source } = readConfigInUse(dataRoot, pluginRoot, outcome, isSaving);
     assertRulesSurviveMerge(config, source, outcome);
-    return mergeWithDefaults(config);
+    return config;
 }
 function setConfigValue(dataRoot, keyPath, rawValue, pluginRoot = dataRoot) {
-    const config = readConfigForUpdate(dataRoot, pluginRoot);
+    const before = readCheckedConfig(dataRoot, pluginRoot, true);
+    const config = mergeWithDefaults(before);
     const keys = keyPath.split(".");
     // Block prototype pollution — every key segment must be a safe identifier (M-6)
     for (const k of keys) {
@@ -392,5 +447,6 @@ function setConfigValue(dataRoot, keyPath, rawValue, pluginRoot = dataRoot) {
         throw new Error(`${keyPath} is not a setting, or does not accept that value. Nothing was changed.`);
     }
     writeConfig(dataRoot, validated);
+    warnLeftOut(before, keys.reduceRight((inner, key) => ({ [key]: inner }), value));
 }
 //# sourceMappingURL=config.js.map
