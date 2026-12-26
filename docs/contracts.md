@@ -58,6 +58,10 @@ Snapshot = { revision, overview, flame, traces: [Trace],     // one Trace per ro
 which the pane's program passes (see 8). Without any of them `revision` is 1. `now` is read once per snapshot. **Each allowed log is opened and read once.** The earlier look at `cwd` values
 stays separate.
 
+**Every name.** A log or info file is opened only when the rules allow all its names (`mayOpenByEveryName` in `findSession.js`): its real path; the path
+as named below the config folder, which is `projectsRoot` as written and may lie behind a link; and the path it was given by, to `findSession`, for it or
+for its session's main log. A file whose name can't be worked out is not opened.
+
 `overview`, `flame` and each `Trace` pass `checkFacts` with `names` before `buildSnapshot` returns, and again when sent.
 `Block`, `Box`, timeline rows and places (5, 6) are made from them inside the page or program. They never pass
 `checkFacts`, so they may hold fractions and any key.
@@ -130,7 +134,7 @@ or error: it is only an id in data, keys and addresses. `trace.exclude.agents` c
 `agent-N` goes to shown agents only: sorted by the time of their first row (none: last), then by logged ID as plain text.
 Files are numbered from 1 by their first successful use: time, then agent number (main is 0), then step, then place in the
 call. When `options.numbers` is given, a key that has a number keeps it, and new ones get the next higher number. The maps
-hold hashes of IDs and paths, never the text. A failed build changes nothing in them.
+hold hashes of IDs and paths, never the text. A failed build changes nothing in them. New terminal starts new ones when what may be shown changed (8).
 
 ### Flame
 
@@ -220,6 +224,7 @@ One pure file, `dist/trace/time.js`. It knows no log format. **This is the whole
 ```js
 sweep({ now, running, below, moments: [Moment], calls: [Call] })
   -> { first, stop, segments: [Segment without `failed`], forYou: [{ start, ms }], calls: [CallTime], missing }
+hasOpenCall({ moments, calls }) -> boolean     // a call with a `start` that would end `running` (see "A call's end")
 
 Moment   = { kind, at, order: [row, block], request, n, finishes }
 Call     = { n, request, start, order: [row, block], tool, hidden, result: { at, order: [row, block] } | null }
@@ -267,7 +272,7 @@ order. A step without a time stands behind the step before it in the log.
 
 1. **It has a `result`:** the later of its time and the call's start. `known`. Also when a prompt came in between.
 2. **A later `reply` of another request, with no `prompt`, `notice` or `cut` between the call and it:** that reply. `guessed`.
-3. **No later `reply` of another request, and the agent is running:** `now`, never before the last moment. `running`.
+3. **No later `reply` of another request, no `prompt`, `notice` or `cut` after the call, and the agent is running:** `now`, never before the last moment. `running`.
 4. **Else the length is unknown.** The call is **lost**: no segment. It is lost up to the first `prompt`, `notice` or `cut` after it, else to the end.
 
 A lost call or one without a time makes `missing` true. "Later" is by the order above.
@@ -338,8 +343,12 @@ sweep gives it becomes "waiting for agents" with `tool` and `n` null.
 ### Status
 
 Recent: the log changed less than `RUNNING_MS` ago. The meta file's `stoppedByUser` and `finished` count only when the agent has no moment later than
-2 seconds after the meta file's change time. Then: stopped, finished; else recent is `running`; else `unknown`. main has no meta file. An agent that
+2 seconds after the meta file's change time. Then: stopped, finished; else recent is `running`. main has no meta file. An agent that
 is started again keeps its number.
+
+A log does not change while a call is open. So an agent that isn't recent is still `running` when it has an open call (`hasOpenCall`) and one of these
+holds: an agent it started, directly or not, is running (for main: any other agent); it is main of the pane's own session (`isCurrent`); or its log
+changed less than `OPEN_CALL_MS` (15 minutes) ago. Else `unknown`.
 
 ### Worked examples
 
@@ -440,7 +449,9 @@ the task in the log; R* 4000. The queued rows make no moment and no step: model 
 `dist/trace/commands.js`: `commandOf(text, hasFailed = false) -> { command, program }`, `COMMANDS` (Set of words), `PROGRAMS` (Set of names).
 `hasFailed`: the call ended in an error, or how it ended isn't known. Also `NOT_RUN`, "A command that didn't run", with `program` null: what
 the reader puts for a call the user refused, or one that failed without `Exit code N` or `Command timed out` at the start of its
-result and was not interrupted. A hook that blocks a call is such a failure.\nAn error that is only `[Request interrupted by user for tool use]`, or a cancelled parallel call, may or may not have run: `Ran a command`,\n`program` null, its checks' results unknown. A call that didn't run has no checks.
+result and was not interrupted. A hook that blocks a call is such a failure.
+An error that is only `[Request interrupted by user for tool use]`, or a cancelled parallel call, may or may not have run: `Ran a command`,
+`program` null, its checks' results unknown. A call that didn't run has no checks.
 `factsCheck.js` imports both sets. Only for the `Bash` tool. No match: `{ command: "Ran a command", program: null }`.
 
 **Parts.** A command is split at the top level into simple parts, by `;`, newline, `|`, `|&`, `&&`, `||` and `&`. A loop, `if`, `case`,
@@ -527,7 +538,7 @@ work`, `Tried to send the work`, `Tried to install packages`, `Tried to remove p
 | `cargo` `go` | `test` / `build` / `run` | Ran the tests / Ran the build / Ran a script |
 | `cargo` | `clippy` | Ran lint |
 | `make` (after any `-jN`) | `test` / `lint` / `build`, or no next word | Ran the tests / Ran lint / Ran the build |
-| `cmake` | `--build` | Ran the build |
+| `cmake` | `--build <folder>` | Ran the build |
 | `docker` | `build` / any | Ran the build / Worked with containers |
 | `git` | `status`, `diff`, `log`, `show`, `blame` | Checked changes |
 | `git` | `add` / `commit` | Prepared changes / Saved the work |
@@ -558,6 +569,8 @@ work`, `Tried to send the work`, `Tried to install packages`, `Tried to remove p
   `Saved the work`, `Sent the work`) need every option of the command to be on that row's list of options known to still do it (`commands.js`), and
   no variable before it other than `CI`, `NODE_ENV`, `FORCE_COLOR`, `NO_COLOR`. So `--listTests`, `--dry-run`, `make -n`, `playwright install` or
   `ruff format` don't. `find` with `-delete` or `-exec`, `fd -x`, `git checkout --` and `git merge --abort` are `Ran a command`.
+- So are commands that only look: `git stash list` and `git stash show`; `git add` and `git clean` with `--dry-run` or `-n` (also in a group, `-nfd`) before any `--`; and
+  `cmake --build` with no word, or an option, where the folder belongs.
 
 **Checks** have their own rules (`checksOf` and `FORMS` in `factsLog.js`). `ok` is `true` only for a known test, build or lint command with known options
 whose success is the whole command's success, `false` only when such a command stands alone and ends with `Exit code` 1 to 123, else null. So `npm test | tail` is a check of kind `test` with `ok` null, and its step
@@ -651,7 +664,7 @@ Part  = { key, label, art, value, share }
 | `share` | `value` divided by the sum of all known values shown; null when `value` is null or 0, or the sum is 0 |
 | `state` | `"known"` (work above 0), `"none"` (known, 0), `"unknown"` (no member has a known time) |
 | `about`, `missing` | any member's |
-| `failed` | failed calls and API errors; null when no member's are known |
+| `failed` | failed tool calls, without API errors; null when no member's are known |
 | `running` | any member is |
 | `start` | the earliest; null for none. For the first-load motion |
 | `parts` | From segments with `doing` "model" or "tool" only, never waiting ones: "model" and each tool with `own` above 0, "model" first, then the tools, largest first. `share` is of this block |
@@ -673,7 +686,7 @@ It must hold: every shown agent is in exactly one block. The numbers in `N small
 ### Box
 
 ```js
-Box = { key, label, kind, value, own, share, state, about, missing, calls, failed, agents: [id], steps: [{ agent, n, own, failed }],
+Box = { key, label, kind, value, own, share, state, about, missing, calls, failed, apiErrors, agents: [id], steps: [{ agent, n, own, failed }],
   art, children: [Box], tools: [Box], w }          // tools: only the root; w: only with `width`, see Merging
 ```
 
@@ -688,6 +701,7 @@ Box = { key, label, kind, value, own, share, state, about, missing, calls, faile
 | `state` | from `value`, for this measure: null `"unknown"`, 0 `"none"`, else `"known"`. Tokens can be known while time isn't |
 | `about`, `missing` | of anything in it, agents under it too. `missing` is also true when a part is unknown. Tokens: `about` is false |
 | `calls`, `failed` | an agent or group: its own calls, without agents under it. "model": replies and 0. null: unknown |
+| `apiErrors` | API errors, which are no calls and not in `failed`. An agent or group: its own; `all` and `small`: added up. Others, and unknown ones: 0 |
 | `steps` | "model" and tools: every step in it, largest `own` first, then by agent and `n`. Others: empty |
 
 - **Only "model" and "tool" segments count.** Waiting and unknown time is in no box.
@@ -862,7 +876,7 @@ checks come in this order: Host name, static file, token, route, method. `/api/t
 |---|---|---|
 | 401, 403, 405, 500 | `Missing or wrong token`, `Forbidden host`, `Method not allowed`, `Internal error` | in that order of checks |
 | 404 | `Not found` | no such route or agent |
-| 403 | the sentence of the `FactsError` | nothing may be shown (`settings`, `blocked`, `excluded`), or the build after a drop failed (`no-log`, `too-large`, `failed`) |
+| 403 | the sentence of the `FactsError` | nothing may be shown (`settings`, `blocked`, `saved`, `excluded`), or the build after a drop failed (`no-log`, `too-large`, `failed`) |
 | 409 | `Your settings or names changed. The session is being read again.` | the facts were dropped and are not built again yet |
 
 These routes answer with one more `FactsError` reason, `changed` (the 409 sentence). An agent that isn't in the session is `404` `Not found` here;
@@ -885,7 +899,7 @@ tried again.
 |---|---|---|
 | a snapshot | `same` | null: answer |
 | a snapshot | `changed` | drop it and the numbers **first**, remember 409, start a build at once |
-| a snapshot | `settings`, `blocked`, `excluded` | drop it and the numbers, remember 403 with that sentence |
+| a snapshot | `settings`, `blocked`, `saved`, `excluded` | drop it and the numbers, remember 403 with that sentence |
 | a snapshot | `no-log`: the main log was deleted | the same |
 | none | not asked | what was remembered. Nothing is dropped or counted again |
 
@@ -989,8 +1003,8 @@ buildSnapshot(file, projects, { ..., live, held, have }) -> Snapshot | { revisio
 
 - **`Held.policy`** is the first 48 bits, as a number, of the SHA-256 of the `policy` string (7), here made for every subagent file that is there now. `Held` has
   no name list, ID, path or `watch`.
-- **`revision`** can't be a counter, because each run is a new process. It is made the same way from: size, change time and "recent" flag of the main log
-  and of every file in `subagents`; size and change time of the other files in `watch`; `policy`; and, only when the snapshot is `ticking`, the
+- **`revision`** can't be a counter, because each run is a new process. It is made the same way from: size, change time, "recent" flag and "changed less than 15
+  minutes ago" flag of the main log and of every file in `subagents`; size and change time of the other files in `watch`; `policy`; and, only when the snapshot is `ticking`, the
   number of whole 10 seconds since 1970.
 
 | Order in `buildSnapshot` | |
@@ -1000,7 +1014,7 @@ buildSnapshot(file, projects, { ..., live, held, have }) -> Snapshot | { revisio
 | 3 | `held` given, without `--have` and `--fresh`, and `held.policy` equal to the one made now: every part passes `checkFacts` with the names found **now**, and has one `revision` and one trace per agent: use it. No log is read for facts, also when the logs have grown |
 | 4 | Else read the logs |
 
-- Right before printing, `stillAllowed` runs in every case; anything but `same` prints that reason. So a kept snapshot gets the same check as a new one.
+- Right before printing, `stillAllowed` runs in every case, also before `same: true`; anything but `same` prints that reason. So a kept snapshot gets the same check as a new one.
 - With `--keep`, an answer from a new reading carries `held`. One from the kept snapshot has `held` null: the pane has it already.
 - `held` travels as text (gzip, then base64), both ways, unpacked with a 50 MB limit.
 - Only answers of the newest `revision` may be drawn again. When a snapshot can't be kept, the older one is dropped too. After `changed` the
@@ -1022,7 +1036,15 @@ buildSnapshot(file, projects, { ..., live, held, have }) -> Snapshot | { revisio
 - One program runs at a time. While it runs, only the newest wish is remembered; an answer that isn't for the newest wish is kept but not drawn. The
   old drawing stays until the new one is there.
 - **Any `reason` clears the `Held` and every kept answer,** and the next wish starts at all agents. Closing the pane does the same, stops the timer and
-  forgets the wish; a late answer is thrown away.
+  forgets the wish; a late answer is thrown away, and so is a key pressed before.
+- **After closing** nothing is read until `/metamorph` opens the pane again: a wish that was waiting starts no read and no timer, and a last drawing of
+  the closing pane asks for nothing. Another plugin's hook can refuse a close: a control pressed in the pane that is still there reads again.
+- **After a change of session** (`/clear`, `/resume`): before each read the pane asks for the log's path. When it is not the path of the wish, or of the
+  last read, the `Held` and every kept answer are dropped and the drawing is cleared. The drawing that follows asks for all agents of the new session, at
+  the size of Agents, so it is read once.
+- **A missing path** keeps the drawing. The same is asked again at the timer's pace, and the old facts go at the third timed ask without a path.
+- **Rules stay with their session:** the path is asked for again after the live rules are read. When it changed, nothing is run, so the rules are neither
+  used nor saved for another session.
 - `i` shows the notices.
 
 | Key | Pane | New terminal |
@@ -1038,7 +1060,8 @@ buildSnapshot(file, projects, { ..., live, held, have }) -> Snapshot | { revisio
 | `?` | show or hide the keys. They show only then | same |
 
 **New terminal:** `dist/chip/terminal.js`, `runTerminal({ build, check, stdin, stdout, env })`. It keeps one snapshot in memory. Keys don't read the log
-again. While the session runs it calls `build` every 10 seconds, with `have` unless the snapshot is `ticking`, and puts the State through `carry`. Characters
+again. It keeps one set of numbers (1) until `stillAllowed` of the last snapshot that used them says anything but `same`. The next `build` then starts
+new ones, and reads once more when that happens during a read: kept numbers would leave gaps that tell how many files a hidden agent used. While the session runs it calls `build` every 10 seconds, with `have` unless the snapshot is `ticking`, and puts the State through `carry`. Characters
 only. It uses the other screen buffer and raw mode, draws again on `resize`, and on quit, error or signal restores raw mode, the cursor and the screen. Without a
 terminal on stdout it prints the first Agents view once, without keys. `check` is `stillAllowed` and is asked before every drawing; anything but `same`
 clears the screen first. With `--demo`, `build` returns the made-up snapshot and `check` always says `same`.
@@ -1062,8 +1085,14 @@ partsOf(row) -> [Part6]                            // for partsChip
 Part6 = { key, name, value, kind, isBad, isEmpty }
 detailsOf({ overview, flame, trace, line, box, most }, state) -> Details
 Details = { title, sub, nums: [{ value, label }], rows: [InfoRow], more: [{ label, go: State }], note, back: { label, go: State } | null }
-InfoRow = { key, label, text, end, bar: 0..1 | null, tone: "plain" | "bad", go: State | null }
+InfoRow = { key, label, text, end, bar: 0..1 | null, tone: "plain" | "bad", go: State | null, wrong? }
 ```
+
+`wrong` is how `end` ends when something went wrong (`1 API error, 2 failed`, or `failed`), so that the page can colour it; a `PaneRow` carries it too.
+Only the rows of agents (`""` when nothing went wrong) and of steps in a Flame box have it.
+
+`detailsOf` also takes `whole: true` beside the State's keys: a list that would page in place then comes with every row. The separate terminal and the
+pane's program page it by themselves. One agent's list is still cut.
 
 `line` is the Line and `box` the root Box that the view has drawn; `trace` is the chosen agent's, or null while it is not there yet (its rows then
 show only step numbers and times). `InfoRow.key` equals the `Block`, `Box` or part key it stands for, so pointing at one lights up the other.
@@ -1075,7 +1104,10 @@ show only step numbers and times). `InfoRow.key` equals the `Block`, `Box` or pa
 |---|---|---|---|---|---|
 | `cells` | `rails` | `lines` | `frames` | `cells` | `lines` |
 
-Also exported, for the views: `status`, `info`, `turn`, `barLine`, `atWork`, `tip`, `lengthOf`, `isFailed`, `GONE`, `SAYS`, `WAITING`, `many`, `percent`.
+Also exported, for the views: `status`, `info`, `turn`, `barLine`, `atWork`, `tip`, `lengthOf`, `isFailed`, `GONE`, `SAYS`, `WAITING`, `many`, `percent`, `PAGE`, `cutName`, `nameParts`.
+
+`PAGE` is 8, the rows of a page. `nameParts(text)` gives `[name, number]`: the number is the ` 1`, ` ×3` or ` 1, step 4` at the end that tells
+one name from another, or `""`. `cutName(text, max)` cuts a name to `max` letters and keeps the number: `general-p.. 1`. The pane has its own copy.
 
 **`carry`: a selection survives a rebuild, or is said to be gone.** Numbers of agents, steps and segments can move when a late row or log turns up. So the thing
 that was open is looked for by what it is, never by its number alone. Used by the page, the pane's program and New terminal.
@@ -1133,7 +1165,8 @@ Let `s` be the step and `a` its agent. **At most two are shown: the first two th
 | # | Sentence | Exactly when |
 |---|---|---|
 | 1 | `It was not allowed, so it did not run.` | `outcome` is `denied` |
-| 1 | `It didn't run.` | `command` is `A command that didn't run` and `outcome` is not `denied`. Its title has no `, failed` |\n| 2 | `It is still running.` | `end` is `running` |
+| 1 | `It didn't run.` | `command` is `A command that didn't run` and `outcome` is not `denied`. Its title has no `, failed` |
+| 2 | `It is still running.` | `end` is `running` |
 | 3 | `It went on in the background. That time isn't measured.` | `background`, and not a `subagent` step |
 | 4 | `Its length is a guess.` (`Its result isn't known, so its length is a guess.` when `outcome` is `unknown`) / `How long it took is unknown.` | a call with `end` `guessed` / a call with `ms` null, a `start`, not denied and not a hidden agent |
 | 5 | `It tried again in step 7, which failed too.` / `…, which passed.` / `…, result unknown.` | one check with `ok` false, and a later step of `a` has a check with the same `same`; the first such step's `ok` is false / true / null |
@@ -1162,27 +1195,30 @@ than is known:** what may still change says `yet` or `so far`, and what is unkno
 
 ### What each click shows
 
-`amount` for all totals. "failed" counts failed calls and API errors.
+`amount` for all totals. In numbers, row ends and sentences, "failed" counts failed tool calls. An API error has no tool: it is no call, and is named on its own (`1 API error`,
+in the numbers only when above 0). A row or box with either is `bad`, and the filter `only: "failed"` of Steps keeps both.
 
 | State | Title and sentence | Numbers | Rows (key; text; end; opens) |
 |---|---|---|---|
-| All agents | `8 agents` (`1 agent`); `Pick one to see what it did.` | `of work`, `of clock time`, `tool calls`, `failed` | every agent; bar = share of work; `15 min, 2 failed`, or `unknown`, `no work`; the agent. **The page shows all of them** |
-| A shared block | its label; `Pick one to see what it did.` | work, tool calls, failed | its agents, the same way |
-| An agent | name; `Sonnet 5.6. Started by main at 44 min.` (left out when unknown; main: `Opus 5.6. Started 7 agents.`) | `worked`, `tool calls`, `failed`, `new tokens` (input + cache write + output) | the six parts with one line each |
+| All agents | `8 agents` (`1 agent`); `Pick one to see what it did.` | `of work`, `of clock time`, `tool calls`, `failed`, `API errors` | every agent; bar = share of work; `15 min, 1 API error, 2 failed`, or `unknown`, `no work`; the agent. **The page shows all of them** |
+| A shared block | its label; `Pick one to see what it did.` | work, tool calls, failed, API errors | its agents, the same way |
+| An agent | name; `Sonnet 5.6. Started by main at 44 min.` (left out when unknown; main: `Opus 5.6. Started 7 agents.`) | `worked`, `tool calls`, `failed`, `new tokens` (input + cache write + output), `API errors` | the six parts with one line each |
 | Tools | `Tools`; `Used by main.` | `calls`, `in tools`, `failed` | model, then each tool; bar = share of `time.work`; `4 calls, 5 min`; its first step |
 | Context | `Context`; `How much main had in mind at each request.` | `at the end` (running agent: `at the last request`), `requests` | the line of `contexts`; then Read from cache, Written to cache, Written by the model, New input, in tokens |
 | Files | `Files`; `Used by main.` | how many `files` | `file 3`; `read twice, edited once`; `first in step 14`; that step |
 | Skills | `Skills`; `Used by main.` | `skills used` | name; `3 times`; `first in step 2`; that step |
-| Errors | `Errors`; `Calls of main that failed.` (with an API error: `Failed calls and API errors of main.`) | `failed` (calls), `of all calls` (percent; left out with no calls) | `Step 9`; `Bash failed` or `API error`; `at 52 min`; that step |
+| Errors | `Errors`; `Calls of main that failed.` (with an API error: `Failed calls and API errors of main.`) | `failed` (calls), `of all calls` (percent; left out with no calls), `API errors` | `Step 9`; `Bash failed` or `API error`; `at 52 min`; that step |
 | Checks | `Checks`; `Tests, builds and lint runs by main.` | `passed`, `failed`, `result unknown` when above 0 | `Step 9`; `test failed`; `at 52 min`; that step |
 | Flame, nothing chosen | `Flame graph`; `Where the time went. Wider means longer.` (tokens: `Where the tokens went. Wider means more.`) | time: `of work`, `of clock time`, `waiting for you`, and `unknown` when above 0. Tokens: new tokens, `read from cache` | the root's children, then its `tools` (`all agents`; `all/Bash`); `15 min, 11%`; that box |
-| A box in Flame | its label; one sentence, below | its amount, `of all work` (percent), `tool calls` or `replies`, `failed` | an agent or group: its parts and members. A tool or model: its steps, largest `own` first; bar = `own`; `1.3 min, failed`; that step. With steps of several agents the label is `Explore 2, step 5` |
+| A box in Flame | its label; one sentence, below | its amount, `of all work` (percent), `tool calls` or `replies`, `failed`, `API errors` | an agent or group: its parts and members. A tool or model: its steps, largest `own` first; bar = `own`; `1.3 min, failed`; that step. With steps of several agents the label is `Explore 2, step 5` |
 | Timeline | `Timeline`; `Agents worked for 1 h 14 min and waited 3 h 5 min for you.` (clock time; the second half only when above 0) | none | none |
 | A bar in Timeline | `tester, 8 min of Bash`; `At the same time: main.` / `4 other agents.` (more than 3) / `nobody else.` | none | its steps: `didOf`; `spent(ms)`; that step. `ms` is the bar's length |
-| Steps | `Steps of main`; `29 steps, none failed.` / `29 steps, 2 failed.` | none | every step: number, `didOf`, `spent(ms)` or nothing when null |
+| Steps | `Steps of main`; `29 steps, none failed.` / `29 steps, 2 failed, 1 API error.` | none | every step: number, `didOf`, `spent(ms)` or nothing when null |
 
 - **Part lines:** Tools `17 calls, mostly Bash` (more than half; else `most often Bash`; on a tie the count alone); Context `118k tokens at the end` (running agent: `at the last request`); Files `6 files`; Skills up to three names, then `and 2
-  more`; Errors `2 calls failed`; Checks `3 of 5 passed`. Nothing: `none`. null: `unknown`.
+  more`; Errors `2 calls failed`, `1 API error` or both with a comma; Checks `3 of 5 passed`. Nothing: `none`. null: `unknown`.
+- **A box of an agent or group with agents below it** says its own numbers: `own` as `worked` (tokens: its own). Its share, like its width, holds theirs
+  too, and says so: `of all work, with the agents it started` (tokens: `of all tokens, …`; `they` for more than one member).
 - **Box sentences:** "model": `Thinking, writing and waiting for the answer. This includes network delays and retries.` A tool: `Time <label>
   spent in Bash. This may include waiting for your permission.` A group: `6 agents of the same type.` (`3 custom agents.` for unnamed custom agents, whose types may differ.) `small`: `Too small to show one by one.`
 - **Bar words:** thinking for "model", the tool's label, `several tools` when they differ, `thinking and tools` for "both".
@@ -1286,6 +1322,7 @@ Limits = {
   names: boolean,                    // trace.names
   withholds(path) -> boolean,        // Read deny or ask, metamorph's own deny list and built-in secret files; also through links
   mayOpenLog(path) -> boolean,
+  isSavedUnusable: boolean,          // the saved rules are there and can't be used
   mayEdit(path) -> boolean,          // false for Edit deny and ask rules, and for anything withheld
   excludesAgent({ id, type }) -> boolean,
   excludesSession({ id, folder }) -> boolean }
@@ -1297,7 +1334,9 @@ Limits = {
 - `isCurrent`: the traced session is the running one, so missing live rules hide file contents.
 - `folders[0]` must be a full path; otherwise contents are hidden.
 - **When something can't be used:** a settings file, an organization source or a `Read` rule that can't be used closes
-  every log (`mayOpenLog` is false), and so does a relative `CLAUDE_CONFIG_DIR`. When the session's folder, its main
+  every log (`mayOpenLog` is false), and so does a relative `CLAUDE_CONFIG_DIR`. So do saved rules of the session that are
+  there and can't be used. No notice says so (`isSavedUnusable` is true): the session is refused with the reason `saved`, in the
+  place of `blocked`: `The saved rules of this session are damaged. Open /metamorph in that session to save them again.` When the session's folder, its main
   checkout or the live rules are missing, logs stay open and `contents` is false: file contents and tool results are
   withheld, and a notice says why. `evidence` is false when a settings file can't be used.
   Settings behind a link that leads nowhere count as unusable, not as absent. More than 500 folders, 500 rule sources or
@@ -1314,10 +1353,10 @@ Limits = {
   without a path (`Grep`) hides nothing. A rule about a link in a session folder also covers where the link leads. For a
   wildcard, only links among the first 1,000 direct entries of all folders together are found. Session folders are
   compared without case. Three or more stars in a row stand for any number of folders.
-- `saveLiveRules` stores only deny and ask rules about files.
+- `saveLiveRules` stores only deny and ask rules about files, and the added folders, in `data/limits/<session-id>.json`.
 - **Not read:** the `sandbox.filesystem` settings. They limit what sandboxed commands may read, not what logs may show.
 - `trace.exclude.agents` entries are compared, whatever the case, with the agent's type, the part of the type after `:`, its logged ID
-  and `agent-<logged ID>`. While any agent is excluded, an agent of unknown type counts as excluded, and so does one started by an
+  and `agent-<logged ID>`. A logged type without its plugin also matches an excluded `plugin:name`. While any agent is excluded, an agent of unknown type counts as excluded, and so does one started by an
   excluded agent or whose parent can't be found. The `agent-N` of the data is not a logged ID.
 - `trace.exclude.projects` holds full folder paths (`/…` or `~/…`, no `*`) and includes their worktrees. While any
   project is excluded, a session whose folder is gone counts as excluded, unless the folder was in a repo that still

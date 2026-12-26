@@ -43,7 +43,7 @@ A wait for your permission is inside the tool's time, because the log does not m
 
 ### Your rules
 
-Claude Code's permission rules, `trace.exclude` and `trace.names` are followed. Since no file name or content is shown, `read.denyGlobs` changes nothing on screen except that names are not read from a folder or file it covers. `read.transcripts: "off"` makes `trace` refuse; `redacted` and `full` show the same facts. A log that is excluded or denied is not opened. The rules are checked again before every answer: when limits or names changed, the held facts are dropped before the session is read again. When the session may no longer be shown (excluded, blocked, settings unusable, `read.transcripts: "off"`, the `config.jsonc` in use removed), the facts go and a fixed sentence says why. When only a log or file can't be read, the last facts stay on show. The terminal gets one line with an error code, never log text or a path.
+Claude Code's permission rules, `trace.exclude` and `trace.names` are followed. Since no file name or content is shown, `read.denyGlobs` changes nothing on screen except that names are not read from a folder or file it covers. `read.transcripts: "off"` makes `trace` refuse; `redacted` and `full` show the same facts. A log that is excluded or denied is not opened. Your rules must allow it under every name: the path it was given by, its path as named below Claude Code's folder, and its real path. The rules are checked again before every answer: when limits or names changed, the held facts are dropped before the session is read again. When the session may no longer be shown (excluded, blocked, settings unusable, `read.transcripts: "off"`, the `config.jsonc` in use removed), the facts go and a fixed sentence says why. When only a log or file can't be read, the last facts stay on show. The terminal gets one line with an error code, never log text or a path.
 
 ### Deny-read globs
 
@@ -64,9 +64,9 @@ A linked home folder or a linked Claude Code folder does not get round a rule: b
 - spaces at the start or end of a pattern are not trimmed: they are part of it
 - a quoted path with parentheses in a shell command, such as `cat 'app/(auth)/page.tsx'`, is cut at the parentheses: it can miss a rule that names the file, and `app/**` too. A rule that names the folder above them itself (`**/app`) covers it
 
-## Scrubbing
+## What is stored and what is sent
 
-The pane also follows the permission rules of the running session, and keeps their deny and ask rules about files in the data folder (mode 0600), so that New terminal and `trace` follow them too.
+The pane also follows the permission rules of the running session, and keeps their deny and ask rules about files, and the added folders, in the data folder (`data/limits/`, mode 0600, see [data files](configuration.md#data-files)), so that New terminal and `trace` follow them too. If that file is there but damaged, the session is not shown until `/metamorph` in that session saves the rules again.
 
 **Writes nothing else.** `trace` writes nothing to disk. Facts are held in memory and are gone when the command or pane closes.
 
