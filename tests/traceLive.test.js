@@ -505,6 +505,8 @@ test("with nothing held, each thrown away result in a row is waited for longer: 
                 await later(200);
                 assert.equal(count.builds, before + 1, `after ${pause}`);
                 assert.equal(live.snapshot(), null);
+                // Numbers a thrown away result has used would leave gaps that tell of what may not be shown.
+                assert.notEqual(world.made.at(-1).numbers, world.made.at(-2).numbers);
             }
         };
         await drop();

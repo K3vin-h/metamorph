@@ -95,6 +95,8 @@ async function followTrace(file, build, { stillAllowed = (snapshot) => facts.sti
     function discard(took) {
         const usual = pauseAfter(took);
         next = now() + (held ? usual : Math.min(usual, MIN_PAUSE_MS * 2 ** discards++));
+        if (!held)
+            numbers = facts.newNumbers(); // those the thrown away result used would leave gaps
     }
 
     async function rebuild(found) {

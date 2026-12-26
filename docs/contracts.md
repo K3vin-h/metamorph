@@ -23,7 +23,7 @@ one snapshot.
 | Time, commands, names | `dist/trace/{time,commands,names}.js` |
 | Limits | `dist/trace/{limits,limitSources,rules,excludeConfig}.js` |
 | Server and page | `dist/trace/{cli,server,live}.js`, `dist/trace/public/*` |
-| Drawing rules and words, shared by Node and the page | `dist/chip/{flame,layout,pattern,words}.js` |
+| Drawing rules and words, shared by Node and the page | `dist/chip/{flame,layout,pattern,words,sessions}.js` |
 | Pane and terminal | `hooks/register.tsx`, `dist/chip/{session,scene,terminal,flameCells,cells,picture}.js`, `types/index.d.ts` |
 | Made-up sessions | `dist/chip/demo.json`, `tests/fixtures/flame-{1,60}.json`, `scripts/serve-sample.mjs` |
 
@@ -858,7 +858,7 @@ four lines. No line leaves the rectangle. The number of lines only fills the spa
 ## 7. The server
 
 ```js
-startServer(live, { port }) -> { address, port, token, url, close }
+startServer(live, { port, other = null }) -> { address, port, token, url, close }     // other: the live of a second session
 followTrace(file, build, { stillAllowed, watch, now, wall, log }) -> live
 live = { snapshot(), check(), poll(), revision(), idle() }
 build({ revision, numbers }) -> Promise<Snapshot>
@@ -867,10 +867,11 @@ check() -> null | { status, error }          // null: the snapshot may be answer
 
 | Route (GET) | `data` |
 |---|---|
-| `/api/ping` | `{ revision, reason, retrying }`, see below |
+| `/api/ping` | `{ revision, reason, retrying, other }`, see below. `other`: null, or the same three keys for the second session |
 | `/api/overview` | `Overview` |
 | `/api/flame` | `Flame` |
 | `/api/agents/main/trace`, `/api/agents/agent-N/trace` (N: 1 to 6 digits) | `Trace`. Found by comparing ids among the snapshot's traces; never made into a path |
+| `/api/other/overview` | The second session's `Overview`; 404 without a second session. No other route gives anything of it |
 | `/` and the files below | no token needed |
 
 Answers stay `{ success: true, data }` and `{ success: false, error }`. `revision` is inside `data`, so nothing wraps it. Host
@@ -937,8 +938,12 @@ subagent log is a reason to rebuild, not a change of limits. A change of setting
 6. **On a new revision the selection goes through `carry` (9)** with the old and the new data, before anything is drawn. What was open stays open under its new
    number, or the page goes up one level and says `What you opened is no longer in the session.` In Steps and Timeline the new trace is fetched first.
 
-**Files served:** `/` (`index.html`), `/style.css`, `/api.js`, `/motion.js`, `/info.js`, `/chip.js`, `/timeline.js`, `/steps.js`,
-`/app.js`, and `/chip/flame.js`, `/chip/words.js`, `/chip/layout.js`, `/chip/pattern.js`. The page loads the four `/chip/` ones first.
+**A second session** (`trace <session> [<other session>]`) has a `live` of its own: its own log, limits, exclusions, names, numbers and revisions, made from its own folders.
+The two share only the check of metamorph's settings. The same log twice is refused (`Pass two different sessions.`). `other.check()` runs before each of its answers, and they pass
+`checkFacts` with its own names. A fault or a refusal of one takes nothing from the other's answers. Two revisions of different sessions are never compared.
+
+**Files served:** `/` (`index.html`), `/style.css`, `/api.js`, `/motion.js`, `/info.js`, `/chip.js`, `/timeline.js`, `/steps.js`, `/compare.js`,
+`/app.js`, and `/chip/flame.js`, `/chip/words.js`, `/chip/sessions.js`, `/chip/layout.js`, `/chip/pattern.js`. The page loads the five `/chip/` ones first.
 
 ---
 
@@ -1045,7 +1050,10 @@ buildSnapshot(file, projects, { ..., live, held, have }) -> Snapshot | { revisio
 - **After a change of session** (`/clear`, `/resume`): before each read the pane asks for the log's path. When it is not the path of the wish, or of the
   last read, the `Held` and every kept answer are dropped and the drawing is cleared. The drawing that follows asks for all agents of the new session, at
   the size of Agents, so it is read once.
-- **A missing path** keeps the drawing. The same is asked again at the timer's pace, and the old facts go at the third timed ask without a path.
+- **A missing path** keeps the drawing for a moment only: the same is asked again at the timer's pace, and the old facts go once two such intervals
+  (10 s each while running, else 60 s) have passed since the first ask that found no path, whoever asks and however often; after "Read again" they go
+  at once. The pane then says why, and reads the session again from all agents when the path is back.
+- On `session.end` with reason `clear` or `resume` the pane looks again 1 s later.
 - **Rules stay with their session:** the path is asked for again after the live rules are read. When it changed, nothing is run, so the rules are neither
   used nor saved for another session.
 - `i` shows the notices.
@@ -1073,7 +1081,7 @@ clears the screen first. With `--demo`, `build` returns the made-up snapshot and
 
 ## 9. Words and sentences
 
-One file, `dist/chip/words.js`, pure, `globalThis.metamorphWords`. **Every sentence, label and duration of the page, the pane and the
+`dist/chip/words.js`, pure, `globalThis.metamorphWords`; `compareOf` is in `dist/chip/sessions.js`, `globalThis.metamorphSessions`, loaded after it. **Every sentence, label and duration of the page, the pane and the
 terminal comes from here.** Views add none, except key names and the words of their own controls (Play, Stop, All, Failed, "thinking",
 "using tools", "failed").
 
@@ -1084,6 +1092,9 @@ meaning(trace, n, overview) -> [string]            // 1 or 2 sentences
 bits(trace, n) -> [{ label, value }]               // the small line
 links(trace, n, overview) -> [{ label, go: State }]
 carry(state, old, fresh) -> { state, isGone }        // old, fresh: { overview, flame, trace }
+sharedEdits(overview) -> [{ file, by: [{ agent, read, edited, first }] }]
+sharedPart(overview, part) -> "" | "files" | "files/N" | null
+compareOf(a, b) -> { title, sub, heads: [h, h], groups: [{ label, rows: [{ key, label, values: [v, v], bad: [bool, bool] }] }], notes }
 partsOf(row) -> [Part6]                            // for partsChip
 Part6 = { key, name, value, kind, isBad, isEmpty }
 detailsOf({ overview, flame, trace, line, box, most }, state) -> Details
@@ -1107,7 +1118,8 @@ show only step numbers and times). `InfoRow.key` equals the `Block`, `Box` or pa
 |---|---|---|---|---|---|
 | `cells` | `rails` | `lines` | `frames` | `cells` | `lines` |
 
-Also exported, for the views: `status`, `info`, `turn`, `barLine`, `atWork`, `tip`, `lengthOf`, `isFailed`, `GONE`, `SAYS`, `WAITING`, `many`, `percent`, `PAGE`, `cutName`, `nameParts`.
+Also exported, for the views: `status`, `info`, `turn`, `barLine`, `atWork`, `tip`, `lengthOf`, `isFailed`, `GONE`, `SAYS`, `WAITING`, `many`, `percent`, `PAGE`, `cutName`, `nameParts`, `callsOf`,
+`failedOf`, `apiOf`, `unknownOf`, `counted`, `isPartly`, `SOME`.
 
 `PAGE` is 8, the rows of a page. `nameParts(text)` gives `[name, number]`: the number is the ` 1`, ` ×3` or ` 1, step 4` at the end that tells
 one name from another, or `""`. `cutName(text, max)` cuts a name to `max` letters and keeps the number: `general-p.. 1`. The pane has its own copy.
@@ -1212,6 +1224,8 @@ in the numbers only when above 0). A row or box with either is `bad`, and the fi
 | Skills | `Skills`; `Used by main.` | `skills used` | name; `3 times`; `first in step 2`; that step |
 | Errors | `Errors`; `Calls of main that failed.` (with an API error: `Failed calls and API errors of main.`) | `failed` (calls), `of all calls` (percent; left out with no calls), `API errors` | `Step 9`; `Bash failed` or `API error`; `at 52 min`; that step |
 | Checks | `Checks`; `Tests, builds and lint runs by main.` | `passed`, `failed`, `result unknown` when above 0 | `Step 9`; `test failed`; `at 52 min`; that step |
+| Shared files (Agents, `agent` null, `part` `files`) | `Files edited by more than one agent`; `Whether the edits got in each other's way isn't known.` | `files` | `file 12`; `main 3 times, Explore 2 once` (more than 3 agents: `5 agents, 9 edits`); none; `files/12`. Back: `All agents` |
+| One shared file (`files/12`) | `file 12`; `Edited by 2 agents.` | `edits`, `agents` | agent id; `read twice, edited once`; `first in step 14`; that step. Back: `Files edited by more than one agent` |
 | Flame, nothing chosen | `Flame graph`; `Where the time went. Wider means longer.` (tokens: `Where the tokens went. Wider means more.`) | time: `of work`, `of clock time`, `waiting for you`, and `unknown` when above 0. Tokens: new tokens, `read from cache` | the root's children, then its `tools` (`all agents`; `all/Bash`); `15 min, 11%`; that box |
 | A box in Flame | its label; one sentence, below | its amount, `of all work` (percent), `tool calls` or `replies`, `failed`, `API errors` | an agent or group: its parts and members. A tool or model: its steps, largest `own` first; bar = `own`; `1.3 min, failed`; that step. With steps of several agents the label is `Explore 2, step 5` |
 | Timeline | `Timeline`; `Agents worked for 1 h 14 min and waited 3 h 5 min for you.` (clock time; the second half only when above 0) | none | none |
@@ -1232,6 +1246,19 @@ in the numbers only when above 0). A row or box with either is `bad`, and the fi
   agents ran at once.` (when it is). `Background time isn't counted.` (`background` above 0; All agents and Flame). `Without 2 hidden agents.`
   (`hidden` above 0; All agents and Flame). `The list may be incomplete.` (Files with an `inferred` entry). `File names stay hidden while metamorph
   shows facts only.` (Files).
+- **Files edited by more than one agent.** `sharedEdits`: files with a successful edit (`edited` above 0) in two or more rows of `overview.agents`; `by` holds those
+  rows in row order; most agents first, then most edits, then number. Rows with `files` null are skipped. `sharedPart`: the part as it can be shown now: itself, `files` when
+  file N is no longer shared, `""` when none is; null for any other part. All agents, with nothing open, has one `more` link, `2 files edited by more than one agent`
+  (`1 file …`), only when there is one. In an agent's Files part, a file it edited that others edited too gets `, also edited by Explore 2` (more than two others: `4 agents`).
+  Notes on both file pages: `File names stay hidden while metamorph shows facts only.`, `Edits made by commands aren't seen.`, `Without 2 hidden agents.`, `Some unknown.`
+  It never says more than that several agents edited a file. `carry`: `files/12` stays while file 12 is shared, else it goes up as `sharedPart` says, with `isGone`.
+- **Two sessions (`compareOf`).** Two overviews, or null for a side that isn't there (its cells read `unknown`). Title `Two sessions`; sentence `The same facts for both, side by
+  side.` Heads: `1` or `2`, the ID's first 8 letters (else `first session`, `second session`), `first seen 25 Dec 14:05` in local time (left out when unknown), `running`.
+  Groups: **Agents**; **Time** (of work, of clock time, waiting for you, unknown only when above 0 in one; a known 0 is `none`; waiting never says "at least"); **Tokens** (new
+  input, written to cache, written by the model, read from cache); **Errors** (tool calls; failed calls, with `, 4% of its calls` only when all calls and failures are known, or
+  `0, 2 unknown`; API errors); **Agents by type** (main first, then by work in both together, then name; `6, 41 min`; agents without a type as `type not shown`; at most 8 rows).
+  Failed calls and API errors above 0 are `bad`. Notes: `Session 2: Without 2 hidden agents.`, `Session 1: Background time isn't counted.`, `Session 2: Some unknown.`; then `and 4
+  more types` and `Agents whose type isn't shown may be of different types.` **Nothing ranks one session over the other,** and file numbers are never compared.
 - **Shown names only:** labels say `Explore 1` or `custom agent 2`, never `agent-3` (1).
 - **The "i"** appears when `notices` has an entry or `hidden` is above 0. It lists the notices, then `2 agents are hidden by your settings.`
 - **Status in the nav bar:** `running, 8 agents` or `not running, 8 agents`.
