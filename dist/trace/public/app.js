@@ -27,6 +27,8 @@
             return s.agent || "main";
         return s.view === "timeline" ? (s.part ? s.part.slice(0, s.part.lastIndexOf("@")) : null) : s.view === "agents" ? s.agent : null;
     }
+    // Whether something on the screen comes from those steps. An agent's own page needs them only for what comes next.
+    const showsSteps = (s) => s.view === "steps" || (s.part !== "" && (s.view === "timeline" || s.part === "Tools"));
     // Everything words.js and the views need. Boxes and lines are made from one snapshot only.
     const dataOf = (s, facts, trace) => ({ ...facts, trace: trace || null, most: page.MOST,
         box: s.view === "flame" ? flameApi.totalsOf(facts.flame, facts.overview, s.measure, { width: WEB.w }) : null,
@@ -68,21 +70,24 @@
     }
 
     // The focus stays on the same thing, or goes to what was left, what is open now, or the first of its kind.
-    function keepFocus(key) {
-        const main = byId("main");
-        if (!key || main.contains(document.activeElement))
+    function keepFocus(key, isQuiet) {
+        const main = byId("main"), isStaying = (node) => main.contains(node) && !node.closest("[inert]");
+        if (!key || isStaying(document.activeElement))
             return;
-        const kind = key.split(" ")[0], nodes = [...main.querySelectorAll("[data-key]")];
-        const alike = nodes.filter((n) => n.dataset.key.split(" ")[0] === kind);
+        const kindOf = (node) => node.dataset.key.split(" ")[0];
+        const kind = key.split(" ")[0], nodes = [...main.querySelectorAll("[data-key]")].filter(isStaying);
+        const alike = nodes.filter((n) => kindOf(n) === kind);
         const left = before && (before.part || before.agent);
         const node = nodes.find((n) => n.dataset.key === key) || alike.find((n) => n.dataset.key === `${kind} ${left}`)
             || alike.find((n) => n.getAttribute("aria-current") === "true" || n.getAttribute("aria-expanded") === "true") || alike[0]
-            || nodes.find((n) => n.dataset.key === `row ${left}`) || nodes[0];
+            || nodes.find((n) => n.dataset.key === `row ${left}`) || nodes.find((n) => kindOf(n) === "row") || nodes[0];
         node?.focus({ preventScroll: true });
+        if (node && !isQuiet && byId("info").contains(node))
+            node.scrollIntoView({ block: "nearest" }); // such as in the long list of agents
     }
 
     let before = null; // the state on the screen before this one
-    function draw({ isQuiet = false } = {}) {
+    function draw({ isQuiet = false, isByKey = false } = {}) {
         const { view } = state, main = byId("main"), active = document.activeElement;
         const key = active && main.contains(active) ? active.dataset.key : null;
         before = drawn;
@@ -99,23 +104,26 @@
         isFirst = false;
         const run = { timeline: page.drawTimeline, steps: page.drawSteps }[view] || page.drawChip;
         const paint = () => run(dataOf(state, held, traces[needOf(state)]), state, how);
-        if (isQuiet)
-            motion.quietly(paint);
+        if (isQuiet || isByKey)
+            motion.still(paint);
         else
             paint();
-        keepFocus(key);
+        keepFocus(key, isQuiet);
+    }
+
+    function hideAll() {
+        for (const hide of [page.hideChip, page.hideTimeline, page.hideSteps])
+            hide(true);
     }
 
     // Nothing may stay on show: no fact, no held answer, no word for screen readers.
     function refuse(sentence) {
         held = drawn = null;
         traces = {};
-        clicks++;
         state = { ...START, view: state.view, measure: state.measure };
         drop("overview", "flame", "trace", "next");
         tell("gone", "");
-        for (const hide of [page.hideChip, page.hideTimeline, page.hideSteps])
-            hide(true);
+        hideAll();
         byId("main").classList.remove("wide", "slim");
         byId("info").replaceChildren(el("p", "sub", sentence));
         drawHeader();
@@ -124,11 +132,13 @@
 
     // ---- the server ----
 
-    // One agent's steps. "newer": the session went on, so everything is asked for again.
+    // One agent's steps. "newer": the session went on, so everything is asked for again. undefined: nobody wants them now.
     async function traceAt(slot, id, revision) {
         for (let i = 0; i < TRIES; i++) {
             const trace = await ask(slot, `/api/agents/${id}/trace`);
-            if (!trace || trace.agent !== id)
+            if (!trace)
+                return undefined;
+            if (trace.agent !== id)
                 return null;
             if (trace.revision >= revision)
                 return trace.revision === revision ? trace : "newer";
@@ -144,7 +154,7 @@
             if (!trace || !held || held.overview.revision !== revision || needOf(state) !== id)
                 return;
             traces[id] = trace;
-            if (drawn === state)
+            if (drawn === state && showsSteps(state))
                 draw({ isQuiet: true });
         }
         catch (err) {
@@ -154,9 +164,11 @@
     function failed(err) {
         if (err.status === 403 || err.status === 409)
             refuse(err.message);
+        else if (err.status === 401) // the command was started again; the line above the page says so
+            refuse("");
         else if (!(err.status >= 0))
             throw err;
-        else if (!held && err.status > 401) // the line above the page says the rest
+        else if (!held && err.status) // the line above the page says the rest
             byId("info").replaceChildren(el("p", "sub", SAYS.trouble));
     }
 
@@ -223,20 +235,31 @@
         page.brighten(grown);
     }
 
+    // Steps the server doesn't have, or can't give now. A refusal or a lost connection goes on.
+    function missing(err) {
+        if (err.status !== 404 && err.status !== 500)
+            throw err;
+        return null;
+    }
+
     async function load(revision) {
         try {
             for (let i = 0; i < TRIES; i++) {
+                await motion.zoomed();
                 const fresh = await pair();
                 if (!fresh)
                     return;
                 // A click may change what is wanted while the steps are on their way.
                 let trace = null, id;
-                for (let k = 0; k < TRIES && (id = needOf(carried(fresh, null).state)) && trace?.agent !== id && trace !== "newer"; k++)
-                    trace = await traceAt("next", id, fresh.overview.revision);
+                for (let k = 0; k < TRIES && (id = needOf(carried(fresh, null).state)) && trace?.agent !== id && trace !== "newer"; k++) {
+                    trace = await traceAt("next", id, fresh.overview.revision).catch(missing);
+                    if (trace === undefined)
+                        return; // what was held was taken away meanwhile
+                }
                 if (trace === "newer")
                     continue;
-                if (!id || trace && trace.agent === id)
-                    install(fresh, trace);
+                // Without its steps the rest is still true. An open step can't be found again then, and is said to be gone.
+                install(fresh, trace && trace.agent === id ? trace : null);
                 return;
             }
         }
@@ -286,18 +309,20 @@
             state = { ...START, view: next.view, measure: next.measure };
             return underline();
         }
+        if (next.view !== "steps")
+            next.step = 0;
         if (next.view === "flame")
             settleFlame(next);
         state = next;
-        const mine = ++clicks, id = needOf(state);
+        const mine = ++clicks, id = needOf(state), isByKey = motion.isByKey();
         if (id && !traces[id]) {
             const loading = loadTrace(id);
-            if (state.view === "steps" || state.part)
+            if (showsSteps(state))
                 await Promise.race([loading, new Promise((resolve) => setTimeout(resolve, WAIT_MS))]);
             if (mine !== clicks || !held)
                 return;
         }
-        draw();
+        draw({ isByKey });
     };
     // A box chooses its agent for the other views too. A box that the other measure doesn't have gives way to its owner.
     function settleFlame(next) {
@@ -336,6 +361,7 @@
         }, 120);
     });
 
+    hideAll(); // until the first answer
     underline();
     if (token) {
         refresh();

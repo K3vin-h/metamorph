@@ -44,9 +44,9 @@
         return el("div", `rows${kind}${rows.length > PAGE ? " long" : ""}`, ...rows.map((r) => rowNode(r, isShare)));
     }
 
-    // The rows, then the ways to more of them, then one small note.
+    // The rows, then the ways to more of them, then one small note. "Next" and "Previous" keep the focus while paging.
     const listNodes = (d) => [rowsNode(d.rows),
-        d.more.length ? el("div", "more", ...d.more.map((m) => press("note", `more ${m.label}`, () => page.go(m.go), m.label))) : null,
+        d.more.length ? el("div", "more", ...d.more.map((m) => press("note", m.label.split(" ")[0], () => page.go(m.go), m.label))) : null,
         d.note ? el("p", "note", d.note) : null];
 
     const backNode = (back) => back ? press("back", "back", () => page.go(back.go), `‹ ${back.label}`) : el("div", "back", SAYS.session);

@@ -8,6 +8,7 @@
     const layout = globalThis.metamorphLayout, { linesOf } = globalThis.metamorphPattern;
     const { WEB } = layout, MOST = layout.most(WEB);
     const INK = { name: "#fff", value: "#9a9ca4", bad: "#ff8a7a" };
+    const ZOOM_MS = 280;
     const FIRST_MS = 420, FIRST_ALL_MS = 1000; // the first load: each block, and all of them
 
     let count = 0; // drawings so far, for ids that never meet
@@ -121,7 +122,9 @@
     const small = (b) => `translate(${b.x / 4}%,${b.y / 4}%) scale(${b.w / 400},${b.h / 400})`;
     const large = (b) => `scale(${400 / b.w},${400 / b.h}) translate(${-b.x / 4}%,${-b.y / 4}%)`;
 
+    // On its way out it can't be clicked and holds no focus.
     function leave(node, transform, duration, easing) {
+        node.inert = true;
         const going = motion.move(node, { opacity: 1, transform: "none" }, { opacity: 0, transform }, duration, { easing, fill: "both" });
         if (going)
             going.onfinish = () => node.remove();
@@ -164,8 +167,9 @@
         }
         old.layer.names.setAttribute("visibility", "hidden"); // Stretched letters look broken.
         const grow = { easing: motion.IN_OUT };
-        motion.move(layer.node, { opacity: 0, transform: (isInto ? small : large)(block) }, { opacity: 1, transform: "none" }, 280, grow);
-        leave(old.layer.node, (isInto ? large : small)(block), 280, motion.IN_OUT);
+        motion.zooms(ZOOM_MS);
+        motion.move(layer.node, { opacity: 0, transform: (isInto ? small : large)(block) }, { opacity: 1, transform: "none" }, ZOOM_MS, grow);
+        leave(old.layer.node, (isInto ? large : small)(block), ZOOM_MS, motion.IN_OUT);
         return true;
     }
 

@@ -14,6 +14,7 @@
     const box = el("div", "", el("div", "tools", filters, el("span", "end", who)), strip, list);
     byId("stage").append(box);
     let offered = ""; // the agents in `who`
+    let shown = null; // { trace, only, step, opened, rows, pieces }: the list on the screen, and what is open in it
 
     function drawPicker({ overview }, state, hasFailed) {
         const names = JSON.stringify(overview.agents.map((a) => [a.id, a.name]));
@@ -36,20 +37,23 @@
     }
 
     // The whole run as one line: a piece per step, as wide as it took. The list says the same in words.
-    function drawStrip(steps, state) {
+    function drawStrip(steps) {
         const timed = steps.filter((s) => s.ms > 0 && !words.WAITING.includes(s.tool));
         const sum = timed.reduce((all, s) => all + s.ms, 0), width = byId("stage").clientWidth;
         let x = 0;
+        const pieces = new Map();
         strip.hidden = !timed.length;
         strip.replaceChildren(svg("svg", { width, height: HIGH, viewBox: `0 0 ${width} ${HIGH}`, "aria-hidden": "true" }, ...timed.map((s) => {
-            const w = Math.max(1.5, s.ms / sum * width - 2), high = s.n === state.step ? 4 : 2;
+            const w = Math.max(1.5, s.ms / sum * width - 2);
             const color = words.isFailed(s) ? "fail" : s.type === "reply" ? "think" : "work";
-            const piece = svg("g", { class: "piece" }, svg("rect", { class: "hold", x: x.toFixed(2), y: 0, width: w.toFixed(2), height: HIGH }),
-                svg("rect", { class: `l ${color}`, x: x.toFixed(2), y: 9 - high / 2, width: w.toFixed(2), height: high }));
+            const line = svg("rect", { class: `l ${color}`, x: x.toFixed(2), y: 8, width: w.toFixed(2), height: 2 });
+            const piece = svg("g", { class: "piece" }, svg("rect", { class: "hold", x: x.toFixed(2), y: 0, width: w.toFixed(2), height: HIGH }), line);
+            pieces.set(s.n, line);
             piece.onclick = () => page.go({ step: s.n, only: "", at: 0 });
             x += s.ms / sum * width;
             return piece;
         })));
+        return pieces;
     }
 
     function openStep({ trace, overview }, n) {
@@ -58,28 +62,48 @@
             ...words.links(trace, n, overview).map((link) => press("", `link ${link.label}`, () => page.go(link.go), link.label))));
     }
 
-    function drawSteps(data, state, { isEntry, isQuiet }) {
-        const { overview, trace } = data;
-        const details = words.detailsOf(data, state);
+    // Everything but the open step.
+    function drawList(data, state, isQuiet) {
+        const { trace } = data, details = words.detailsOf(data, state), steps = trace && trace.steps || [];
         page.drawInfo(details, { isWide: true, isQuiet });
-        const steps = trace && trace.steps || [];
         drawPicker(data, state, steps.some(words.isFailed));
-        drawStrip(steps, state);
-
-        let turn = 0, opened = null, mine = null;
+        shown = { trace, only: state.only, step: 0, opened: null, rows: new Map(), pieces: drawStrip(steps) };
+        let turn = 0;
         const byNumber = new Map(steps.map((s) => [String(s.n), s]));
         list.replaceChildren(...details.rows.flatMap((row) => {
-            const step = byNumber.get(row.label), isOpen = Boolean(step) && step.n === state.step, nodes = [];
+            const step = byNumber.get(row.label), n = Number(row.label), nodes = [];
             if (step && !state.only && step.turn !== turn)
                 nodes.push(el("div", "turn", words.turn(turn = step.turn)));
-            const node = press("s", `row ${row.key}`, () => page.go(row.go), el("span", "q", row.label),
+            const node = press("s", `row ${row.key}`, () => page.go({ step: shown.step === n ? 0 : n }), el("span", "q", row.label),
                 el("span", row.tone === "bad" ? "bad" : "", row.text), el("span", "n", row.end));
-            node.setAttribute("aria-expanded", String(isOpen));
+            node.setAttribute("aria-expanded", "false");
+            shown.rows.set(n, node);
             nodes.push(node);
-            if (isOpen)
-                nodes.push(opened = openStep(data, step.n)), mine = node;
             return nodes;
         }));
+    }
+
+    // Closes the open step and opens another: only these two rows change.
+    function openRow(data, step) {
+        const mark = (n, isOpen) => {
+            shown.rows.get(n)?.setAttribute("aria-expanded", String(isOpen));
+            const line = shown.pieces.get(n);
+            line?.setAttribute("y", isOpen ? 7 : 8);
+            line?.setAttribute("height", isOpen ? 4 : 2);
+        };
+        mark(shown.step, false);
+        shown.opened?.remove();
+        const mine = data.trace && shown.rows.get(step) || null;
+        Object.assign(shown, { step, opened: mine && openStep(data, step) });
+        mark(step, true);
+        mine?.after(shown.opened);
+        return mine;
+    }
+
+    function drawSteps(data, state, { isEntry, isQuiet }) {
+        if (isQuiet || !shown || !data.trace || shown.trace !== data.trace || shown.only !== state.only)
+            drawList(data, state, isQuiet);
+        const mine = openRow(data, state.step), { opened } = shown;
 
         if (isQuiet)
             return;
@@ -106,6 +130,7 @@
         list.replaceChildren();
         who.replaceChildren();
         offered = "";
+        shown = null;
     }
 
     Object.assign(page, { drawSteps, hideSteps });
