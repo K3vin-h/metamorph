@@ -43,6 +43,10 @@ function session(list, extra = {}) {
             const t = tools[s.tool] || (tools[s.tool] = { tool: s.tool, calls: 0, failed: 0, denied: 0, own: 0 });
             t.calls++; t.own += s.own; t.failed += s.failed ? 1 : 0;
         }
+        for (const name of a.lost || []) {
+            const t = tools[name] || (tools[name] = { tool: name, calls: 0, failed: 0, denied: 0, own: 0 });
+            t.calls++; t.missing = true;
+        }
         const id = a.id || "main";
         return {
             id, parentId: id === "main" ? null : a.parent === undefined ? "main" : a.parent,
@@ -304,7 +308,7 @@ function madeUp(seed) {
             return s;
         });
     };
-    const agent = (o) => ({ ...o, segments: segments(), tokens: r() < 0.15 ? null : { input: pick([0, int(50)]), cacheRead: int(999), cacheWrite: pick([0, int(5000)]), output: pick([0, int(900)]) }, errors: int(3), missing: r() < 0.1 });
+    const agent = (o) => ({ ...o, lost: r() < 0.2 ? [pick(["Bash", "Read", "Grep", "Agent"])] : [], time: r() < 0.08 ? null : undefined, segments: segments(), tokens: r() < 0.15 ? null : { input: pick([0, int(50)]), cacheRead: int(999), cacheWrite: pick([0, int(5000)]), output: pick([0, int(900)]) }, errors: int(3), missing: r() < 0.1 });
     const list = [agent({})];
     for (let i = 1; i <= count; i++) {
         const lost = r() < 0.08;
@@ -369,7 +373,8 @@ test("2,000 made-up sessions keep the rules", () => {
                     }
                 }
                 if (measure === "time") {
-                    for (const t of root.tools) assert.strictEqual(t.value, sum(t.steps, (x) => x.own) + sum(s.flame.agents.flatMap((a) => a.segments || []).filter((x) => x.n === null && (x.tool || (x.doing === "model" ? "model" : null)) === t.label), (x) => x.own), why);
+                    for (const t of root.tools) assert.strictEqual(t.value || 0, sum(t.steps, (x) => x.own) + sum(s.flame.agents.filter((a, i) => rows[i].time).flatMap((a) => a.segments || []).filter((x) => x.n === null && (x.tool || (x.doing === "model" ? "model" : null)) === t.label), (x) => x.own), why);
+                    assert.ok(root.tools.every((t) => t.value !== null || t.missing), why);
                     assert.strictEqual(sum(root.tools, (t) => t.value), root.value || 0, why);
                 }
                 // The same session again, one agent more and other values: keys that stay mean the same agents.
@@ -396,4 +401,66 @@ test("2,000 made-up sessions keep the rules", () => {
             }
         });
     }
+});
+
+test("a tool with a lost call is not complete, and one with only lost calls still has a box", () => {
+    const s = session([{ segments: [model(0, 1000), tool("Bash", 1000, 4000, { n: 2 })], missing: true, lost: ["Bash", "Read", "Agent"] }]);
+    const root = totalsOf(s.flame, s.overview, "time");
+    const [main] = root.children;
+    assert.deepStrictEqual(main.children.map((b) => [b.label, b.value, b.state, b.missing, b.calls]),
+        [["model", 1000, "known", false, 2], ["Bash", 4000, "known", true, 2], ["Read", null, "unknown", true, 1]]);
+    assert.deepStrictEqual(root.tools.map((b) => [b.label, b.value, b.missing]), [["Bash", 4000, true], ["model", 1000, false], ["Read", null, true]]);
+    assert.strictEqual(root.value, 5000);
+    assert.deepStrictEqual(agentsOf(s.flame, s.overview)[0].parts.map((p) => [p.label, p.value, p.missing]), [["model", 1000, false], ["Bash", 4000, true]]);
+    const drawn = totalsOf(s.flame, s.overview, "time", { width: 400 });
+    assert.strictEqual(sum(drawn.children[0].children, (b) => b.w), drawn.children[0].w);
+});
+
+test("a joined bar says how much work is in it, not how long it spans", () => {
+    const s = session([{ segments: Array.from({ length: 200 }, (_, i) => model(i * 3605000, 5000, { n: i + 1 })) }]);
+    const line = inOrder(s.flame, s.overview, { width: 400, smallest: 3, gap: 40 });
+    const { bars } = line.rows[0];
+    assert.ok(bars.length < 200, "some are joined over waits");
+    assert.strictEqual(sum(bars, (b) => b.own), 1000000);
+    assert.ok(bars.every((b) => b.own === b.segments.length * 5000 && b.ms >= b.own));
+    const both = inOrder(session([{ segments: [tool("Bash", 0, 10000), tool("Read", 0, 4000)] }]).flame,
+        session([{ segments: [tool("Bash", 0, 10000), tool("Read", 0, 4000)] }]).overview, { width: 400, smallest: 3, gap: 40 });
+    assert.deepStrictEqual(both.rows[0].bars.map((b) => b.own), [10000, 4000]);
+});
+
+test("waits together take at most half the width", () => {
+    const s = session([{ segments: [0, 1, 2, 3].map((i) => model(i * 101000, 1000)) }]);
+    const line = inOrder(s.flame, s.overview, { width: 100, smallest: 1, gap: 40 });
+    assert.strictEqual(line.waits.length, 3);
+    assert.strictEqual(Math.round(sum(line.waits, (w) => w.w)), 50);
+});
+
+test("a small box counts tool calls, not replies", () => {
+    const s = session([{ segments: [model(0, 100000, { n: 1 }), tool("Bash", 100000, 100, { n: 2 }), tool("Read", 100100, 100, { n: 3 })] }]);
+    const [main] = totalsOf(s.flame, s.overview, "time", { width: 100 }).children;
+    const thin = totalsOf(session([{ segments: [model(0, 100, { n: 1 }), tool("Bash", 100, 100000, { n: 2 }), tool("Read", 100100, 100, { n: 3 })] }]).flame,
+        session([{ segments: [model(0, 100, { n: 1 }), tool("Bash", 100, 100000, { n: 2 }), tool("Read", 100100, 100, { n: 3 })] }]).overview, "time", { width: 100 }).children[0];
+    assert.deepStrictEqual(main.children.map((b) => [b.label, b.calls]), [["model", 2], ["2 small", 2]]);
+    assert.deepStrictEqual(thin.children.map((b) => [b.label, b.calls]), [["Bash", 1], ["2 small", 1]]);
+});
+
+test("where one block or none fits beside main, one or none is given", () => {
+    const s = session([{}, worker(1, 10, { name: "a" }), worker(2, 20, { name: "b" }), worker(3, 30, { name: "c" })]);
+    assert.deepStrictEqual(agentsOf(s.flame, s.overview, { most: 1 }).map((b) => b.label), ["main", "3 small"]);
+    assert.deepStrictEqual(agentsOf(s.flame, s.overview, { most: 0 }).map((b) => b.label), ["main"]);
+    assert.deepStrictEqual(agentsOf(s.flame, s.overview, { most: 0, only: ["agent-1", "agent-2"] }), []);
+});
+
+test("an agent with unknown time has no parts; its lost tool still shows among all tools", () => {
+    const s = session([{}, worker(1, 0, { segments: [], time: null, lost: ["Read"] })]);
+    const root = totalsOf(s.flame, s.overview, "time");
+    assert.deepStrictEqual([root.children[1].state, root.children[1].children], ["unknown", []]);
+    assert.deepStrictEqual(root.tools.map((b) => [b.label, b.value, b.missing]), [["Read", null, true]]);
+});
+
+test("calls that overlap in one bar count their time once", () => {
+    const s = session([{ segments: [0, 1, 2, 3, 4].map((i) => tool("Bash", i === 4 ? 2000 : 0, 10000, { n: i + 1 })) }]);
+    const bars = inOrder(s.flame, s.overview, { width: 400, smallest: 2, gap: 20 }).rows[0].bars;
+    const shared = bars.find((b) => b.lane === 3);
+    assert.deepStrictEqual([shared.segments, shared.own, shared.ms], [[3, 4], 12000, 12000]);
 });

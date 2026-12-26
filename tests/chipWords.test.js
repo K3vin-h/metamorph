@@ -272,7 +272,7 @@ test("all agents", () => {
     assert.deepStrictEqual(cells(d), ["main | 10 min, 2 failed", "Explore 1 | 1 min", "Explore 2 | 2 min", "Explore 3 | 3 min"]);
     assert.deepStrictEqual([d.rows[1].key, d.rows[1].go.agent, d.rows[0].tone, d.rows[1].tone], ["agent-1", "agent-1", "bad", "plain"]);
     assert.strictEqual(d.rows[0].bar, 0.625);
-    assert.strictEqual(d.note, "Work is longer than clock time because agents ran at once. Background time isn't counted. without 2 hidden agents");
+    assert.strictEqual(d.note, "Without 2 hidden agents. Work is longer than clock time because agents ran at once. Background time isn't counted.");
     const quiet = open({}, session({ time: { work: 5, clock: 5, about: false, missing: false }, hidden: 0, background: 0 }));
     assert.strictEqual(quiet.note, "");
     const lost = session();
@@ -306,7 +306,7 @@ test("tools, context, files and skills", () => {
     const tools = open({ agent: "main", part: "Tools" });
     assert.deepStrictEqual([tools.title, tools.sub, tools.note, tools.back.go.part], ["Tools", "Used by main.", "Bars show the share of the time this agent worked.", ""]);
     assert.deepStrictEqual(nums(tools), ["5 calls", "5 min in tools", "1 failed"]);
-    assert.deepStrictEqual(cells(tools), ["model | 2 replies, 5 min", "Bash | 2 calls, 5 min", "Agent | 3 calls, under 1 s"]);
+    assert.deepStrictEqual(cells(tools), ["model | 2 replies, 5 min", "Bash | 2 calls, 5 min", "Agent | 3 calls"]);
     assert.deepStrictEqual([tools.rows[1].bar, tools.rows[1].go.view, tools.rows[1].go.step, tools.rows[0].go.step], [0.5, "steps", 3, 2]);
     assert.strictEqual(open({ agent: "main", part: "Tools" }, { ...session(), trace: null }).rows[1].go, null);
 
@@ -445,7 +445,7 @@ test("the small sentences of the page", () => {
     assert.deepStrictEqual(words.info({ ...overview, notices: ["A."], hidden: 2 }), ["A.", "2 agents are hidden by your settings."]);
     assert.deepStrictEqual(words.info({ ...overview, hidden: 1 }), ["1 agent is hidden by your settings."]);
     assert.strictEqual(words.turn(2), "Turn 2");
-    const bar = { ms: 480000, doing: "tool", tool: "Bash", calls: 3, failed: 1, start: 3000000, about: false };
+    const bar = { ms: 480000, own: 480000, doing: "tool", tool: "Bash", calls: 3, failed: 1, start: 3000000, about: false };
     assert.strictEqual(words.barLine(bar, "tester"), "tester, 8 min of Bash, 3 calls, 1 failed, from 50 min to 58 min");
     assert.strictEqual(words.barLine({ ...bar, doing: "model", tool: null, calls: 0, failed: 0, about: true, start: 0 }, "main"), "main, about 8 min of thinking, from start to 8 min");
     assert.deepStrictEqual([words.barLine({ ...bar, doing: "both" }, "a"), words.barLine({ ...bar, tool: null }, "a")].map((s) => s.split(", ")[1]), ["8 min of thinking and tools", "8 min of several tools"]);
@@ -559,4 +559,109 @@ test("carry trusts a thing without a time only where it was and still equal", ()
     assert.strictEqual(carry(was({ agent: "agent-1", step: 1 }), old, side(2, [["agent-1", null]], [step(1, { start: null })], [])).isGone, false);
     assert.strictEqual(carry(was({ agent: "agent-1", step: 1 }), old, side(2, [["agent-1", null]], [step(1, { start: null, tool: "Read" })], [])).isGone, true);
     assert.strictEqual(carry(was({ agent: "agent-1" }), old, side(2, [["agent-2", null]], [], [])).isGone, true);
+});
+
+test("no time is worded as a short one", () => {
+    const say = (o) => amount(o);
+    assert.strictEqual(say({ ms: 0, missing: true }), "unknown");
+    assert.strictEqual(say({ ms: 0, about: true, missing: true }), "unknown");
+    assert.deepStrictEqual([say({ ms: 0, about: true }), say({ ms: 500, about: true }), say({ ms: 500, missing: true }), say({ ms: 500, about: true, missing: true })],
+        ["under 1 s", "under 1 s", "under 1 s, some time unknown", "under 1 s, some time unknown"]);
+    assert.deepStrictEqual([say({ ms: 102000, missing: true, isTool: true }), say({ ms: 102000, about: true, missing: true, isTool: true }),
+        say({ ms: 0, missing: true, isTool: true }), say({ ms: 102000, isTool: true })],
+    ["1.7 min, some time unknown", "about 1.7 min, some time unknown", "unknown", "1.7 min"]);
+    const quiet = session({ time: { work: 5000, clock: 5000, waitingForYou: 0, unknown: 0, about: false, missing: false } });
+    assert.deepStrictEqual(open({ view: "flame" }, quiet).nums.map((n) => n.label), ["of work", "of clock time"]);
+    const lost = session();
+    Object.assign(lost.overview.agents[1], { time: { work: 0, about: false, missing: true } });
+    lost.flame.agents[1].segments = [];
+    lost.box = totalsOf(lost.flame, lost.overview, "time");
+    assert.strictEqual(open({ agent: "agent-1" }, lost).nums[0].value, "unknown");
+});
+
+test("a tool with a lost call says so, and a call that waits shows only its number", () => {
+    const data = session();
+    data.overview.agents[0].tools = [{ tool: "Bash", calls: 8, failed: 0, own: 102000, missing: true },
+        { tool: "Read", calls: 1, failed: 0, own: 0, missing: true },
+        ...["Agent", "Task", "AskUserQuestion", "ExitPlanMode"].map((tool) => ({ tool, calls: 3, failed: 0, own: 0, missing: false }))];
+    data.flame.agents[0].segments = [seg("model", 0, 1000, { n: 2 }), seg("tool", 1000, 102000, { tool: "Bash", n: 3 })];
+    data.box = totalsOf(data.flame, data.overview, "time");
+    const rows = open({ agent: "main", part: "Tools" }, data).rows;
+    assert.deepStrictEqual(rows.slice(1).map((r) => r.end),
+        ["8 calls, 1.7 min, some time unknown", "1 call, unknown", "3 calls", "3 calls", "3 calls", "3 calls"]);
+    assert.deepStrictEqual(rows.slice(2).map((r) => r.bar), [null, null, null, null, null]);
+    const bash = open({ view: "flame", part: "main/Bash" }, data);
+    assert.strictEqual(bash.nums[0].value, "1.7 min, some time unknown");
+    const read = open({ view: "flame", part: "main/Read" }, data);
+    assert.deepStrictEqual([read.nums[0].value, read.rows], ["unknown", []]);
+    assert.match(cells(open({ view: "flame" }, data)).find((c) => c.startsWith("Read")), / unknown$/);
+    assert.match(cells(open({ view: "flame" }, data)).find((c) => c.startsWith("Bash")), /1\.7 min, some time unknown, \d+%$/);
+});
+
+test("a joined bar is titled by the work in it", () => {
+    const data = session();
+    data.flame.agents[0].segments = Array.from({ length: 200 }, (_, i) => seg("model", i * 3605000, 5000, { n: i + 1 }));
+    data.line = inOrder(data.flame, data.overview, { width: 400, smallest: 3, gap: 40 });
+    const bar = data.line.rows[0].bars[0];
+    assert.strictEqual(open({ view: "timeline", part: bar.key }, data).title, `main, ${spent(bar.own)} of thinking`);
+    assert.ok(words.barLine(bar, "main").startsWith(`main, ${spent(bar.own)} of thinking, from start to ${spent(bar.ms)}`));
+});
+
+test("a small box says calls only where they apply", () => {
+    const data = session();
+    data.flame.agents[0].segments = [seg("model", 0, 100000, { n: 1 }), seg("tool", 100000, 100, { tool: "Bash", n: 3 }), seg("tool", 100100, 100, { tool: "Read", n: 4 })];
+    data.box = totalsOf(data.flame, data.overview, "time", { width: 100 });
+    const small = data.box.children[0].children.find((b) => b.kind === "small");
+    assert.ok(open({ view: "flame", part: small.key }, data).nums.some((n) => n.label === "tool calls" && n.value !== "unknown"));
+    const many40 = session();
+    many40.overview.agents = [row("main"), ...Array.from({ length: 40 }, (_, i) => row(`agent-${i + 1}`, { name: `w${i}` }))];
+    many40.flame.agents = many40.overview.agents.map((a) => ({ id: a.id, segments: [] }));
+    many40.box = totalsOf(many40.flame, many40.overview, "tokens", { width: 100 });
+    const tokens = open({ view: "flame", part: "all/small", measure: "tokens" }, many40);
+    assert.deepStrictEqual(tokens.nums.map((n) => n.label), ["tokens", "of all tokens"]);
+});
+
+test("every row has its own key", () => {
+    const data = session();
+    Object.assign(data.overview.agents[0], {
+        skills: [{ skill: "name not shown", uses: 1, first: 2 }, { skill: "name not shown", uses: 1, first: 3 }],
+        checks: [{ n: 3, kind: "test", same: 1, ok: true, start: 0 }, { n: 3, kind: "lint", same: 2, ok: true, start: 0 }],
+    });
+    for (const part of ["Skills", "Checks"]) {
+        const keys = open({ agent: "main", part }, data).rows.map((r) => r.key);
+        assert.strictEqual(new Set(keys).size, 2, keys.join());
+    }
+});
+
+test("the notes are sentences, and one token is not two", () => {
+    assert.match(open({}).note, /^Without 2 hidden agents\. /);
+    assert.ok(open({}).note.endsWith("Background time isn't counted."));
+    const data = session();
+    Object.assign(data.overview.agents[0], { context: 1, contexts: [1], tokens: { input: 1, cacheRead: 1, cacheWrite: 0, output: 0 } });
+    assert.deepStrictEqual(open({ agent: "main" }, data).nums[3], { value: "1", label: "new token" });
+    assert.strictEqual(partsOf(data.overview.agents[0])[1].value, "1 token at the end");
+    assert.strictEqual(open({ agent: "main", part: "Context" }, data).rows[0].end, "1 token");
+    data.box = totalsOf(data.flame, data.overview, "tokens");
+    const box = open({ view: "flame", part: "main", measure: "tokens" }, data);
+    assert.strictEqual(box.nums[0].label, "token");
+    assert.match(box.rows[0].end, /^1 token, /);
+});
+
+test("the parts have a short form, and a failure stays in it", () => {
+    const short_ = (o) => partsOf(row("main", o)).map((p) => p.short);
+    assert.deepStrictEqual(short_({
+        tools: [{ tool: "Bash", calls: 24, own: 1 }], files: [{}, {}], skills: [{ skill: "a" }, { skill: "b" }, { skill: "c" }],
+        errors: [{ tool: "Bash" }, { tool: null }], checks: [{ ok: true }, { ok: false }, { ok: false }],
+    }), ["24 calls", "118k", "2 files", "3 skills", "2 failed", "2 failed"]);
+    assert.deepStrictEqual(short_({ tools: null, context: null, requests: null, files: null, skills: null, errors: [{ tool: null }], checks: [{ ok: true }] }),
+        ["unknown", "unknown", "unknown", "unknown", "1 error", "1 of 1"]);
+});
+
+test("a length that isn't known is never what was worked for", () => {
+    const nothing = { work: 0, about: false, missing: true };
+    says("How long Explore 2 worked is unknown.", [step(1, { type: "subagent", tool: "Agent", command: null, agent: "agent-1", ms: 0 })], 1,
+        [row("main"), row("agent-1", { name: "Explore 2", time: nothing })]);
+    const line = (waitingForYou) => open({ view: "timeline" }, session({ time: { work: 0, clock: 0, waitingForYou, about: false, missing: true } })).sub;
+    assert.strictEqual(line(0), "How long the agents worked is unknown.");
+    assert.strictEqual(line(11100000), "How long the agents worked is unknown. They waited 3 h 5 min for you.");
 });

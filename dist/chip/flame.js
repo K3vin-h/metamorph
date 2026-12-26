@@ -8,6 +8,7 @@
     const LINES_ART = ["Read", "Grep", "Glob", "LS", "LSP", "NotebookRead", "WebFetch", "WebSearch", "ToolSearch",
         "ListMcpResourcesTool", "ReadMcpResourceTool"];
     const FRAMES_ART = ["Edit", "MultiEdit", "Write", "NotebookEdit"];
+    const WAITS = ["Agent", "Task", "AskUserQuestion", "ExitPlanMode"]; // no work of their own, so no box
     const TOKEN_PARTS = [["input", "input", "lines"], ["cache write", "cacheWrite", "frames"], ["output", "output", "cells"]];
 
     const spread = (...args) => (globalThis.metamorphLayout || require("./layout.js")).spread(...args);
@@ -25,7 +26,7 @@
     const baseOf = (name) => name.replace(/ \d+$/, "");
     const numberOf = (id) => id === "main" ? 0 : Number(id.slice(id.indexOf("-") + 1));
     const groupKey = (members) => `group:${members.reduce((a, b) => numberOf(b.id) < numberOf(a.id) ? b : a).id}`;
-    const bySize = (a, b) => b.value - a.value || (a.label < b.label ? -1 : a.label > b.label ? 1 : 0);
+    const bySize = (a, b) => (b.value || 0) - (a.value || 0) || (a.label < b.label ? -1 : a.label > b.label ? 1 : 0);
     // Inside a block and a flame box "model" always comes first, as in the sketch.
     const modelFirst = (a, b) => (b.label === "model") - (a.label === "model") || bySize(a, b);
 
@@ -48,14 +49,23 @@
     // "model" and each tool of these members, added together.
     function workByLabel(members) {
         const found = new Map();
+        const partOf = (label) => {
+            if (!found.has(label))
+                found.set(label, { label, value: 0, about: false, missing: false, agents: new Set(), steps: new Map() });
+            return found.get(label);
+        };
         for (const m of members) {
+            // A tool with a lost call is not complete.
+            for (const t of m.row.tools || []) {
+                if (t.missing && !WAITS.includes(t.tool)) {
+                    partOf(t.tool).missing = true;
+                    partOf(t.tool).agents.add(m);
+                }
+            }
             if (m.work === null)
                 continue;
             for (const s of m.segments.filter(isWork)) {
-                const label = labelOf(s);
-                if (!found.has(label))
-                    found.set(label, { label, value: 0, about: false, agents: new Set(), steps: new Map() });
-                const part = found.get(label);
+                const part = partOf(labelOf(s));
                 part.value += s.own;
                 part.about = part.about || s.end !== "known";
                 part.agents.add(m);
@@ -68,7 +78,9 @@
                 part.steps.set(id, step);
             }
         }
-        return [...found.values()].filter((p) => p.value > 0).sort(modelFirst);
+        // null: only lost calls, so nothing of it is known
+        return [...found.values()].filter((p) => p.value > 0 || p.missing)
+            .map((p) => ({ ...p, value: p.value || null })).sort(modelFirst);
     }
 
     // ---- the chip ----
@@ -82,7 +94,9 @@
             failed: known(members.map((m) => m.failed)),
             running: members.some((m) => m.row.status === "running"),
             start: starts.length ? Math.min(...starts) : null,
-            parts: workByLabel(members).map((p) => ({ key: p.label, label: p.label, art: artOf(p.label), value: p.value, share: p.value / value })),
+            parts: workByLabel(members).filter((p) => p.value !== null).map((p) => ({
+                key: p.label, label: p.label, art: artOf(p.label), value: p.value, share: p.value / value, missing: p.missing,
+            })),
         };
     }
 
@@ -113,7 +127,9 @@
         const toBlock = (u) => u.length === 1 ? blockOf(u[0].id, u[0].row.name, u)
             : blockOf(groupKey(u), `${baseOf(u[0].row.name)} ×${u.length}`, u);
         let blocks = units.map(toBlock);
-        if (units.length > most) {
+        if (units.length > most && most < 1)
+            blocks = []; // nothing fits beside main
+        else if (units.length > most) {
             const keep = new Set(blocks.map((b, i) => i).sort((a, b) => (blocks[b].value || 0) - (blocks[a].value || 0) || a - b)
                 .slice(0, Math.max(0, most - 1)));
             const rest = units.filter((u, i) => !keep.has(i)).flat().sort((a, b) => a.index - b.index);
@@ -152,7 +168,7 @@
             const tool = p.label === "model" ? null
                 : [...p.agents].flatMap((m) => (m.row.tools || []).filter((t) => t.tool === p.label));
             return leaf(`${key}/${p.label}`, tool ? "tool" : "model", p.label, {
-                value: p.value, about: p.about, art: artOf(p.label), agents: [...p.agents].map((m) => m.id),
+                value: p.value, about: p.about, missing: p.missing, art: artOf(p.label), agents: [...p.agents].map((m) => m.id),
                 calls: known(tool ? tool.map((t) => t.calls) : [...p.agents].map((m) => m.row.requests)),
                 failed: tool ? known(tool.map((t) => t.failed)) : 0,
                 steps: [...p.steps.values()].sort((a, b) => b.own - a.own || a.index - b.index || a.n - b.n)
@@ -206,7 +222,8 @@
             const key = isGroup ? groupKey(members) : members[0].id;
             const own = known(members.map((m) => isTime ? m.work : m.row.tokens
                 ? total(TOKEN_PARTS.map(([, field]) => m.row.tokens[field])) : null));
-            const parts = own > 0 ? (isTime ? timeParts : tokenParts)(key, members) : [];
+            // Unknown own time: no parts. A known 0 can still hold a tool with only lost calls.
+            const parts = isTime ? own === null ? [] : timeParts(key, members) : own > 0 ? tokenParts(key, members) : [];
             const inner = members.flatMap((m) => under.get(m.id) || []).sort((a, b) => a.index - b.index);
             return filled(key, isGroup ? "group" : "agent",
                 isGroup ? `${baseOf(members[0].row.name)} ×${members.length}` : members[0].row.name, {
@@ -225,9 +242,10 @@
         let small = null;
         const worth = (b) => b.value || 0;
         const pack = () => {
+            const callers = merged.filter((b) => b.kind !== "model"); // its "calls" are replies
             small = filled(`${parent.key}/small`, "small", `${merged.length} small`, {
                 agents: [...new Set(merged.flatMap((b) => b.agents))],
-                calls: known(merged.map((b) => b.calls)), failed: known(merged.map((b) => b.failed)),
+                calls: known(callers.map((b) => b.calls)), failed: known(callers.map((b) => b.failed)),
             }, [...merged]);
             small.own = small.value;
         };
@@ -379,7 +397,7 @@
             if (!joins) {
                 bar = {
                     key: "", lane, x, w: Math.max(smallest, right - x), start: s.start, ms: s.ms, doing: s.doing,
-                    tool: s.tool, calls: 0, failed: 0, segments: [], steps: [], about: false, gray: false,
+                    tool: s.tool, own: 0, till: s.start, calls: 0, failed: 0, segments: [], steps: [], about: false, gray: false,
                     modelMs: 0, allMs: 0,
                 };
                 lanes[lane].push(bar);
@@ -392,6 +410,9 @@
                 if (bar.tool !== s.tool && s.doing === "tool")
                     bar.tool = bar.calls ? null : s.tool;
             }
+            // The work inside: a bar joined over a wait spans more than that. Segments come by start.
+            bar.own += Math.max(0, end - Math.max(s.start, bar.till));
+            bar.till = Math.max(bar.till, end);
             bar.segments.push(i);
             bar.modelMs += s.doing === "model" ? s.ms : 0;
             bar.allMs += s.ms;
@@ -404,7 +425,7 @@
                 out.fails.push({ x: xOf(line, s.start + s.ms / 2), n: s.n, lane });
             }
         }
-        out.bars = lanes.flat().map(({ modelMs, allMs, ...bar }) => ({
+        out.bars = lanes.flat().map(({ modelMs, allMs, till, ...bar }) => ({
             ...bar, key: `${member.id}@${Math.min(...bar.segments)}`, gray: allMs ? modelMs * 2 > allMs : bar.doing === "model",
         }));
         return out;
