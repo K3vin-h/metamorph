@@ -328,7 +328,7 @@ function keepExclusions(dataRoot, pluginRoot, payload) {
     try {
         const { config, source } = readConfigInUse(dataRoot, pluginRoot, outcome);
         trace = config.trace;
-        names = trace?.names !== false;
+        names = excludeProblem(trace) === null && trace?.names !== false;
         if (!isComplete) {
             assertRulesSurviveMerge({ trace }, source, outcome);
         }

@@ -121,6 +121,22 @@ test("a config that can't be read keeps names off when a full payload replaces i
     assert.equal(saved(w).trace.names, false);
 }));
 
+test("a full payload keeps names off unless the old value was usable and not false", () => {
+    const full = JSON.stringify({ trace: { exclude: NONE } });
+    for (const old of [{ trace: { names: "false" } }, { trace: { names: 0 } }, { trace: { names: null } }, { trace: { Names: false } },
+        { trace: false }, "[]", "", { trace: { names: true, exclude: { agents: "x" } } }]) {
+        world((w) => {
+            w.write("data/config.jsonc", old);
+            assert.equal(run(w, "config-write", full).status, 0);
+            assert.equal(saved(w).trace.names, false, JSON.stringify(old));
+        });
+    }
+    world((w) => {
+        assert.equal(run(w, "config-write", full).status, 0);
+        assert.equal(saved(w).trace.names, true, "no config yet");
+    });
+});
+
 test("a full payload replaces a config with a bad list and keeps its trace.names false", () => world((w) => {
     w.write("data/config.jsonc", { trace: { names: false, exclude: { agents: "x" } } });
     const r = run(w, "config-write", JSON.stringify({ trace: { exclude: NONE } }));
