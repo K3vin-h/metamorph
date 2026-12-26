@@ -1,39 +1,111 @@
 #!/usr/bin/env node
 "use strict";
-// The pane's program for the running session: its facts only, drawn for the pane (--json) or a terminal (--show).
-// Only metamorph's own words leave it: a failure is a reason code or that code's fixed sentence, never an error's text.
+// The pane's program: one view of the running session's facts, or of the made-up session, for the pane (--json) or
+// for a terminal of its own (--show). Only metamorph's own words leave it: a failure is a reason code or that code's
+// fixed sentence, never an error's text. Nothing is stored but the deny and ask rules, as before.
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
-const { buildFacts, checkFacts, FactsError } = require("../trace/facts.js");
-const { NO_SETTINGS } = require("../trace/factsCheck.js");
+const factsFile = require("../trace/facts.js");
+const { NO_SETTINGS, UUID } = require("../trace/factsCheck.js");
 const { findSession } = require("../trace/findSession.js");
 const { configRoot, saveLiveRules } = require("../trace/limits.js");
 const { resolvePluginRoot, resolveDataRoot, missingSettingsNote } = require("../runtime.js");
-const { sceneOf } = require("./scene.js");
-const { png, paint, place, PALETTE } = require("./picture.js");
-const { show } = require("./draw.js");
+const { answerOf, BASE, VIEWS } = require("./scene.js");
+const { png } = require("./picture.js");
+const { chipCells, packed } = require("./cells.js");
+const words = require("./words.js");
 
-const USAGE = "usage: session.js --json --log <file> --columns N --rows M --pixels WxH | --show --session <id> | --show --log <file>";
-const TITLE = "This session: facts only, no text from the log";
+const USAGE = "usage: session.js --json (--log <file> | --demo) --view agents|flame|timeline|steps --columns N --rows M "
+    + "--pixels WxH [--agent id] [--part key] [--step N] [--measure tokens] [--only failed] [--at N] [--picture] [--keep] "
+    + "[--fresh | --have R] | --show (--session <id> | --log <file> | --demo)";
+const HEAD = "This session: facts only, no text from the log";
+const MADE_UP = "Made-up data";
 const SLOW = "Working out the facts of this session took too long.";
 // The pane stops waiting 10 s after this (hooks/register.tsx).
 const LIMIT_MS = 20000;
+const STDIN_MOST = 52 * 1024 * 1024; // a kept snapshot of 50 MB, and the rules
+const FLAGS = ["--demo", "--picture", "--keep", "--fresh"];
+const VALUES = {
+    "--log": (v) => path.isAbsolute(v),
+    "--session": (v) => /^[0-9a-f][0-9a-f-]{7,35}$/i.test(v),
+    "--view": (v) => VIEWS.includes(v),
+    "--columns": (v) => /^\d{1,3}$/.test(v) && v >= 8 && v <= 255,
+    "--rows": (v) => /^\d{1,3}$/.test(v) && v >= 8 && v <= 255,
+    "--pixels": (v) => /^\d{2,4}x\d{2,4}$/.test(v) && v.split("x").every((n) => n >= 8 && n <= 1024),
+    "--agent": (v) => /^(main|agent-\d{1,6})$/.test(v),
+    "--part": (v) => /^[A-Za-z0-9:@ /-]{1,200}$/.test(v),
+    "--step": (v) => /^\d{1,6}$/.test(v),
+    "--measure": (v) => v === "tokens",
+    "--only": (v) => v === "failed",
+    "--at": (v) => /^\d{1,6}$/.test(v),
+    "--have": (v) => /^\d{1,16}$/.test(v),
+};
 
-// The rules of the running session, which the pane sends on stdin. They are also kept (deny and ask rules only) where
-// loadLimits reads them, so that New terminal and `trace` follow them too.
-function liveRules(dataRoot, log) {
-    let live;
+function options(argv) {
+    const [mode, ...rest] = argv;
+    const given = {};
+    for (let i = 0; i < rest.length; i++) {
+        const name = rest[i];
+        if (FLAGS.includes(name))
+            given[name.slice(2)] = true;
+        else if (Object.hasOwn(VALUES, name) && rest[i + 1] !== undefined && VALUES[name](rest[i + 1]))
+            given[name.slice(2)] = rest[++i];
+        else
+            throw new Error(USAGE);
+    }
+    const sources = ["log", "session", "demo"].filter((k) => given[k] !== undefined);
+    const isJson = mode === "--json";
+    const isWhole = isJson
+        ? given.session === undefined && ["view", "columns", "rows", "pixels"].every((k) => given[k] !== undefined)
+            && !(given.fresh && given.have !== undefined)
+        : mode === "--show" && Object.keys(given).length === 1;
+    if (!isWhole || sources.length !== 1)
+        throw new Error(USAGE);
+    return { ...given, isJson };
+}
+
+function readStdin() {
+    const chunks = [];
+    let size = 0;
+    const chunk = Buffer.alloc(64 * 1024);
+    for (let n; (n = fs.readSync(0, chunk, 0, chunk.length, null)) > 0;) {
+        size += n;
+        if (size > STDIN_MOST)
+            return "";
+        chunks.splice(chunks.length, 0, Buffer.from(chunk.subarray(0, n)));
+    }
+    return Buffer.concat(chunks).toString("utf8");
+}
+
+const policyOf = (policy) => parseInt(crypto.createHash("sha256").update(String(policy)).digest("hex").slice(0, 12), 16);
+
+// stdin is not trusted: a kept snapshot of another shape is no snapshot.
+const isHeld = (h) => Boolean(h && typeof h === "object" && Number.isSafeInteger(h.revision) && Number.isSafeInteger(h.policy)
+    && Array.isArray(h.overview?.agents) && Array.isArray(h.flame?.agents) && Array.isArray(h.traces));
+
+// A kept snapshot of another log never reaches the reader, which would take one of the same rules as it is.
+function isOfLog(held, file) {
+    const name = path.basename(file, ".jsonl");
+    return isHeld(held) && held.overview.session?.id === (UUID.test(name) ? name : "session");
+}
+
+// The rules of the running session and the kept snapshot, which the pane sends on stdin. The rules are also kept
+// (deny and ask only) where loadLimits reads them, so that New terminal and `trace` follow them too.
+function piped(stdin, dataRoot, log) {
+    let sent;
     try {
-        live = JSON.parse(fs.readFileSync(0, "utf8")) ?? undefined;
-        saveLiveRules(dataRoot, path.basename(log, ".jsonl"), live);
+        sent = JSON.parse(stdin()) ?? {};
+        saveLiveRules(dataRoot, path.basename(log, ".jsonl"), sent.live ?? undefined);
     }
     catch {
         // Not saved, or none came: what did come still applies, and without any the session counts as unknown.
     }
-    return live;
+    return { live: sent?.live ?? undefined, held: sent?.held ?? null };
 }
 
-async function read(log, session, piped) {
+// The running session: its log and the folders the program reads.
+function session(given) {
     let pluginRoot;
     let dataRoot;
     try {
@@ -41,109 +113,139 @@ async function read(log, session, piped) {
         dataRoot = resolveDataRoot(pluginRoot);
     }
     catch {
-        throw new FactsError("settings");
+        throw new factsFile.FactsError("settings");
     }
     const projects = path.join(configRoot(), "projects");
-    let file;
     try {
-        file = findSession(log ?? session, projects);
+        return { file: findSession(given.log ?? given.session, projects), projects, options: { dataRoot, pluginRoot } };
     }
     catch {
-        throw new FactsError("no-log");
+        throw new factsFile.FactsError("no-log");
     }
-    const running = piped ? { live: liveRules(dataRoot, file), isCurrent: true } : {};
-    const overview = await buildFacts(file, projects, { dataRoot, pluginRoot, ...running });
-    if (missingSettingsNote(pluginRoot, dataRoot))
-        overview.notices.unshift(NO_SETTINGS);
-    return overview;
 }
 
-function whole(value, max) {
-    const n = Number(value);
-    if (!Number.isInteger(n) || n < 8 || n > max)
-        throw new Error(USAGE);
-    return n;
+// The made-up session. It reads no log and no settings.
+function demo() {
+    const made = require("./demo.json");
+    return { ...made.snapshot, names: { agents: new Set(made.names.agents), skills: new Set(made.names.skills) },
+        policy: "", ticking: false };
 }
 
-function options(argv) {
-    const [mode, ...rest] = argv;
-    const given = {};
-    const names = mode === "--json" ? ["--log", "--columns", "--rows", "--pixels"] : ["--log", "--session"];
-    for (let i = 0; i < rest.length; i += 2) {
-        if (!names.includes(rest[i]) || rest[i + 1] === undefined)
-            throw new Error(USAGE);
-        given[rest[i].slice(2)] = rest[i + 1];
+// Every part again, right before it is drawn: the same revision, one trace per agent, and only allowed values.
+function checked(facts, snapshot) {
+    const { revision, overview, flame, traces, names } = snapshot;
+    if (!Array.isArray(traces) || traces.length !== overview.agents.length
+        || traces.some((trace, i) => trace.agent !== overview.agents[i].id)
+        || [overview, flame, ...traces].some((part) => part.revision !== revision))
+        throw new facts.FactsError("failed");
+    for (const part of [overview, flame, ...traces])
+        facts.checkFacts(part, names);
+    return snapshot;
+}
+
+// What was open, found again in the new snapshot. `held` is only the old side of this: none of its text is shown.
+function carried(state, held, snapshot) {
+    const nothing = { ...BASE, view: state.view, measure: state.measure, only: state.only };
+    const isGone = state.agent !== null || state.part !== "" || state.step !== 0;
+    if (!isHeld(held) || held.policy !== policyOf(snapshot.policy) || held.overview.session?.id !== snapshot.overview.session.id)
+        return { state: nothing, isGone };
+    const traceOf = (side, id) => side.traces.find((t) => t.agent === (id || "main")) || null;
+    const old = { overview: held.overview, flame: held.flame, trace: traceOf(held, state.agent) };
+    const fresh = { overview: snapshot.overview, flame: snapshot.flame, trace: null };
+    try {
+        // The agent first: which trace holds the open step depends on its number now.
+        const { agent } = words.carry({ ...state, step: 0 }, old, fresh).state;
+        return words.carry(state, old, { ...fresh, trace: traceOf(snapshot, agent) });
     }
-    const { log, session } = given;
-    if ((log === undefined) === (session === undefined) || (log !== undefined && !path.isAbsolute(log))
-        || (session !== undefined && !/^[0-9a-f][0-9a-f-]{7,35}$/i.test(session)))
-        throw new Error(USAGE);
-    if (mode === "--show")
-        return { log, session };
-    if (mode !== "--json")
-        throw new Error(USAGE);
-    const [width, height] = String(given.pixels).split("x").map((v) => whole(v, 1024));
-    return { json: true, log, columns: whole(given.columns, 255), rows: whole(given.rows, 255), width, height };
-}
-
-// Raster cells: two pixels a cell, upper and lower, as [code point, foreground, background].
-function packed(scene, columns, rows, selected) {
-    const px = paint(scene, columns, rows * 2, selected);
-    // 0x01000000 is the terminal's own colour.
-    const color = (i) => i === 0 ? 0x01000000 : (PALETTE[i][0] << 16) | (PALETTE[i][1] << 8) | PALETTE[i][2];
-    const out = Buffer.alloc(columns * rows * 12);
-    for (let i = 0; i < columns * rows; i++) {
-        const x = i % columns;
-        const y = Math.floor(i / columns);
-        const up = px[2 * y * columns + x];
-        const down = px[(2 * y + 1) * columns + x];
-        const [code, fg, bg] = up ? [0x2580, up, down] : down ? [0x2584, down, 0] : [0x20, 0, 0];
-        out.writeUInt32LE(code, i * 12);
-        out.writeUInt32LE(color(fg), i * 12 + 4);
-        out.writeUInt32LE(color(bg), i * 12 + 8);
+    catch {
+        return { state: nothing, isGone };
     }
-    return out.toString("base64");
 }
 
-// Every block's selection comes from this one read, so the pane's picks show the same moment.
-function drawings(overview, { columns, rows, width, height }) {
-    const scene = sceneOf(overview, "main");
+async function answer(given, facts, stdin) {
+    const state = {
+        ...BASE, view: given.view, agent: given.agent ?? null, part: given.part ?? "", step: Number(given.step ?? 0),
+        measure: given.measure ?? "time", only: given.only ?? "", at: Number(given.at ?? 0),
+    };
+    const columns = Number(given.columns);
+    const rows = Number(given.rows);
+    let snapshot;
+    let held = null;
+    let extra = [];
+    if (given.demo)
+        snapshot = demo();
+    else {
+        const { file, projects, options: folders } = session(given);
+        const sent = piped(stdin, folders.dataRoot, file);
+        held = sent.held;
+        // `have: 0` is equal to nothing: it asks for a reading with a revision counted from the files.
+        const kept = given.fresh ? { have: 0 } : given.have !== undefined ? { have: Number(given.have) }
+            : isOfLog(held, file) ? { held } : { have: 0 };
+        snapshot = await facts.buildSnapshot(file, projects, { ...folders, live: sent.live, isCurrent: true, ...kept });
+        if (snapshot.same)
+            return { revision: snapshot.revision, same: true };
+        checked(facts, snapshot);
+        if (missingSettingsNote(folders.pluginRoot, folders.dataRoot))
+            extra = [NO_SETTINGS];
+    }
+    const moved = held && held.revision !== snapshot.revision ? carried(state, held, snapshot) : { state, isGone: false };
+    const made = answerOf(snapshot, moved.state, { columns, rows });
+    if (moved.isGone)
+        made.gone = words.GONE;
+    made.head = given.demo ? MADE_UP : HEAD;
+    made.notices = [...extra, ...made.notices];
+    if (made.chip) {
+        const { places, selected, ...chip } = made.chip;
+        const [width, height] = given.pixels.split("x").map(Number);
+        const drawn = { columns, rows, places, selected };
+        made.chip = { ...chip, ...(given.picture ? { png: png(drawn, { width, height }).toString("base64") }
+            : { cells: packed(chipCells(drawn)) }) };
+    }
+    // The pane has the kept one already.
+    const isNew = given.keep && !given.demo && !(isHeld(held) && held.revision === snapshot.revision);
+    made.held = isNew ? { revision: snapshot.revision, policy: policyOf(snapshot.policy), overview: snapshot.overview,
+        flame: snapshot.flame, traces: snapshot.traces } : null;
+    // Last, right before it is printed, also for a kept snapshot.
+    if (!given.demo) {
+        const allowed = facts.stillAllowed(snapshot);
+        if (allowed !== "same")
+            return { reason: allowed };
+    }
+    return made;
+}
+
+// What New terminal reads with: the same checks, and one set of numbers as long as it runs.
+function source(given, facts) {
+    if (given.demo)
+        return { head: MADE_UP, build: async () => demo(), check: () => "same" };
+    const { file, projects, options: folders } = session(given);
+    const numbers = facts.newNumbers?.();
     return {
-        frames: Object.fromEntries(scene.blocks.map(({ id }) => [id, {
-            png: png(scene, { width, height, selected: id }).toString("base64"),
-            cells: packed(scene, columns, rows, id),
-        }])),
-        labels: scene.blocks.map(({ id, name, value, sentence, at }) => {
-            const [col, top] = place(at, columns, rows * 2);
-            const [x, y] = place(at, width, height);
-            return { id, name, number: value, sentence: sentence === value ? "" : sentence, col, row: Math.ceil(top / 2),
-                picture: { col: Math.round((x * columns) / width), row: Math.ceil((y * rows) / height) } };
-        }),
-        status: scene.status,
-        notices: overview.notices,
+        head: HEAD,
+        build: async ({ have }) => {
+            const snapshot = await facts.buildSnapshot(file, projects, { ...folders, numbers, have });
+            return snapshot.same ? snapshot : checked(facts, snapshot);
+        },
+        check: (snapshot) => facts.stillAllowed(snapshot),
     };
 }
 
-async function main(argv, { read: build = read, limit = LIMIT_MS, stdout = process.stdout, env = process.env } = {}) {
-    const asked = options(argv);
-    if (!asked.json)
-        stdout.write(`${TITLE}\n`);
+async function main(argv, { facts = factsFile, stdin = readStdin, stdout = process.stdout, env = process.env,
+    limit = LIMIT_MS, terminal } = {}) {
+    const given = options(argv);
     let timer;
     try {
-        const late = new Promise((_, reject) => timer = setTimeout(() => reject(new FactsError("slow")), limit));
-        const overview = checkFacts(await Promise.race([build(asked.log, asked.session, asked.json === true), late]));
-        if (asked.json)
-            return void stdout.write(JSON.stringify(drawings(overview, asked)));
-        // The notices go under the chip, which is drawn low enough to leave them on screen.
-        const screen = { isTTY: stdout.isTTY, columns: stdout.columns, write: (chunk) => stdout.write(chunk),
-            rows: stdout.rows && Math.max(1, stdout.rows - 1 - overview.notices.length) };
-        show(sceneOf(overview, "main"), null, undefined, env, screen);
-        stdout.write(overview.notices.map((n) => `${n}\n`).join(""));
+        if (!given.isJson) {
+            const run = terminal ?? require("./terminal.js").runTerminal;
+            return await run({ ...source(given, facts), stdin: process.stdin, stdout, env });
+        }
+        const late = new Promise((_, reject) => timer = setTimeout(() => reject(new factsFile.FactsError("slow")), limit));
+        stdout.write(JSON.stringify(await Promise.race([answer(given, facts, stdin), late])));
     }
     catch (err) {
-        const reason = err instanceof FactsError ? err.reason : "failed";
-        const words = reason === "slow" ? SLOW : new FactsError(reason).message;
-        stdout.write(asked.json ? JSON.stringify({ reason }) : `${words}\n`);
+        const reason = err instanceof factsFile.FactsError ? err.reason : "failed";
+        const sentence = reason === "slow" ? SLOW : new factsFile.FactsError(reason).message;
+        stdout.write(given.isJson ? JSON.stringify({ reason }) : `${sentence}\n`);
     }
     finally {
         clearTimeout(timer);
@@ -151,9 +253,11 @@ async function main(argv, { read: build = read, limit = LIMIT_MS, stdout = proce
 }
 
 if (require.main === module) {
+    // A closed output is not an error to report.
+    process.stdout.on("error", () => {});
     // The exit ends a read that the time limit gave up on.
     // Exit only once the output is written: a pipe can still hold it (macOS).
-    main(process.argv.slice(2)).then(() => process.stdout.write("", () => process.exit(0)), () => {
+    main(process.argv.slice(2)).then((code) => process.stdout.write("", () => process.exit(code || 0)), () => {
         process.stderr.write(`${USAGE}\n`);
         process.exit(1);
     });

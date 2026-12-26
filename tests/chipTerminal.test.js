@@ -1,0 +1,174 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert");
+const path = require("node:path");
+const { spawn } = require("node:child_process");
+const { EventEmitter } = require("node:events");
+const { runTerminal } = require("../dist/chip/terminal.js");
+const { FactsError } = require("../dist/trace/factsCheck.js");
+
+const made = require("../dist/chip/demo.json");
+const demo = (o = {}, edit = (x) => x) => ({ ...JSON.parse(edit(JSON.stringify(made.snapshot))),
+    names: { agents: new Set(made.names.agents), skills: new Set(made.names.skills) }, ticking: false, ...o });
+const LEAVE = "\x1b[?25h\x1b[?1049l";
+const settle = () => new Promise((done) => setTimeout(done, 5));
+
+function world({ isTTY = true, build, check = () => "same", every = 1e6 } = {}) {
+    const seen = { out: "", raw: [], builds: [] };
+    const stdin = Object.assign(new EventEmitter(), { isTTY, setRawMode: (on) => seen.raw.splice(seen.raw.length, 0, on),
+        resume() {}, pause() {}, setEncoding() {} });
+    const stdout = Object.assign(new EventEmitter(), { isTTY, columns: 100, rows: 30,
+        write: (text) => { seen.out += text; return true; } });
+    const proc = new EventEmitter();
+    const done = runTerminal({
+        head: "Made-up data", stdin, stdout, proc, env: { NO_COLOR: "1" }, every, check,
+        build: async (o) => { seen.builds.splice(seen.builds.length, 0, o); return build ? build(o) : demo(); },
+    });
+    // What the last drawing shows.
+    const screen = () => seen.out.slice(seen.out.lastIndexOf("\x1b[2J") + 4);
+    const press = async (...keys) => {
+        for (const key of keys) {
+            stdin.emit("data", key);
+            await settle();
+        }
+    };
+    return { seen, stdin, stdout, proc, done, screen, press };
+}
+
+test("without a terminal it prints the first Agents view once, without keys or escape codes", async () => {
+    const w = world({ isTTY: false });
+    assert.strictEqual(await w.done, 0);
+    assert.match(w.seen.out, /\[Agents\]/);
+    assert.match(w.seen.out, /8 agents/);
+    assert.doesNotMatch(w.seen.out, /\x1b|q quit/);
+    assert.deepStrictEqual(w.seen.raw, []);
+});
+
+test("the keys move through the four views and back, and q leaves the terminal as it was", async () => {
+    const w = world();
+    await settle();
+    assert.ok(w.seen.out.startsWith("\x1b[?1049h\x1b[?25l"));
+    assert.deepStrictEqual(w.seen.raw, [true]);
+    assert.match(w.screen(), /\[Agents\][\s\S]*8 agents/);
+    await w.press("f");
+    assert.match(w.screen(), /\[Flame graph\][\s\S]*Wider means longer/);
+    await w.press("t");
+    assert.match(w.screen(), /Wider means more/);
+    await w.press("l");
+    assert.match(w.screen(), /\[Timeline\][\s\S]*start/);
+    await w.press("s");
+    assert.match(w.screen(), /Steps of main[\s\S]*1-8 of 36/);
+    await w.press("j");
+    assert.match(w.screen(), /9-16 of 36/);
+    await w.press("\x1b[5~");
+    assert.match(w.screen(), /1-8 of 36/);
+    await w.press("a", "1");
+    assert.match(w.screen(), /Tools[\s\S]*24 calls/);
+    await w.press("\x1b");
+    assert.match(w.screen(), /8 agents/);
+    await w.press("\x1b[B", "\x1b[B", "\r");
+    assert.match(w.screen(), /< Back[\s\S]*Explore 1/);
+    await w.press("b", "?");
+    assert.match(w.screen(), /q quit/);
+    await w.press("q");
+    assert.strictEqual(await w.done, 0);
+    assert.ok(w.seen.out.endsWith(LEAVE));
+    assert.deepStrictEqual(w.seen.raw, [true, false]);
+    assert.strictEqual(w.stdin.listenerCount("data") + w.stdout.listenerCount("resize") + w.proc.listenerCount("SIGTERM"), 0);
+});
+
+test("Ctrl+C, a signal and a closed output all end it", async () => {
+    for (const [end, code] of [[(w) => w.stdin.emit("data", "\x03"), 0], [(w) => w.proc.emit("SIGINT"), 130],
+        [(w) => w.proc.emit("SIGTERM"), 143], [(w) => w.stdout.emit("error", new Error("EPIPE")), 0]]) {
+        const w = world();
+        await settle();
+        end(w);
+        assert.strictEqual(await w.done, code);
+        assert.ok(w.seen.out.endsWith(LEAVE));
+        assert.deepStrictEqual(w.seen.raw, [true, false]);
+    }
+});
+
+test("limits that changed clear the screen before anything else is drawn", async () => {
+    let allowed = "same";
+    const w = world({ check: () => allowed });
+    await settle();
+    allowed = "excluded";
+    await w.press("f");
+    assert.strictEqual(w.screen().trim(), "You exclude this session.");
+    await w.press("q");
+    await w.done;
+});
+
+test("a running session is read again with --have, a ticking one in full, and what was open is kept", async () => {
+    const running = () => demo({ revision: 3 }, (t) => t.replaceAll('"running":false', '"running":true'));
+    let next = running;
+    const w = world({ build: (o) => next(o), every: 15 });
+    await settle();
+    await w.press("1");
+    next = () => ({ revision: 3, same: true });
+    await new Promise((done) => setTimeout(done, 40));
+    assert.deepStrictEqual(w.seen.builds[0], { have: 0 });
+    assert.deepStrictEqual(w.seen.builds.at(-1), { have: 3 });
+    assert.match(w.screen(), /< Back/);
+    next = () => ({ ...running(), ticking: true });
+    await w.press("r");
+    await new Promise((done) => setTimeout(done, 40));
+    assert.deepStrictEqual(w.seen.builds.at(-1), { have: 0 });
+    assert.match(w.screen(), /< Back/);
+    await w.press("q");
+    await w.done;
+});
+
+test("a failed reading leaves only its fixed sentence", async () => {
+    const w = world({ build: () => { throw new FactsError("too-large"); } });
+    await settle();
+    assert.strictEqual(w.screen().trim(), "The session log is too large to read.");
+    await w.press("q");
+    assert.strictEqual(await w.done, 0);
+    const other = world({ build: () => { throw new Error("SECRET"); } });
+    await settle();
+    assert.doesNotMatch(other.seen.out, /SECRET/);
+    await other.press("q");
+    await other.done;
+});
+
+test("an error of its own ends it with the terminal as it was, and without the error's words", async () => {
+    const w = world({ check: () => { throw new Error("SECRET"); } });
+    assert.strictEqual(await w.done, 1);
+    assert.ok(w.seen.out.endsWith(LEAVE));
+    assert.deepStrictEqual(w.seen.raw, [true, false]);
+    assert.doesNotMatch(w.seen.out, /SECRET/);
+});
+
+// A real process: the fake is only that its output says it is a terminal.
+const HARNESS = `
+const { EventEmitter } = require("node:events");
+const { runTerminal } = require(${JSON.stringify(path.join(__dirname, "..", "dist", "chip", "terminal.js"))});
+const made = require(${JSON.stringify(path.join(__dirname, "..", "dist", "chip", "demo.json"))});
+const stdin = Object.assign(new EventEmitter(), { isTTY: true, resume() {}, pause() {}, setEncoding() {},
+    setRawMode: (on) => process.stderr.write("raw " + on + "\\n") });
+Object.assign(process.stdout, { isTTY: true, columns: 80, rows: 24 });
+process.stdout.on("error", () => {});
+const snapshot = { ...made.snapshot, names: { agents: new Set(made.names.agents), skills: new Set(made.names.skills) } };
+const alive = setInterval(() => process.stdout.emit("resize"), 20);
+runTerminal({ head: "", stdin, stdout: process.stdout, env: {}, every: 1e6, check: () => "same", build: async () => snapshot })
+    .then((code) => { clearInterval(alive); process.stdout.write("", () => process.exit(code)); });
+`;
+
+test("in a real process: SIGINT, SIGTERM and a closed pipe", async () => {
+    for (const how of ["SIGINT", "SIGTERM", "EPIPE"]) {
+        const child = spawn(process.execPath, ["-e", HARNESS], { stdio: ["ignore", "pipe", "pipe"], timeout: 15000 });
+        let out = "";
+        let err = "";
+        child.stderr.on("data", (d) => { err += d; });
+        child.stdout.on("data", (d) => { out += d; });
+        await new Promise((ready) => child.stdout.once("data", ready));
+        if (how === "EPIPE") child.stdout.destroy();
+        else child.kill(how);
+        const code = await new Promise((done) => child.on("close", done));
+        assert.strictEqual(code, { SIGINT: 130, SIGTERM: 143, EPIPE: 0 }[how], `${how}: ${err}`);
+        assert.strictEqual(err, "raw true\nraw false\n", how);
+        if (how !== "EPIPE") assert.ok(out.endsWith(LEAVE), how);
+    }
+});
