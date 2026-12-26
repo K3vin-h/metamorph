@@ -522,7 +522,8 @@
             const files = sharedEdits(overview).length;
             return details(many(ids.length, "agent"), "Pick one to see what it did.", {
                 nums: [...clockNums(overview), calls, failed, ...api], rows: shown, note: noted(sessionNotes(overview), some),
-                more: files ? [{ label: `${many(files, "file")} edited by more than one agent`, go: stateOf(state, { part: "files" }) }] : [],
+                // `key`: the focus finds the link again after its count changed.
+                more: files ? [{ key: "files", label:`${many(files, "file")} edited by more than one agent`, go: stateOf(state, { part: "files" }) }] : [],
             });
         }
         return details(block.label, "Pick one to see what it did.", {

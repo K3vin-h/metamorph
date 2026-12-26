@@ -1275,6 +1275,24 @@ test("a local command owes no reply", () => world(async (w) => {
     assert.deepStrictEqual(await doings(w), []);
 }));
 
+test("after main was interrupted, a local command still owes no reply", () => world(async (w) => {
+    const repo = w.at("repo");
+    w.log(w.main, [at(0, f.prompt("go"), repo), calling(1, repo, "a"), at(2, f.user("[Request interrupted by user]"), repo),
+        slash(5, repo, "model"), printed(8, repo)]);
+    const { segments } = (await w.snapshot()).flame.agents[0];
+    assert.strictEqual(segments.at(-1).doing, "waiting for you", "the command is not taken for a reply that is still coming");
+}));
+
+test("an agent type of the user's own that reads main is no type", () => world(async (w) => {
+    const repo = w.at("repo");
+    w.write(w.at("repo/.claude/agents/main.md"), "made up");
+    w.log(w.main, [at(0, f.prompt("go"), repo), calling(1, repo, "c", "Agent")]);
+    w.log(w.agent("aaa"), [at(2, f.user("go", { isSidechain: true }), repo)]);
+    w.write(w.agent("aaa", "meta.json"), { agentType: "main", toolUseId: "c" });
+    const { overview } = await w.snapshot();
+    assert.deepStrictEqual(overview.agents.map((a) => a.agentType), [null, null]);
+}));
+
 test("a local command's output in a system row owes no reply either", () => world(async (w) => {
     const repo = w.at("repo");
     const system = (second) => at(second, { type: "system", subtype: "local_command", uuid: `s${second}`,

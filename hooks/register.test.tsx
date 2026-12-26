@@ -1242,6 +1242,30 @@ for (const [name, gone, back] of [
   });
 }
 
+// The kit fails the file when the closed pane then asks for a timer with a wait below zero.
+test("closing while unchecked facts are taken off sets no timer", async ($, on) => {
+  const facts: Facts = {};
+  const { seen, clock } = world(on, { facts });
+  let ui: any;
+  let isClosing = false;
+  on("state.set", async (_: unknown, e: any, next: any) => {
+    const done = await next(e);
+    if (!isClosing && JSON.stringify(e).includes(NO_PATH)) {
+      isClosing = true;
+      await ui.press({ key: "close" });
+    }
+    return done;
+  });
+  await run($);
+  ui = await mounted($, clock);
+  facts.transcript = "";
+  for (let i = 0; i < 6 && !isClosing; i++) await clock.advance(61_000);
+  await clock.advance(1);
+
+  expect([isClosing, seen.closed]).toEqual([true, 1]);
+  await ui.unmount();
+});
+
 test("Read again without a path, during a slow read: the old facts go before that read ends", async ($, on) => {
   const slow = gated();
   const facts: Facts = { title: "OLD FACTS" };

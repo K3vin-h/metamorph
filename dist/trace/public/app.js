@@ -83,7 +83,7 @@
         const kind = key.split(" ")[0], nodes = [...main.querySelectorAll("[data-key]")].filter(isStaying);
         const alike = nodes.filter((n) => kindOf(n) === kind);
         const left = before && (before.part.replace("files/", "file ") || before.agent); // a file page's row is "file N"
-        const node = nodes.find((n) => n.dataset.key === key) || alike.find((n) => n.dataset.key === `${kind} ${left}`)
+        const node = nodes.find((n) => n.dataset.key === key) || alike.find((n) => n.dataset.key === `${kind} ${left}`) || nodes.find((n) => n.dataset.key === left)
             || alike.find((n) => n.getAttribute("aria-current") === "true" || n.getAttribute("aria-expanded") === "true") || alike[0]
             || nodes.find((n) => n.dataset.key === `row ${left}`) || nodes.find((n) => kindOf(n) === "row") || nodes[0];
         node?.focus({ preventScroll: true });

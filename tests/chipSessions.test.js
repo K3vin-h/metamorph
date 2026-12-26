@@ -65,7 +65,7 @@ test("sharedPart names the file page that exists, and null for other parts", () 
 
 test("All agents links to the shared files, and only when there are some", () => {
     const d = detailsOf(data(three()), at({}));
-    assert.deepStrictEqual(d.more, [{ label: "2 files edited by more than one agent", go: at({ part: "files" }) }]);
+    assert.deepStrictEqual(d.more, [{ key: "files", label: "2 files edited by more than one agent", go: at({ part: "files" }) }]);
     assert.deepStrictEqual(detailsOf(data(none()), at({})).more, []);
     const one = overviewOf([row("main", { files: [file(1, 1)] }), row("agent-1", { files: [file(1, 1)] })]);
     assert.strictEqual(detailsOf(data(one), at({})).more[0].label, "1 file edited by more than one agent");
@@ -206,7 +206,7 @@ test("compareOf: unknown, partly known, about", () => {
 
 test("compareOf: failed calls carry their share, unknown outcomes are said, soft red in both columns alike", () => {
     const tools = (failed, unknown) => [{ tool: "Bash", calls: 75, failed, denied: 0, own: 0, missing: false, unknown }];
-    const a = overviewOf([row("main", { tools: tools(3, 1), errors: [{ n: 1, tool: "Bash", start: 0 }, { n: 2, tool: "Bash", start: 0 },
+    const a = overviewOf([row("main", { tools: tools(3, 0), errors: [{ n: 1, tool: "Bash", start: 0 }, { n: 2, tool: "Bash", start: 0 },
         { n: 3, tool: "Bash", start: 0 }, { n: 4, tool: null, start: 0 }] })]);
     const b = overviewOf([row("main", { tools: tools(0, 2) })]);
     const c = compareOf(a, b);
@@ -217,6 +217,9 @@ test("compareOf: failed calls carry their share, unknown outcomes are said, soft
     const idle = compareOf(overviewOf([row("main", { tools: [] })]), b);
     assert.strictEqual(cells(idle, "failed").values[0], "0");
     assert.strictEqual(cells(idle, "calls").values[0], "0");
+    // No share while an outcome is unknown, also beside failures.
+    const some = row("main", { tools: tools(2, 4), errors: [{ n: 1, tool: "Bash", start: 0 }, { n: 2, tool: "Bash", start: 0 }] });
+    assert.strictEqual(cells(compareOf(overviewOf([some]), b), "failed").values[0], "2, 4 unknown");
 });
 
 const types = (names) => overviewOf([row("main"), ...names.map((type, i) => row(`agent-${i + 1}`, {
@@ -243,6 +246,18 @@ test("compareOf: notes carry the head they belong to, and swapping swaps only va
     assert.deepStrictEqual(shape(d), shape(c));
     assert.deepStrictEqual(d.groups.flatMap((g) => g.rows.map((r) => [...r.values].reverse())), c.groups.flatMap((g) => g.rows.map((r) => r.values)));
     assert.deepStrictEqual(d.notes, [`Session 1: Background time isn't counted.`, `Session 2: Without 2 hidden agents.`]);
+});
+
+test("compareOf: types of equal work stand in one order, whichever side has them", () => {
+    const order = (x, y) => compareOf(x, y).groups.find((g) => g.label === "Agents by type").rows.map((r) => r.label);
+    assert.deepStrictEqual(order(types(["b"]), types(["a"])), ["main", "a", "b"]);
+    assert.deepStrictEqual(order(types(["a"]), types(["b"])), ["main", "a", "b"]);
+});
+
+test("compareOf: nothing is said of agents without a type while their row is left out", () => {
+    const c = compareOf(types([null, "a", "b", "c", "d", "e", "f", "g"]), null);
+    assert.ok(!c.groups.find((g) => g.label === "Agents by type").rows.some((r) => r.label === "type not shown"));
+    assert.deepStrictEqual(c.notes, ["and 1 more type"]);
 });
 
 test("compareOf: a side that isn't there says nothing about it, and no word ranks", () => {

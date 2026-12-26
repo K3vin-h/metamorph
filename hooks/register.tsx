@@ -323,6 +323,8 @@ async function pathless($: EngineInterface, job: Job) {
   let next = job;
   if ((job.fresh && !job.timed) || (!isDropped && now >= dropAt)) {
     await unchecked($);
+    // Closed or reopened during that write: `dropAt` is gone, and no timer of this job may be set.
+    if (mine !== epoch) return;
     next = { ...job, want: BASE };
   }
   // Once they are gone, a question naming a revision would be answered "same" and draw nothing.

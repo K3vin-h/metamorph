@@ -172,7 +172,7 @@ nav.five{gap:8px;font-size:14px}
 /* No room for three columns: a row's label stands above its two values. */
 .cmp,.cmp thead,.cmp tbody{display:block}
 .cmp tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
-.cmp thead td{display:none}
+.cmp thead td{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%)}
 .cmp th[scope=rowgroup]{grid-column:1/-1}
 .cmp th[scope=row]{grid-column:1/-1;padding-bottom:0}
 .cmp thead th,.cmp td{padding-top:4px}
