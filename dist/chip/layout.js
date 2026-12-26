@@ -304,7 +304,8 @@
             for (const child of drawn(parent)) {
                 const place = placeOf(child.key, { x, y, w: child.w, h: drawn(child).length ? heights[level] : space.h - y });
                 const pad = child.w > 60 ? 14 : 6;
-                const head = heading(place, space, child.label, { size: 13, x: pad, below: 56 });
+                const head = child.kind === "small" ? { top: 0 } // pointing or clicking says its count
+                    : heading(place, space, child.label, { size: 13, x: pad, below: 56 });
                 const isKnown = child.state === "known";
                 if (head.isFlat)
                     say(place, child, { x: x + pad, y: y + pad + 17, size: 12 });
