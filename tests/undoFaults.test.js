@@ -19,7 +19,7 @@ function assertPlainRefusal(r, named) {
   assert.notEqual(r.status, 0);
   const said = `${r.stdout}${r.stderr}`;
   assert.ok(said.includes(named), said);
-  assert.match(said, /Nothing was changed|No setting was changed and no file was restored/);
+  assert.match(said, /Nothing was changed|None of your settings or files were changed/);
   assert.doesNotMatch(said, /permission denied|^\s+at |^\[metamorph\]/m);
 }
 
@@ -192,4 +192,144 @@ test("a fresh data folder gets no copy of a damaged list: the plugin's own is na
     fs.writeFileSync(shippedList, OLD);
     assert.match(list().stdout, /old-run/);
   });
+});
+
+const copies = (data) => fs.readdirSync(path.join(data, "backups"))
+  .filter((name) => name.startsWith("manifest.json.corrupt-"))
+  .map((name) => fs.readFileSync(path.join(data, "backups", name), "utf8"));
+const record = (id) => ({ originalPath: `/nowhere/${id}.md`, runId: id, backupPath: null });
+const listOf = (entries) => JSON.stringify({ entries });
+const MIXED = listOf({ "agents/a.md": record("good-run"), "agents/c.md": { originalPath: "/x" } });
+
+test("valid records are merged past a damaged one, which is counted, and the list is copied first", () => {
+  for (const [shipped, kept] of [[MIXED, null], [listOf({ "agents/a.md": record("good-run") }),
+    listOf({ "agents/b.md": record("mine-run"), "agents/c.md": {} })]]) {
+    firstRun(shipped, kept, ({ plugin, data, list }) => {
+      const r = list();
+      assert.match(r.stdout, /good-run/, r.stderr);
+      assert.match(r.stderr, /1 damaged record/);
+      assert.deepEqual(copies(data), [kept ?? shipped]);
+      if (kept) assert.match(r.stdout, /mine-run/);
+      fs.rmSync(path.join(plugin, "backups"), { recursive: true });
+      assert.match(list().stdout, /good-run/);
+    });
+  }
+});
+
+test("a list that can't be parsed is copied once, however often the run is repeated", () => {
+  firstRun("{bad", null, ({ data, list }) => {
+    list();
+    list();
+    assert.deepEqual(copies(data), ["{bad"]);
+  });
+});
+
+// The first run in this process, with one fs call replaced
+function setUp(shipped, check) {
+  const { ensurePersistentData } = require("../dist/runtime.js");
+  const top = mkTemp("mm-setup-");
+  const plugin = path.join(top, "plugin");
+  const data = path.join(top, "data");
+  const put = (file, text) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+  };
+  const during = (name, replacement) => {
+    const real = fs[name];
+    fs[name] = replacement(real);
+    try {
+      ensurePersistentData(plugin, data);
+    } finally {
+      fs[name] = real;
+    }
+  };
+  try {
+    put(path.join(plugin, "backups", "manifest.json"), shipped);
+    put(path.join(plugin, "config.jsonc"), '{"warmupSessions":7}');
+    check({ top, plugin, data, put, during, run: () => ensurePersistentData(plugin, data),
+      kept: path.join(data, "backups", "manifest.json") });
+  } finally {
+    rmTemp(top);
+  }
+}
+const ONE = listOf({ "agents/a.md": record("old-run") });
+const MINE = listOf({ "agents/n.md": record("new-run") });
+const diskFull = () => Object.assign(new Error("full"), { code: "ENOSPC" });
+
+test("a list another process writes or repairs during the first run is not overwritten", () => {
+  setUp(ONE, ({ put, during, kept }) => {
+    let writes = 0;
+    during("writeFileSync", (real) => (...args) => {
+      if (!writes++) put(kept, MINE);
+      return real(...args);
+    });
+    assert.match(fs.readFileSync(kept, "utf8"), /new-run[^]*old-run|old-run[^]*new-run/);
+  });
+  setUp(ONE, ({ put, during, kept }) => {
+    put(kept, '{"entries":');
+    let reads = 0;
+    during("readFileSync", (real) => (file, ...args) => {
+      const out = real(file, ...args);
+      if (file === kept && !reads++) put(kept, MINE);
+      return out;
+    });
+    assert.match(fs.readFileSync(kept, "utf8"), /new-run/);
+    assert.deepEqual(copies(path.dirname(path.dirname(kept))), ['{"entries":']);
+  });
+});
+
+test("an interrupted first run leaves no cut-off file and no record into the plugin folder", () => {
+  setUp(ONE, ({ data, during, run }) => {
+    assert.throws(() => during("writeFileSync", (real) => (fd) => {
+      real(fd, '{"war');
+      throw diskFull();
+    }), /full/);
+    run();
+    assert.equal(fs.readFileSync(path.join(data, "config.jsonc"), "utf8"), '{"warmupSessions":7}');
+  });
+  setUp(listOf({ "agents/a.md": { ...record("old-run"), backupPath: "/gone/a.metamorph-bak" } }), ({ during, kept }) => {
+    assert.throws(() => during("renameSync", (real) => (from, to) => {
+      if (to === kept) throw diskFull();
+      return real(from, to);
+    }), /full/);
+    assert.ok(!fs.existsSync(kept));
+  });
+});
+
+test("the first-run markers are not written through a link", { skip: process.platform === "win32" }, () => {
+  setUp("{bad", ({ top, data, run }) => {
+    fs.mkdirSync(data);
+    fs.symlinkSync(path.join(top, "elsewhere"), path.join(data, ".copied"));
+    run();
+    assert.ok(!fs.existsSync(path.join(top, "elsewhere")));
+  });
+});
+
+test("saving settings names the known keys that go back to their default", () => {
+  const data = mkTemp("mm-data-");
+  const file = path.join(data, "config.jsonc");
+  try {
+    fs.writeFileSync(file, '{"mode":"HIDDEN1","warmupSessions":"HIDDEN2","style":"HIDDEN3","write":{"targets":{"claudeMd":true}}}');
+    const set = run(data, "config-set", "trace.names", "false");
+    assert.match(set.stderr, /default: mode, warmupSessions, style$/m);
+    fs.writeFileSync(file, '{"mode":"auto","warmupSessions":12,"flagThreshold":"HIDDEN4"}');
+    const write = run(data, "config-write", '{"mode":"suggest","maxSuggestionsPerRun":"HIDDEN5"}');
+    assert.match(write.stderr, /default: flagThreshold, maxSuggestionsPerRun$/m);
+    fs.writeFileSync(file, '{"warmupSessions":"HIDDEN6"}');
+    assert.equal(run(data, "config-set", "warmupSessions", "7").stderr, "");
+    assert.doesNotMatch(set.stderr + write.stderr, /HIDDEN/);
+  } finally {
+    rmTemp(data);
+  }
+});
+
+test("improve commands give one sentence for a data folder that can't be set up", { skip }, () => {
+  const data = mkTemp("mm-data-");
+  try {
+    readOnly(data, () => {
+      for (const args of [["improve-list"], ["improve-reject", "x"]]) assertPlainRefusal(run(data, ...args), data);
+    });
+  } finally {
+    rmTemp(data);
+  }
 });

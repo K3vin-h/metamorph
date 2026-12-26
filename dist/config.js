@@ -44,6 +44,7 @@ exports.keepExclusions = keepExclusions;
 exports.readConfigForUpdate = readConfigForUpdate;
 exports.mergeWithDefaults = mergeWithDefaults;
 exports.stripJsoncComments = stripJsoncComments;
+const { isDeepStrictEqual } = require("util");
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const os = __importStar(require("os"));
@@ -257,19 +258,31 @@ function writeConfig(pluginRoot, config) {
         throw cannotWrite(err);
     }
 }
-// Dotted names of the keys mergeWithDefaults does not carry over. Names only: values may be private.
-function leftOut(given, kept, prefix = "") {
+// Dotted names of the keys that do not come through mergeWithDefaults: ones it cannot keep, and known ones whose
+// value goes back to the default. Names only: values may be private.
+function notKept(given, kept, defaults, prefix = "") {
     return Object.keys(given).flatMap((key) => {
         const name = `${prefix}${key}`;
         if (!Object.hasOwn(kept, key))
-            return [name];
-        return isPlainObject(given[key]) && isPlainObject(kept[key]) ? leftOut(given[key], kept[key], `${name}.`) : [];
+            return [{ name, unknown: true }];
+        if (isPlainObject(given[key]) && isPlainObject(kept[key]))
+            return notKept(given[key], kept[key], defaults?.[key], `${name}.`);
+        const isReset = !isDeepStrictEqual(given[key], kept[key]) && isDeepStrictEqual(kept[key], defaults?.[key]);
+        return isReset ? [{ name, unknown: false }] : [];
     });
 }
-function warnLeftOut(...given) {
-    const names = new Set(given.flatMap((config) => leftOut(config, mergeWithDefaults(config))));
-    if (names.size > 0) {
-        console.warn(`metamorph: config.jsonc was saved without these keys, which it cannot keep: ${[...names].map(clean).join(", ")}`);
+// before: the settings being replaced. A value of theirs that the new ones give again is not reset.
+function warnLeftOut(before, given = {}) {
+    const has = (name) => name.split(".").reduce((o, k) => (isPlainObject(o) && Object.hasOwn(o, k) ? o[k] : undefined), given) !== undefined;
+    const [old, now] = [before, given].map((config) => notKept(config, mergeWithDefaults(config), DEFAULTS));
+    const found = [...old.filter((f) => f.unknown || !has(f.name)), ...now];
+    for (const [unknown, text] of [
+        [true, "config.jsonc was saved without these keys, which it cannot keep"],
+        [false, "these settings had a value metamorph cannot use and are now at the default"],
+    ]) {
+        const names = new Set(found.filter((f) => f.unknown === unknown).map((f) => clean(f.name)));
+        if (names.size > 0)
+            console.warn(`metamorph: ${text}: ${[...names].join(", ")}`);
     }
 }
 // The settings a save is about to replace, for the warning above; a file that can't be read gives none
@@ -434,6 +447,6 @@ function setConfigValue(dataRoot, keyPath, rawValue, pluginRoot = dataRoot) {
         throw new Error(`${keyPath} is not a setting, or does not accept that value. Nothing was changed.`);
     }
     writeConfig(dataRoot, validated);
-    warnLeftOut(before);
+    warnLeftOut(before, keys.reduceRight((inner, key) => ({ [key]: inner }), value));
 }
 //# sourceMappingURL=config.js.map

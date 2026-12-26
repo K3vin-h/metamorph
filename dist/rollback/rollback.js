@@ -76,7 +76,7 @@ function isMoved(claudeRoot, recorded, confined) {
 }
 // Names and paths come from the backup records: none may add a line or steer the terminal.
 const { clean } = require("../runtime.js");
-// status.failed is set when the list can't be read; status.damaged names a list whose records were not brought in
+// status.failed is set when the list can't be read; status.damaged: a list's records were not all brought in
 function rollbackList(pluginRoot, status = {}) {
     const loaded = (0, writer_js_1.loadManifest)(pluginRoot);
     if (loaded.corrupt) {
