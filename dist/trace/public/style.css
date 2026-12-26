@@ -161,6 +161,7 @@ nav{gap:10px}
 .bars .r{grid-template-columns:fit-content(50%) minmax(0,1fr);gap:6px 14px}
 .bars .r .e{white-space:normal}
 .bars .bar{order:3;grid-column:1/-1}
+.bars .r>span:empty{display:none}
 }
 @container(max-width:480px){
 :is(.wordy,.names) .c{white-space:normal}
@@ -168,6 +169,7 @@ nav{gap:10px}
 :is(.wordy,.names) .r{grid-template-columns:fit-content(50%) minmax(0,1fr);gap:6px 14px}
 :is(.wordy,.names) .r .e{white-space:normal}
 :is(.wordy,.names) .bar{order:3;grid-column:1/-1}
+:is(.wordy,.names) .r>span:empty{display:none}
 }
 @media(prefers-reduced-motion:reduce){
 .mark{transition:none}
