@@ -301,6 +301,12 @@ test("the same log twice, a third session and a second one that can't be opened 
     }
 }));
 
+test("the same log under a second name is refused as the same log", () => inWorld(async (box) => {
+    const again = path.join(path.dirname(box.a.main), "cccccccc-0000-4000-8000-000000000003.jsonl");
+    fs.linkSync(box.a.main, again);
+    await assert.rejects(command(box, [box.a.main, again], async () => {}), { message: "Pass two different sessions." });
+}));
+
 // ---- the server alone ----
 
 const names = { agents: new Set(demo.names.agents), skills: new Set(demo.names.skills) };

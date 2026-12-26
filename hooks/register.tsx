@@ -99,6 +99,7 @@ let isClosed = false; // nothing is read until /metamorph opens the pane again
 let paneLog: string | null = null; // the log of the session the pane last read
 let dropAt: number | null = null; // when facts that can't be checked have stayed too long
 let isDropped = false; // and whether they were taken off
+let moves = 0; // runs in a row not started: the path was another one just before them
 let took = 0; // ms of the last reading of the logs
 let settingsSeen: number | null = null; // the best settings file an answer found while the pane is open
 let surfaceNow: RenderSurface = "terminal";
@@ -118,6 +119,7 @@ function forget() {
   answered = null;
   paneLog = null;
   found();
+  moves = 0;
   isFresh = false;
   took = 0;
   settingsSeen = null;
@@ -225,11 +227,16 @@ async function run($: EngineInterface, job: Job) {
   let made: Awaited<ReturnType<typeof ask>> = await ask($, job);
   // Closed or reopened since: nothing of it is kept. Another session's answer is never drawn: see ui.render.
   if (mine !== epoch) return;
-  // Nothing was started: pump looks at the path again. A newer wish wins.
+  // Nothing was started: pump looks at the path again. A newer wish wins. A path that comes and goes would be looked
+  // at without a pause, so after a few times in a row it is waited for like one that is gone.
   if ("isMoved" in made) {
-    wished ??= job;
+    if (++moves < PATH_TRIES) wished ??= job;
+    else await pathless($, job);
     return;
   }
+  moves = 0;
+  // Only now: one look that finds the path, with none just before the run, checks nothing.
+  if (job.source === "session") found();
   // Settings that were there and are gone: what the program then read without them is not shown.
   if (!("error" in made) && made.settings !== undefined) {
     if (settingsSeen !== null && made.settings > settingsSeen) made = { error: WHY.settings! };
@@ -341,7 +348,6 @@ async function pump($: EngineInterface) {
           await pathless($, job);
           continue;
         }
-        if (log) found();
         // After /clear or /resume: the old facts go. The drawing that this write brings asks for the new session, at
         // its own size.
         if (log !== job.log || (paneLog !== null && log !== paneLog)) {
@@ -349,6 +355,7 @@ async function pump($: EngineInterface) {
           answered = null;
           ran.clear();
           paneLog = log;
+          found();
           wished = null;
           await update($, view, (v): View => (mine !== epoch ? v : { ...v, want: BASE, shown: {}, turn: v.turn + 1 }));
           continue;

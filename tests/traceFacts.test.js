@@ -931,6 +931,45 @@ test("a command with a reply, and output while a prompt is unanswered, keep the 
     assert.deepStrictEqual((await doings(w)).at(-1), ["model", "running"]);
 }));
 
+// Counted, not timed: the calls to path.resolve and the characters each is given.
+async function resolved(run) {
+    const before = path.resolve;
+    const seen = { calls: 0, longest: 0 };
+    path.resolve = (...args) => {
+        seen.calls += 1;
+        seen.longest = Math.max(seen.longest, args.join("").length);
+        return before(...args);
+    };
+    try {
+        await run();
+    }
+    finally {
+        path.resolve = before;
+    }
+    return seen;
+}
+
+test("a search result that lists many files costs no work for each of them", () => world(async (w) => {
+    const repo = w.at("repo");
+    const work = async (filenames) => {
+        w.log(w.main, [f.assistant([f.toolUse("a", "Grep", { pattern: "x", path: `${repo}/a.js` })]),
+            f.toolResult("a", "ok", { toolUseResult: { mode: "files_with_matches", filenames } })]
+            .map((row, i) => at(i, row, repo)));
+        return (await resolved(() => w.build())).calls;
+    };
+    await work([]); // the first build also resolves what is then kept
+    assert.strictEqual(await work(Array(1000).fill("a.js")), await work([]));
+}));
+
+test("a folder longer than any real one is not resolved against for each path of a command", () => world(async (w) => {
+    const rows = [f.assistant([f.toolUse("a", "Bash", { command: "cat one two three" })]), f.toolResult("a", "ok")];
+    // Only the main log's folders are checked before a log is read, so an agent's log can name any folder.
+    w.log(w.main, [at(0, f.prompt("x"), w.at("repo"))]);
+    w.log(w.agent("bbb"), rows.map((row, i) => at(i + 1, row, `/${"d".repeat(100000)}`)));
+    const { longest } = await resolved(() => w.build());
+    assert.ok(longest < 10000, `${longest} characters were resolved at once`);
+}));
+
 test("a searched folder is not counted as a file", () => world(async (w) => {
     const repo = w.at("repo");
     const search = (id, name, path, toolUseResult) => [

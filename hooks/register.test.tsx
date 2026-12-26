@@ -32,7 +32,7 @@ type Facts = {
   reason?: string; stdout?: string; exitCode?: number; truncated?: boolean | "with --keep"; rejects?: boolean;
   title?: string; transcript?: string; gate?: Promise<void>; revision?: number; running?: boolean; ticking?: boolean; same?: boolean;
   // `once`: only the first run gives the reason. `counting`: every run is a new revision.
-  once?: boolean; counting?: boolean; isLit?: boolean; noInfo?: boolean; unplaced?: boolean; settings?: number; noHeld?: boolean; hasFailed?: boolean; noNotices?: boolean; labels?: string[];
+  once?: boolean; counting?: boolean; isLit?: boolean; noInfo?: boolean; looks?: number; flaps?: boolean; unplaced?: boolean; settings?: number; noHeld?: boolean; hasFailed?: boolean; noNotices?: boolean; labels?: string[];
 };
 type Run = { argv: string[]; stdin?: string };
 
@@ -85,6 +85,8 @@ function world(on: any, { env = {} as Record<string, string>, platform = "linux"
   mock.store(on, store);
   on("process.hookEnv", () => ({ value: { CLAUDE_PLUGIN_ROOT: root, ...hookEnv } }));
   on("session.info", () => {
+    facts.looks = (facts.looks ?? 0) + 1;
+    if (facts.flaps && facts.looks % 2 === 0 && facts.looks < 200) throw new Error("SECRET info");
     if (facts.noInfo) throw new Error("SECRET info");
     return { value: { platform, transcriptPath: facts.transcript ?? transcript } };
   });
@@ -1465,5 +1467,23 @@ test("a run in flight at /clear does not put the look at the new session off", a
 
   expect(await texts(ui)).toContain("SECOND SESSION");
   expect(await texts(ui)).not.toContain("OLD FACTS");
+  await ui.unmount();
+});
+
+test("a path that comes and goes waits for the timer, and the facts still leave on time", async ($, on) => {
+  const facts: Facts = { running: true };
+  const { clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+  expect(await texts(ui)).toContain(FACTS);
+  // The next look finds the path, the one after it does not, and so on.
+  facts.looks = 0;
+  facts.flaps = true;
+  await clock.advance(10_050);
+  expect(facts.looks).toBeLessThan(10);
+  await clock.advance(20_500);
+  expect(facts.looks).toBeLessThan(30);
+  expect(await texts(ui)).not.toContain(FACTS);
+  expect(await texts(ui)).toContain(NO_PATH);
   await ui.unmount();
 });

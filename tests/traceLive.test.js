@@ -26,7 +26,7 @@ async function following(run, { build, took = 0, clock, watch, snapshot } = {}) 
             count.builds += 1;
             world.made.push(given);
             at += took;
-            const own = await build?.(count.builds, file);
+            const own = await build?.(count.builds, file, given);
             return own ?? { revision: given.revision, n: count.builds, ...snapshot };
         }, { now: () => at, wall: () => at, log: (line) => logged.push(line), stillAllowed: (s) => world.said(s),
             ...watch && { watch: () => watch(root) } });
@@ -56,8 +56,26 @@ test("a grown log gives a new snapshot and revision; an unchanged one is not rea
         await later();
         assert.equal(count.builds, 2);
         assert.deepEqual(world.made.map((g) => g.revision), [1, 2]);
-        assert.equal(world.made[0].numbers, world.made[1].numbers, "kept while nothing is dropped");
+        assert.deepEqual(world.made[0].numbers, world.made[1].numbers, "kept while nothing is dropped");
     }));
+
+test("numbers are kept from a result that is used, and not from one that is thrown away", async () => {
+    const given = [];
+    // As buildSnapshot does: each build numbers one more file in the maps it is given.
+    const build = (n, file, { numbers }) => {
+        given.push([...numbers.files.values()]);
+        numbers.files.set(`file${n}`, numbers.files.size + 1);
+    };
+    await following(async ({ file, later, world }) => {
+        world.said = (snapshot) => snapshot.n === 2 ? "changed" : "same";
+        append(file, f.prompt("two"));
+        await later(); // thrown away, the first is still held
+        await later();
+        append(file, f.prompt("three"));
+        await later();
+        assert.deepEqual(given, [[], [1], [1], [1, 2]]);
+    }, { build });
+});
 
 test("polls wait for the pause: five times a slow build, and at least 2 seconds", async () => {
     for (const [took, pause] of [[1000, 5000], [0, 2000]]) {
