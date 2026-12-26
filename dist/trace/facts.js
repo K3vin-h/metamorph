@@ -43,7 +43,10 @@ async function open(mainFile, projectsRoot, options) {
         try {
             const limits = loadLimits({ ...given, folders, sessionId: id });
             // Every question about a log or an info file is asked about both of its names.
-            return { ...limits, mayOpenLog: mayOpenByEveryName(limits.mayOpenLog, projectsRoot, links) };
+            // With no rule to refuse another name, the links are not looked at. Before the session's folders are read
+            // only the user's and the organization's rules can be known; after that, all of them must be.
+            const look = limits.noReadRules && (scan === undefined || limits.contents) ? () => [] : links;
+            return { ...limits, mayOpenLog: mayOpenByEveryName(limits.mayOpenLog, projectsRoot, look) };
         }
         catch {
             throw new FactsError("settings");

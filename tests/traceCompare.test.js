@@ -275,7 +275,7 @@ test("the first session excluded while running: the second still answers on its 
     lost(box, () => box.config({ sessions: [box.a.id] }), "a", 403, "You exclude this session.")));
 
 test("a deny rule of the second session's own project closes it, and only it", () => inWorld((box) =>
-    lost(box, () => box.b.deny(box.b.main), "b", 403, "Your permission rules do not let metamorph open this session.")));
+    lost(box, () => box.b.deny(box.b.main), "b", 403, "Your permission rules, or links to this session, do not let metamorph open it.")));
 
 test("changed limits of the second session: 409 before the next answer", () => inWorld((box) =>
     lost(box, () => box.b.deny(box.b.keep), "b", 409, CHANGED)));

@@ -189,7 +189,9 @@ async function serve(box, more, run) {
             child.on("close", () => reject(new Error("the server stopped")));
         });
         const get = async (url) => {
-            const res = await fetch(`http://127.0.0.1:${port}${url}`, { headers: { Authorization: `Bearer ${token}` } });
+            // Not reused: this process stands still in spawnSync long enough for the server to drop an idle connection.
+            const res = await fetch(`http://127.0.0.1:${port}${url}`,
+                { headers: { Authorization: `Bearer ${token}`, Connection: "close" } });
             const body = await res.text();
             assertNoSecret(body, url);
             return { status: res.status, ...JSON.parse(body) };
