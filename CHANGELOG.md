@@ -55,9 +55,10 @@ Going back to version 1 after deleting these files loses its history.
 ### Fixed
 
 - A `read.denyGlobs` rule that starts with `/` (or `//`) or `~/` now works: it used to match no file, with no warning. A linked home folder or `~/.claude` no longer lets Session Trace show a file that a rule covers. A `?` in a deny-read rule is now any one character or itself, and a rule with many wildcards now rarely stalls the trace.
-- `rollback-list` exits 1 when the list of backups is damaged or unreadable. A damaged list is never merged over or copied on a first run: a warning names it, and it is merged after you repair it.
-- `config-set` and `config-write` name the settings keys they cannot keep.
-- Undo and settings commands name what they could not write, instead of printing a raw error.
+- `rollback-list` exits 1 when the list of backups is damaged or unreadable. A damaged list is never merged over: a warning names it. Its valid records are still brought in from an old plugin folder, the number left out is shown, and a copy of the list is kept.
+- An interrupted first run no longer leaves a half-copied settings file, or backup records that point into the plugin folder.
+- `config-set` and `config-write` name the settings keys they cannot keep, and those whose unusable value goes back to the default.
+- Undo, settings and `improve-*` commands name what they could not write, instead of printing a raw error.
 - Rollback restores a byte-exact backup even when it has an odd number of code fences.
 - `rollback-file` accepts only an exact record key or path, and a record whose key, file and backup disagree is refused.
 - A backup still restores after the Claude folder moved and left a link.
