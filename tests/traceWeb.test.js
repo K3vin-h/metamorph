@@ -71,19 +71,29 @@ class Node {
     }
     querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
     contains(node) { return this.all().includes(node); }
-    get isShown() { return !this.hidden && (!this.parentNode || this.parentNode.isShown); }
+    get isShown() { return !this.hidden && !this.inert && (!this.parentNode || this.parentNode.isShown); }
     focus() {
         page.active = this;
         this.onfocus?.();
     }
     click() { this.onclick?.(); }
     animate(frames, options) {
-        const move = { frames, options, cancel: () => {} };
+        const move = { node: this, frames, options, isCancelled: false, cancel: () => { move.isCancelled = true; } };
         page.moves.push(move);
         return move;
     }
-    getAnimations() { return []; }
-    scrollIntoView() {}
+    getAnimations() { return page.moves.filter((m) => !m.isCancelled && this.contains(m.node)); }
+    scrollIntoView(options) { page.scrolled.push([this.dataset.key, options.block]); }
+    closest(selector) {
+        assert.equal(selector, "[inert]"); // the only one the page asks for
+        return this.inert ? this : this.parentNode && this.parentNode.closest(selector);
+    }
+    after(node) {
+        const list = this.parentNode.children;
+        node.remove();
+        node.parentNode = this.parentNode;
+        list.splice(list.indexOf(this) + 1, 0, node);
+    }
     getBoundingClientRect() { return { top: 100, bottom: 140 }; }
 }
 
@@ -101,7 +111,7 @@ async function open(which = 8, { isReduced = false, hash = "#token=abc", server 
         ids.set(id, node);
         (["info", "stage"].includes(id) ? ids.get("main") : body).append(node);
     }
-    page = { ids, body, moves: [], calls: [], active: body, ping: null,
+    page = { ids, body, moves: [], calls: [], signals: [], scrolled: [], frames: [], stopped: [], active: body, ping: null,
         server: { revision: 1, snapshot: session(SESSIONS[which]), refuse: null, answer: null, isDown: false, ...server } };
     const mine = page;
     const answer = (url) => {
@@ -119,11 +129,12 @@ async function open(which = 8, { isReduced = false, hash = "#token=abc", server 
             get activeElement() { return mine.active && body.contains(mine.active) ? mine.active : body; } },
         location: { hash, pathname: "/", reload() {} }, history: { replaceState() {} }, innerWidth: 1280, innerHeight: 860, scrollTo() {},
         addEventListener: (type, run) => { (listeners[type] ??= []).push(run); },
-        matchMedia: () => ({ matches: isReduced }), requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+        matchMedia: () => ({ matches: isReduced }), requestAnimationFrame: (run) => mine.frames.push(run), cancelAnimationFrame: (n) => { mine.stopped.push(n); },
         setInterval: (run) => { mine.ping = run; },
-        fetch: async (url, { headers }) => {
+        fetch: async (url, { headers, signal }) => {
             assert.equal(headers.Authorization, "Bearer abc");
             mine.calls.push(url);
+            mine.signals.push(signal);
             if (mine.server.isDown)
                 throw new Error("gone");
             const [status, data] = await mine.server.answer?.(url, answer) ?? answer(url);
@@ -134,7 +145,7 @@ async function open(which = 8, { isReduced = false, hash = "#token=abc", server 
     await settle();
     const find = (key) => body.all().find((n) => n.dataset.key === key && n.isShown);
     const press = (key) => listeners.keydown.forEach((run) => run({ key }));
-    return Object.assign(page, { find, press, text: (id) => ids.get(id).textContent, title: () => ids.get("info").querySelectorAll("h1")[0]?.textContent,
+    return Object.assign(page, { find, press, context, fire: (type) => listeners[type].forEach((run) => run({})), text: (id) => ids.get(id).textContent, title: () => ids.get("info").querySelectorAll("h1")[0]?.textContent,
         $: (selector) => body.querySelectorAll(selector).filter((n) => n.isShown),
         click: async (...keys) => {
             listeners.pointerdown.forEach((run) => run({}));
@@ -503,6 +514,7 @@ test("steps the server doesn't have are asked for again with each ping, never in
 test("a first load that fails says so and goes on", async () => {
     const p = await open(8, { server: { answer: (url, answer) => url === "/api/ping" ? answer(url) : [500, "Internal error"] } });
     assert.equal(p.text("main"), "The session can't be shown right now. Trying again.");
+    assert.ok(p.ids.get("stage").children.every((n) => n.hidden), "no empty frame and no empty list");
     p.server.answer = null;
     await p.ping();
     assert.equal(p.title(), "8 agents");
@@ -525,4 +537,295 @@ test("an address without its token, or with a wrong one, says what to open", asy
     assert.equal(p.calls.length, 0);
     const wrong = await open(8, { server: { answer: () => [401, "Missing or wrong token"] } });
     assert.match(wrong.text("tell"), /^Open the full URL/);
+    assert.equal(wrong.text("main"), "");
+});
+
+test("a link of an earlier start takes the facts away and says so", async () => {
+    const p = await open(8);
+    await p.click("view steps", "row main/11");
+    p.server.answer = () => [401, "Missing or wrong token"];
+    await p.ping();
+    assert.match(p.text("tell"), /^Disconnected\. Open the new URL/);
+    assert.equal(p.text("main"), "");
+    assert.equal(p.text("status"), "");
+    assert.equal(p.text("say"), "");
+});
+
+test("a rebuild whose steps fail is shown all the same, and an open step is said to be gone", async () => {
+    for (const bad of [() => [404, "Not found"], () => [500, "Internal error"], (data) => [200, { ...data, revision: 0 }]]) {
+        const p = await open(8);
+        await p.click("row agent-7");
+        p.server.answer = (url, answer) => /trace/.test(url) ? bad(answer(url)[1]) : answer(url);
+        p.server.snapshot.overview.agents.splice(5, 1);
+        p.server.snapshot.flame.agents.splice(5, 1);
+        await grow(p);
+        assert.equal(p.title(), "tester");
+        assert.equal(p.text("status"), "not running, 7 agents");
+        assert.ok(p.ids.get("tell").hidden);
+        p.calls.length = 0;
+        await p.ping();
+        assert.ok(!p.calls.includes("/api/overview"), "the overview is not asked for again");
+    }
+    const p = await open(8);
+    await p.click("view steps", "row main/11");
+    p.server.answer = (url, answer) => /trace/.test(url) ? [404, "Not found"] : answer(url);
+    await grow(p);
+    assert.equal(p.title(), "Steps of main");
+    assert.equal(p.$(".open-step").length, 0);
+    assert.equal(p.text("tell"), "What you opened is no longer in the session.");
+});
+
+test("an answer that was on its way when the facts were taken away brings nothing back", async () => {
+    const p = await open(8);
+    const waiting = [];
+    p.server.answer = (url, answer) => /overview|flame/.test(url) ? new Promise((resolve) => { waiting.push(() => resolve(answer(url))); })
+        : /trace/.test(url) ? [403, "This session is excluded."] : answer(url);
+    const ping = grow(p);
+    await settle();
+    assert.equal(waiting.length, 2);
+    p.find("row agent-7").click();
+    await settle();
+    assert.equal(p.text("main"), "This session is excluded.");
+    waiting.forEach((release) => release());
+    await ping;
+    await settle();
+    assert.equal(p.text("main"), "This session is excluded.");
+});
+
+test("steps that were on their way when the facts were taken away bring nothing back either", async () => {
+    const p = await open(8);
+    await p.click("view steps");
+    let release;
+    p.server.answer = (url, answer) => /main.trace/.test(url) ? new Promise((resolve) => { release = () => resolve(answer(url)); })
+        : /trace/.test(url) ? [403, "This session is excluded."] : answer(url);
+    const ping = grow(p);
+    await settle();
+    const who = p.find("who");
+    who.value = "agent-7";
+    who.onchange();
+    await settle();
+    release();
+    await ping;
+    await settle();
+    assert.equal(p.text("main"), "This session is excluded.");
+});
+
+test("a new question stops the older one, and its late answer doesn't count", async () => {
+    const p = await open(8);
+    const waiting = [];
+    p.server.answer = (url, answer) => url === "/api/agents/main/trace" ? new Promise((resolve) => { waiting.push(() => resolve(answer(url))); }) : answer(url);
+    p.calls.length = p.signals.length = 0;
+    await p.click("view steps", "view agents");
+    assert.ok(!p.signals[0].aborted);
+    await p.click("row agent-7", "back", "view steps");
+    assert.deepEqual(p.calls.map((url) => url.split("/")[3]), ["main", "agent-7", "main"]);
+    assert.ok(p.signals[0].aborted);
+    await settle(200); // the page shows what it has: numbers and times
+    assert.equal(p.$(".turn").length, 0);
+    waiting[0]();
+    await settle();
+    assert.equal(p.$(".turn").length, 0);
+    waiting[1]();
+    await settle();
+    assert.equal(p.$(".turn").length, 7);
+});
+
+// ---- moves, answers and clicks that cross ----
+
+test("the zoom into an agent is still there when its steps arrive, also after a rebuild", async () => {
+    const p = await open(8);
+    for (let i = 0; i < 2; i++) {
+        p.moves.length = 0;
+        await p.click("block agent-7");
+        const layer = p.$(".layer")[0], zoom = p.moves.find((m) => m.node === layer);
+        assert.match(zoom.frames[0].transform, /^translate/);
+        assert.ok(!zoom.isCancelled);
+        assert.equal(p.calls.at(-1), "/api/agents/agent-7/trace");
+        assert.equal(p.moves.filter((m) => m.onfinish).length, 1, "the old drawing is still on its way out");
+        await p.click("back");
+        await grow(p);
+    }
+});
+
+test("a rebuild waits for the end of a zoom", async () => {
+    const p = await open(8);
+    await p.click("block agent-7");
+    const layer = p.$(".layer")[0];
+    const ping = grow(p);
+    await settle(50);
+    assert.equal(p.$(".layer")[0], layer);
+    await ping;
+    assert.notEqual(p.$(".layer")[0], layer);
+});
+
+test("steps that arrive late still fill the part that shows them", async () => {
+    const p = await open(8);
+    let release;
+    p.server.answer = (url, answer) => /trace/.test(url) ? new Promise((resolve) => { release = () => resolve(answer(url)); }) : answer(url);
+    await p.click("row agent-7");
+    p.find("row Tools").click();
+    await settle(200);
+    assert.ok(!p.find("row Bash"), "no step to open yet");
+    release();
+    await settle();
+    assert.ok(p.find("row Bash"));
+});
+
+test("a drawing that leaves can't be clicked, and gives its focus to the new one", async () => {
+    const p = await open(8);
+    p.find("block agent-7").focus();
+    await p.click("block agent-7");
+    const [old, fresh] = p.body.querySelectorAll(".layer");
+    assert.equal(old.inert, true);
+    assert.ok(!fresh.inert);
+    assert.ok(fresh.contains(p.active));
+    assert.equal(p.active.dataset.key, "block Tools");
+});
+
+test("a click during a zoom stops it", async () => {
+    const p = await open(8);
+    p.find("block agent-7").click();
+    const zoom = p.moves.find((m) => m.node === p.$(".layer")[0]);
+    p.find("back").click();
+    assert.ok(zoom.isCancelled);
+    assert.equal(p.title(), "8 agents");
+});
+
+test("Back to a long list brings the row that was left into view, a rebuild doesn't", async () => {
+    const p = await open(60);
+    const { id } = p.server.snapshot.overview.agents[50];
+    p.press("Enter");
+    p.find(`row ${id}`).focus();
+    p.find(`row ${id}`).click();
+    await settle();
+    p.press("Escape");
+    await settle();
+    assert.equal(p.active.dataset.key, `row ${id}`);
+    assert.deepEqual(p.scrolled.at(-1), [`row ${id}`, "nearest"]);
+    p.scrolled.length = 0;
+    p.$(".rows")[0].scrollTop = 900;
+    await grow(p);
+    assert.equal(p.active.dataset.key, `row ${id}`);
+    assert.deepEqual(p.scrolled, []);
+    assert.equal(p.$(".rows")[0].scrollTop, 900, "the list stays where it was");
+});
+
+test("paging by keyboard goes on in one direction and never turns round by itself", async () => {
+    const p = await open(60);
+    await p.click("view flame");
+    p.press("Enter");
+    const seen = [];
+    p.$(".note").find((n) => n.textContent.startsWith("Next")).focus();
+    for (let i = 0; i < 6 && /Next/.test(p.active.textContent); i++) {
+        p.active.click();
+        await settle();
+        seen.push(rowsOf(p)[0]);
+    }
+    assert.ok(seen.length > 0 && new Set(seen).size === seen.length, seen.join());
+    assert.match(p.active.dataset.key, /^row /, "at the end the focus goes to the rows");
+});
+
+test("after a key press only what the key did stays still", async () => {
+    const p = await open(8);
+    p.press("Shift");
+    p.server.snapshot.overview.agents[7].steps++;
+    await grow(p);
+    assert.deepEqual(p.moves.map((m) => m.options.duration), [600]);
+});
+
+// ---- keys, Play and size ----
+
+test("arrow keys go round the blocks, and the block in focus is named", async () => {
+    const p = await open(8);
+    p.press("Tab");
+    const arrow = (key) => p.active.onkeydown({ key, preventDefault() {} });
+    p.find("block main").focus();
+    arrow("ArrowRight");
+    assert.equal(p.active.dataset.key, "block agent-1");
+    assert.equal(p.$(".under")[0].children[0].textContent, "Explore 1, 8 min");
+    arrow("ArrowUp");
+    arrow("ArrowLeft");
+    assert.equal(p.active.dataset.key, "block agent-7");
+});
+
+test("Timeline is one stop for Tab, and the arrow keys go along and to the next agent", async () => {
+    const p = await open(8);
+    await p.click("view timeline");
+    const stops = () => p.$(".b").filter((n) => n.tabIndex === 0).map((n) => n.dataset.key);
+    const arrow = (key) => p.active.onkeydown({ key, preventDefault() {} });
+    assert.deepEqual(stops(), ["bar main@0"]);
+    p.press("Tab");
+    p.find("bar main@0").focus();
+    arrow("ArrowRight");
+    assert.match(p.active.attrs["aria-label"], /^main, 5 min of Bash/);
+    assert.equal(p.$(".now")[0].textContent, p.active.attrs["aria-label"]);
+    arrow("ArrowDown");
+    assert.match(p.active.attrs["aria-label"], /^Explore 1, /);
+    assert.deepEqual(stops(), [p.active.dataset.key]);
+    arrow("ArrowUp");
+    assert.match(p.active.attrs["aria-label"], /^main, /);
+});
+
+// Runs Play to the end in frames of 50 ms. Returns the places where its line stood.
+function playOut(p) {
+    const begun = p.context.performance.now(), places = new Set();
+    for (let at = 0; at < 10000 && p.frames.length; at += 50) {
+        p.frames.splice(0).forEach((run) => run(begun + at));
+        if (!p.body.querySelector(".head").hidden)
+            places.add(p.body.querySelector(".head").style.transform);
+    }
+    return places;
+}
+
+test("Play sweeps, also when a key started it, and with reduced motion it goes in steps", async () => {
+    const p = await open(8);
+    await p.click("view timeline");
+    p.press("Enter");
+    p.find("play").click();
+    assert.equal(p.find("play").textContent, "Stop");
+    assert.ok(playOut(p).size > 100);
+    assert.equal(p.find("play").textContent, "Play");
+
+    const calm = await open(8, { isReduced: true });
+    await calm.click("view timeline", "play");
+    const places = playOut(calm).size;
+    assert.ok(places > 10 && places <= 21, String(places));
+});
+
+test("Play ends when its view goes", async () => {
+    const p = await open(8);
+    await p.click("view timeline", "play");
+    const { length } = p.stopped;
+    await p.click("view agents");
+    assert.equal(p.stopped.length, length + 1);
+});
+
+test("Timeline and Steps are drawn again when the window has another width, and only then", async () => {
+    const p = await open(8);
+    await p.click("view timeline");
+    const bar = p.find("bar main@0"), wide = bar.style.width;
+    p.fire("resize");
+    await settle(150);
+    assert.equal(p.find("bar main@0"), bar);
+    p.context.innerWidth = 600;
+    p.ids.get("stage").clientWidth = 560;
+    p.fire("resize");
+    await settle(150);
+    assert.ok(parseFloat(p.find("bar main@0").style.width) < parseFloat(wide));
+});
+
+test("opening a step changes only its row and the one that was open", async () => {
+    const p = await open(8);
+    await p.click("view steps", "row main/11");
+    const rows = p.$(".s");
+    await p.click("row main/12");
+    assert.deepEqual(p.$(".s"), rows);
+    assert.deepEqual(p.$(".s").filter((n) => n.attrs["aria-expanded"] === "true").map((n) => n.dataset.key), ["row main/12"]);
+    assert.equal(p.$(".open-step").length, 1);
+    const list = rows[0].parentNode.children;
+    assert.equal(list[list.indexOf(p.find("row main/12")) + 1], p.$(".open-step")[0]);
+    assert.equal(p.$("rect").filter((n) => n.attrs.height === "4").length, 1, "one thick piece in the line");
+    await p.click("row main/12");
+    assert.equal(p.$(".open-step").length, 0);
+    assert.equal(p.$("rect").filter((n) => n.attrs.height === "4").length, 0);
 });

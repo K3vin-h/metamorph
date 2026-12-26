@@ -42,6 +42,7 @@ h2{font-size:20px;font-weight:600;letter-spacing:-.01em;margin:0 0 4px;overflow-
 .rows{border-top:1px solid var(--line)}
 .rows.long{max-height:358px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#3a3d45 #000}
 .r{display:grid;grid-template-columns:minmax(0,128px) minmax(0,1fr) auto;gap:14px;align-items:center;width:100%;padding:9px 0;border-bottom:1px solid var(--line)}
+.r{scroll-margin:70px 0 24px}
 button.r{transition:background-color 120ms ease}
 button.r:hover,button.r.on{background:#15171b}
 button.r:focus-visible{outline-offset:-2px}
