@@ -15,6 +15,8 @@ metamorph shows one session, finished or running, in four views:
 - **Timeline:** what happened when, and what ran at the same time.
 - **Steps:** what one agent did, in order, in plain words.
 
+When more than one agent edited the same file, a link under the list of agents shows which ones, as "file 12". Edits made by shell commands aren't seen.
+
 In Claude Code, type `/metamorph` to open it for the running session. `/metamorph demo` shows a made-up session.
 
 Until version 2 is published, load it from your clone. If version 1 is installed, turn it off first, or it answers `/metamorph`:
@@ -30,7 +32,7 @@ For the web page, run `trace`. Version 2 is not published yet, so this `git clon
 
 ```bash
 git clone -b v2 https://github.com/K3vin-h/metamorph.git && cd metamorph
-node dist/index.js trace <session-id | path> [--port N]
+node dist/index.js trace <session-id | path> [<other session>] [--port N]
 ```
 
 To find a session ID, list your newest logs. The file name without `.jsonl` is the ID, and its first 8 characters are enough.
@@ -38,6 +40,8 @@ To find a session ID, list your newest logs. The file name without `.jsonl` is t
 ```bash
 ls -t ~/.claude/projects/*/*.jsonl | head -5
 ```
+
+**To compare two sessions,** give both. The page then has a fifth view, **Compare**, with agents, time, tokens and errors side by side. It does not say which one is better.
 
 The command starts a server on `127.0.0.1` (port 4870 by default) and prints a `Trace ready:` URL with a token that is new on each run. Open it. Ctrl+C stops the server and the link.
 
@@ -84,7 +88,7 @@ CLAUDE_PLUGIN_DATA=~/.claude/plugins/data/metamorph-metamorph node <metamorph fo
 
 Run them from your project folder: that is how metamorph knows which project you mean. `<metamorph folder>` is your clone or the installed plugin folder. Keep `CLAUDE_PLUGIN_DATA=…` in front: without it a clone looks for backups in its own folder.
 
-**Rollback does not overwrite a file that changed since metamorph wrote it**: it refuses and names the backup, so you can copy what you want by hand (a save made in the very instant of replacing the file can still be lost). `rollback-list` marks such files `DIVERGED`. All commands: [docs/configuration.md](docs/configuration.md#commands).
+**Rollback does not overwrite a file that changed since metamorph wrote it**: it refuses and names the backup, so you can copy what you want by hand (a save made in the very instant of replacing the file can still be lost). `rollback-list` marks such files `DIVERGED`. Undo goes one step back per file: metamorph's next write to a file replaces its backup. All commands: [docs/configuration.md](docs/configuration.md#commands).
 
 ## Privacy and safety
 

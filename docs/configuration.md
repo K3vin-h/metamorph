@@ -59,7 +59,7 @@ The `/metamorph` pane is the only slash command and calls none of these. Run the
 
 | Command | Purpose |
 |---------|---------|
-| `trace <session-id \| path> [--port N]` | Open one Claude Code session in a local page ([Session Trace](session-trace.md)). Facts only |
+| `trace <session-id \| path> [<other session>] [--port N]` | Open one Claude Code session in a local page, or two to compare them ([Session Trace](session-trace.md)). Facts only |
 | `paths` | Print resolved plugin, data and host roots as JSON |
 | `improve-review <id>` | Apply the patch in memory, build and store the diff |
 | `improve-approve <id>` / `improve-reject <id>` / `improve-list` | Suggestion lifecycle, one suggestion at a time |
