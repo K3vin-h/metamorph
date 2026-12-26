@@ -182,6 +182,20 @@ function carried(state, held, snapshot) {
     }
 }
 
+// Which config.jsonc there is to read: 0 the data folder's, 1 the plugin's copy, 2 none. Each run is a new process, so
+// the pane keeps this: settings that were there and are gone would take their exclusions with them.
+function settingsRank({ dataRoot, pluginRoot }) {
+    const at = [dataRoot, pluginRoot].findIndex((root) => {
+        try {
+            return fs.statSync(path.join(root, "config.jsonc"), { throwIfNoEntry: false }) !== undefined;
+        }
+        catch {
+            return true; // there, but not to be read: the settings are refused where they are loaded
+        }
+    });
+    return at < 0 ? 2 : at;
+}
+
 async function answer(given, facts, stdin) {
     const state = {
         ...BASE, view: given.view, agent: given.agent ?? null, part: given.part ?? "", step: Number(given.step ?? 0),
@@ -192,6 +206,7 @@ async function answer(given, facts, stdin) {
     let snapshot;
     let held = null;
     let extra = [];
+    let settings;
     if (given.demo)
         snapshot = demo();
     else {
@@ -201,9 +216,11 @@ async function answer(given, facts, stdin) {
         // `have: 0` is equal to nothing: it asks for a reading with a revision counted from the files.
         const kept = given.fresh ? { have: 0 } : given.have !== undefined ? { have: Number(given.have) }
             : isOfLog(held, file) ? { held } : { have: 0 };
+        const before = settingsRank(folders);
         snapshot = await facts.buildSnapshot(file, projects, { ...folders, live: sent.live, isCurrent: true, ...kept });
+        settings = Math.max(before, settingsRank(folders));
         if (snapshot.same)
-            return { revision: snapshot.revision, same: true };
+            return { revision: snapshot.revision, same: true, settings };
         checked(facts, snapshot);
         if (missingSettingsNote(folders.pluginRoot, folders.dataRoot))
             extra = [NO_SETTINGS];
@@ -213,6 +230,8 @@ async function answer(given, facts, stdin) {
     if (moved.isGone)
         made.gone = words.GONE;
     made.head = given.demo ? MADE_UP : HEAD;
+    if (settings !== undefined)
+        made.settings = settings;
     made.notices = [...extra, ...made.notices];
     if (made.chip) {
         const { places, selected, ...chip } = made.chip;

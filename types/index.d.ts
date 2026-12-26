@@ -56,6 +56,8 @@ export type Answer = {
   notices: string[];
   /** Steps only: the All / Failed switch has something to show. */
   hasFailed: boolean;
+  /** Which settings file the program found, the smaller the better. Not sent for made-up data. */
+  settings?: number;
 };
 
 /** What one size of the pane shows. `wish` is what was asked for, `session` whose facts these are. */
