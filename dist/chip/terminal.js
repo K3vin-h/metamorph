@@ -126,7 +126,9 @@ async function runTerminal({ build, check, head, stdin, stdout, env = process.en
         cursor = Math.min(cursor, shown.rows.length - 1);
         // As on the page: a small "i" with the number of notices in the last line. The keys show them too.
         const count = shown.notices.length;
-        const mark = count ? [`i ${count}`, ...(info && !keys ? shown.notices.flatMap((n) => wrapped(n, columns)) : [])] : [];
+        const said = count ? [`i ${count}`, ...(info && !keys ? shown.notices.flatMap((n) => wrapped(n, columns)) : [])] : [];
+        // A frame higher than the terminal would scroll, and some terminals keep what scrolled off past a clear.
+        const mark = said.slice(0, Math.max(1, rows - 2));
         const screen = ansi(screenOf(shown, { columns, rows: rows - mark.length, keys, cursor }), { color });
         stdout.write(CLEAR + [screen, ...mark].join("\n").replaceAll("\n", "\r\n"));
     }

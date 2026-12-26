@@ -5,7 +5,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { confinePath, sha256 } = require("../security.js");
-const { sessionFolders, mayOpenByEveryName, RUNNING_MS, OPEN_CALL_MS } = require("./findSession.js");
+const { sessionFolders, mayOpenByEveryName, linkScan, RUNNING_MS, OPEN_CALL_MS } = require("./findSession.js");
 const { openSession } = require("./readSession.js");
 const { configRoot, loadLimits } = require("./limits.js");
 const { settingsDirs } = require("./limitSources.js");
@@ -37,11 +37,13 @@ async function open(mainFile, projectsRoot, options) {
     const id = path.basename(file, ".jsonl");
     const given = Object.fromEntries(LIMIT_OPTIONS.filter((k) => options[k] !== undefined).map((k) => [k, options[k]]));
     let folders = [];
-    const limitsNow = () => {
+    // One look at the links for the whole build, taken after sessionFolders.
+    let scan;
+    const limitsNow = (links = scan) => {
         try {
             const limits = loadLimits({ ...given, folders, sessionId: id });
             // Every question about a log or an info file is asked about both of its names.
-            return { ...limits, mayOpenLog: mayOpenByEveryName(limits.mayOpenLog, projectsRoot) };
+            return { ...limits, mayOpenLog: mayOpenByEveryName(limits.mayOpenLog, projectsRoot, links) };
         }
         catch {
             throw new FactsError("settings");
@@ -60,6 +62,7 @@ async function open(mainFile, projectsRoot, options) {
         // Only TraceError's own fixed words are looked at.
         throw new FactsError(/ over \d+ MB$/.test(err.message) ? "too-large" : "no-log");
     }
+    scan = linkScan(projectsRoot);
     const limits = limitsNow();
     if (limits.excludesSession({ id, folder: folders[0] }))
         throw new FactsError("excluded");
@@ -801,7 +804,7 @@ async function snapshot(mainFile, projectsRoot, options) {
     const again = () => {
         if (isDeleted(session.file))
             return "no-log";
-        const limits = session.limitsNow();
+        const limits = session.limitsNow(linkScan(projectsRoot));
         if (limits.excludesSession({ id: session.id, folder: session.folders[0] }))
             return "excluded";
         if (!limits.mayOpenLog(session.file))

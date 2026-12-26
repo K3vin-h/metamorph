@@ -42,14 +42,14 @@ const path = __importStar(require("path"));
 const os = require("os");
 const { atomicWrite } = require("./atomicWrite.js");
 const crypto = require("crypto");
-function copyPathIfMissing(src, dest) {
-    if (!fs.existsSync(src))
+function copyPathIfMissing(src, dest, skip) {
+    if (src === skip || !fs.existsSync(src))
         return;
     const stat = fs.statSync(src);
     if (stat.isDirectory()) {
         fs.mkdirSync(dest, { recursive: true });
         for (const entry of fs.readdirSync(src)) {
-            copyPathIfMissing(path.join(src, entry), path.join(dest, entry));
+            copyPathIfMissing(path.join(src, entry), path.join(dest, entry), skip);
         }
         return;
     }
@@ -279,20 +279,45 @@ function mergeManifest(dataRoot, existing, pluginRoot) {
     if (Object.keys(merged).length > 0)
         atomicWrite(path.join(newBackups, "manifest.json"), JSON.stringify({ entries: merged }, null, 2), { mode: 0o600 });
 }
+// A list that is there but can't be read is the user's history: it is never merged over
+function isDamagedList(file) {
+    try {
+        const m = JSON.parse(fs.readFileSync(file, "utf8"));
+        return !(m && m.entries && typeof m.entries === "object" && !Array.isArray(m.entries)
+            && Object.values(m.entries).every(isValidEntry));
+    }
+    catch (err) {
+        return err.code !== "ENOENT";
+    }
+}
+// Returns the damaged backup list that held the merge back, if one did
 function ensurePersistentData(pluginRoot, dataRoot) {
     fs.mkdirSync(dataRoot, { recursive: true });
     if (path.resolve(pluginRoot) === path.resolve(dataRoot))
-        return;
+        return null;
     // One-time copy from the plugin's own folder, never from a neighbouring one; the marker stops
     // deleted files resurrecting.
     const marker = path.join(dataRoot, ".migrated");
     if (fs.existsSync(marker))
-        return;
+        return null;
     const existingEntries = readEntries(path.join(dataRoot, "backups", "manifest.json"));
     // report.md is always generated from analysis.json — never copy a stale bundle copy
-    for (const name of ["config.jsonc", "data", "suggestions", "backups"])
-        copyPathIfMissing(path.join(pluginRoot, name), path.join(dataRoot, name));
+    const copied = path.join(dataRoot, ".copied");
+    if (!fs.existsSync(copied)) {
+        // A damaged list is not copied: the copy would still be damaged after the original is repaired
+        const shipped = path.join(pluginRoot, "backups", "manifest.json");
+        const skip = isDamagedList(shipped) ? shipped : undefined;
+        for (const name of ["config.jsonc", "data", "suggestions", "backups"])
+            copyPathIfMissing(path.join(pluginRoot, name), path.join(dataRoot, name), skip);
+    }
+    const damaged = [dataRoot, pluginRoot].map((root) => path.join(root, "backups", "manifest.json")).find(isDamagedList);
+    if (damaged) {
+        // The merge waits for a repair; the copy is done, so that what the user deletes stays deleted
+        fs.writeFileSync(copied, new Date().toISOString(), "utf8");
+        return damaged;
+    }
     mergeManifest(dataRoot, existingEntries, pluginRoot);
     fs.writeFileSync(marker, new Date().toISOString(), "utf8");
+    return null;
 }
 //# sourceMappingURL=runtime.js.map

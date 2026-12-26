@@ -256,3 +256,92 @@ test("in a real process: SIGINT, SIGTERM and a closed pipe", async () => {
         if (how !== "EPIPE") assert.ok(out.endsWith(LEAVE), how);
     }
 });
+
+test("the link to the shared files has a number key and the arrows, and a file page outlives a rebuild", async () => {
+    const w = world({ every: 2, build: async ({ have }) => demo({ revision: have + 1, ...(have ? {} : { revision: 1 }) }) });
+    await settle();
+    assert.match(w.screen(), / 6 2 files edited by more than one agent/);
+    await w.press("\x1b[A", "\r");
+    assert.match(w.screen(), /Files edited by more than one agent/);
+    await w.press("1");
+    assert.match(w.screen(), /file 12[\s\S]*Edited by 3 agents/);
+    await w.press("r");
+    assert.match(w.screen(), /file 12[\s\S]*Edited by 3 agents/);
+    assert.doesNotMatch(w.screen(), /no longer/);
+    await w.press("b");
+    assert.match(w.screen(), / 1 file 12/);
+    w.stdin.emit("data", "q");
+    await w.done;
+});
+
+test("the words of a flame row with started agents are never cut", async () => {
+    const made = require("./fixtures/flame-60.json");
+    const snapshot = { ...made.snapshot, names: { agents: new Set(made.names.agents), skills: new Set(made.names.skills) }, ticking: false };
+    for (const columns of [40, 60, 100]) {
+        const w = world({ build: async () => snapshot });
+        w.stdout.columns = columns;
+        w.stdout.rows = 60;
+        await settle();
+        await w.press("f");
+        const drawn = w.screen().replace(/\s+/g, " ");
+        w.stdin.emit("data", "q");
+        await w.done;
+        assert.match(drawn, /with the agents they started/, String(columns));
+        // One bar width on every row, or the bars would not compare.
+        const widths = w.screen().split("\r\n").map((l) => (l.match(/[━─]+/) || [""])[0].length).filter(Boolean);
+        assert.ok(new Set(widths).size <= 1 && (columns < 60 || widths.length), `${columns}: ${widths}`);
+    }
+});
+
+test("in a very short terminal every step can still be reached by the arrows, and an opened one is shown", async () => {
+    for (const rows of [3, 6, 10]) {
+        const w = world();
+        w.stdout.rows = rows;
+        await settle();
+        await w.press("s");
+        const unseen = [];
+        for (let i = 0; i < 8; i++) {
+            await w.press("\x1b[B");
+            if (!new RegExp(`>${i + 1} ${i + 1} `).test(w.screen()))
+                unseen.splice(unseen.length, 0, i + 1);
+            assert.ok(w.screen().split("\r\n").length <= rows);
+        }
+        await w.press("8");
+        const opened = w.screen();
+        w.stdin.emit("data", "q");
+        await w.done;
+        assert.deepStrictEqual(unseen, [], String(rows));
+        assert.match(opened, /\n \d 8 +Started Explore 5/, String(rows));
+    }
+});
+
+test("in a short terminal the arrows reach the link to the shared files", async () => {
+    const w = world();
+    w.stdout.rows = 10;
+    await settle();
+    await w.press("\x1b[A");
+    const drawn = w.screen();
+    w.stdin.emit("data", "q");
+    await w.done;
+    assert.match(drawn, />6 2 files edited by more than one agent/);
+});
+
+test("no frame is higher than the terminal, so a refused session leaves no old line to scroll back to", async () => {
+    let allowed = "same";
+    const noisy = () => demo({ overview: { ...demo().overview, hidden: 2, notices: ["x ".repeat(200).trim()] } });
+    const w = world({ build: async () => noisy(), check: () => allowed, every: 2 });
+    w.stdout.columns = 40;
+    w.stdout.rows = 8;
+    await settle();
+    await w.press("i", "?");
+    const frames = w.seen.out.split("\x1b[2J");
+    allowed = "excluded";
+    await settle();
+    const after = w.screen();
+    w.stdin.emit("data", "q");
+    await w.done;
+    assert.ok(frames.every((f) => f.split("\n").length <= 8), String(Math.max(...frames.map((f) => f.split("\n").length))));
+    assert.strictEqual(after.split("\n").length, 1);
+    assert.doesNotMatch(after, /agents|main|Explore/);
+    assert.doesNotMatch(w.seen.out, /\x1b\]/);
+});
