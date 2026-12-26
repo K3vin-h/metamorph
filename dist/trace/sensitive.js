@@ -3,8 +3,10 @@
 // Best effort, not a guarantee. Every rule is bounded so hostile input stays close to linear.
 // Known limits, left on purpose: prose is read only as "password is X" and "use X as the password", in English; unquoted
 // values that read as code (password = abc.def, token: newToken, password: $NAME) stay.
+const os = require("os");
 const path = require("path");
 const { scrubSecrets, scrubTokenShapes } = require("../security.js");
+const { denyPlaces, compileGlobs: compile } = require("../permissions.js");
 
 // What a caller gets instead of the raw text when scrubbing itself fails.
 const WITHHELD = "[withheld: could not be redacted]";
@@ -672,92 +674,6 @@ const DENY_ALWAYS = Object.freeze([
 // Every built-in glob needs one of these in the path: a cheap test before the big regex.
 const BUILTIN_HINT = /\.env|environ|credentials|secrets|\.ssh|\.aws|\.gnupg|\.kube|\.docker|netrc|npmrc|pgpass|\.pem|\.key|id_(?:rsa|ed25519|ecdsa)|service-account|hosts\.yml|_history/i;
 
-// Same translation as permissions.globToRegex, joined so thousands of candidates don't recompile it.
-function globSource(glob, meta = /\*\*\/|\*\*|\*|[.+^${}()|[\]\\?]/g) {
-    return glob.replace(meta, (t) => t === "**/" ? "(?:[^/]+/)*" : t === "**" ? ".*" : t === "*" ? "[^/]*" : "\\" + t);
-}
-// The shared "**/" prefix is factored out: repeating it per glob makes every miss far slower.
-// A regular expression can take exponential time on these: three or more wildcards after a leading "**/".
-// "?" counts where it is left to the engine as a quantifier.
-const isSlow = (glob, wild) => (glob.replace(/^\*\*\//, "").match(wild) ?? []).length > 2;
-
-// The case folding of a RegExp with the "i" flag.
-function fold(c) {
-    const upper = c.toUpperCase();
-    return upper.length !== 1 || (c.charCodeAt(0) >= 128 && upper.charCodeAt(0) < 128) ? c : upper;
-}
-
-// The same language as globSource, matched by following every position at once: linear in the path.
-// loose: "?" makes a literal before it optional, as the engine reads it; after a wildcard it changes nothing.
-function walker(glob, loose) {
-    const tokens = [];
-    for (const [t] of glob.matchAll(/\*\*\/|\*\*|\*|[^]/g)) {
-        const last = tokens[tokens.length - 1];
-        if (loose && t === "?" && last) {
-            if (last.char !== undefined)
-                last.optional = true;
-        }
-        else
-            tokens.push(t[0] === "*" ? { star: t } : { char: fold(t) });
-    }
-    return (path) => {
-        const text = Array.from({ length: path.length }, (_, i) => fold(path[i]));
-        let now = new Uint8Array(text.length + 1);
-        now[0] = 1;
-        for (const { char, optional, star } of tokens) {
-            const next = new Uint8Array(text.length + 1);
-            let live = 0;
-            let segment = false; // "**/": a start sits before this point in the current segment
-            let done = false; // "**/": whole segments end just before this point
-            for (let i = 0; i <= text.length; i++) {
-                if (star === "**/") {
-                    next[i] = now[i] || done;
-                    done = text[i] === "/" && segment;
-                    segment = text[i] !== "/" && (segment || next[i] === 1);
-                }
-                else if (star)
-                    next[i] = now[i] || (i > 0 && next[i - 1] && (star === "*" ? text[i - 1] !== "/" : !/[\n\r\u2028\u2029]/.test(text[i - 1])));
-                else
-                    next[i] = (optional && now[i]) || (i > 0 && now[i - 1] && text[i - 1] === char);
-                live |= next[i];
-            }
-            if (!live)
-                return false;
-            now = next;
-        }
-        return now[text.length] === 1;
-    };
-}
-
-// walk: false for the built-in globs, which are fixed and safe as one expression.
-function compile(all, walk = true) {
-    const walked = all.filter((g) => walk && isSlow(g, /\*+/g));
-    const slow = walked.map((g) => walker(g, false));
-    const globs = all.filter((g) => !walked.includes(g));
-    const deep = globs.filter((g) => g.startsWith("**/")).map((g) => globSource(g.slice(3)));
-    const other = globs.filter((g) => !g.startsWith("**/")).map((g) => globSource(g));
-    // "?" is literal here. permissions.js leaves it to the regex engine, so that reading is added too
-    // where it compiles: the trace is never less strict than the watcher.
-    for (const glob of all.filter((g) => g.includes("?"))) {
-        const loose = `(?:${globSource(glob, /\*\*\/|\*\*|\*|[.+^${}()|[\]\\]/g)})`;
-        try {
-            new RegExp(loose);
-            if (walk && isSlow(glob, /\*+|\?/g))
-                slow.push(walker(glob, true));
-            else
-                other.push(loose);
-        }
-        catch {
-            // not a pattern on its own: the literal reading stands
-        }
-    }
-    if (deep.length)
-        other.push(`(?:[^/]+/)*(?:${deep.join("|")})`);
-    const regex = other.length ? new RegExp(`^(?:${other.join("|")})$`, "i") : null;
-    if (slow.length === 0)
-        return regex;
-    return { test: (path) => (regex !== null && regex.test(path)) || slow.some((match) => match(path)) };
-}
 const BUILTIN = compile(DENY_ALWAYS, false);
 
 const MAX_PATH = 1024;
@@ -771,11 +687,35 @@ const cache = new WeakMap();
 function compiled(privacy) {
     let entry = cache.get(privacy);
     if (!entry) {
-        const user = compile(privacy.denyGlobs ?? []);
+        const globs = privacy.denyGlobs ?? [];
+        const places = denyPlaces(globs, privacy.claudeRoot, true);
+        // all of them: "/?x" also reads as an optional "/"
+        const reads = (user) => (rel) => (BUILTIN_HINT.test(rel) && BUILTIN.test(rel)) || (user !== null && user.test(rel));
+        // the base matched none of these as places, so the old "?" reading is not added to them
+        const placed = compile(places.rooted, true, true, true, false);
+        const relative = reads(compile(globs));
+        // The Claude folder as written too: with a backslash or a drive letter it is not the same folder
         const root = path.posix.resolve("/", privacy.claudeRoot);
-        const hit = (rel) => (BUILTIN_HINT.test(rel) && BUILTIN.test(rel)) || (user !== null && user.test(rel));
-        const relative = (abs) => abs.startsWith(root + "/") ? abs.slice(root.length + 1) : abs.slice(1);
-        cache.set(privacy, entry = { root, hit, relative });
+        const under = (abs) => (abs.startsWith(root + "/") ? abs.slice(root.length + 1) : abs.slice(1));
+        // no "?" as any one character, no "/" or "~/" place, no link: it only ever takes a denial away
+        const plain = reads(compile(globs, true, true, false));
+        const literal = (abs) => plain(under(abs));
+        const hit = (abs) => {
+            const spelled = places.spell(abs);
+            return (root !== places.roots[0] && relative(under(abs))) || spelled.relative.some(relative)
+                || (placed !== null && spelled.rooted.some((p) => placed.test(p)));
+        };
+        // A log also writes the home folder as ~ or $HOME: read that way too, a link or not.
+        const tilde = /^(?:.*?\/)?(?:~|\$HOME|\$\{HOME\})(?=\/|$)/;
+        const homeHit = (file, base) => {
+            if (!file.includes("~") && !file.includes("HOME") && !base.includes("~"))
+                return false;
+            const piece = slashes(file);
+            // a "~" that starts the file is the one that is home, not one in the folder before it
+            const joined = piece.startsWith("/") ? piece : /^(?:~|\$HOME|\$\{HOME\})(?:\/|$)/.test(piece) ? `/${piece}` : `${base}/${piece}`;
+            return tilde.test(joined) && hit(absolute(joined.replace(tilde, () => slashes(os.homedir())), "/"));
+        };
+        cache.set(privacy, entry = { root, roots: places.roots, literal, hit, homeHit });
     }
     return entry;
 }
@@ -793,26 +733,34 @@ function absolute(file, base) {
 // Is this one path denied? Fails closed on the roots and on anything unreadable, and folds case everywhere.
 function isDenied(file, privacy) {
     try {
-        const { root, hit, relative } = compiled(privacy);
+        const { root, roots, hit, homeHit } = compiled(privacy);
         const abs = absolute(file, "/");
-        return abs === "/" || abs === root || hit(relative(abs));
+        return abs === "/" || abs === root || roots.includes(abs) || hit(abs) || homeHit(file, "/");
     }
     catch {
         return true;
     }
 }
 
+// A backslash is a separator in a Windows working folder, and part of a name in a POSIX one.
+const workingFolder = (cwd) => (cwd.startsWith("/") ? cwd : slashes(cwd));
+// A Windows one is also read as logged: a rule can match the whole of it as one name.
+const workingFolders = (cwd) => {
+    const logged = typeof cwd === "string" && cwd ? cwd : "/";
+    return [...new Set([workingFolder(logged), logged])];
+};
+
 // matcher(candidate, base) -> boolean. Unlike isDenied, the root folders themselves are not denied.
 function matcher(privacy) {
-    const { root, hit, relative } = compiled(privacy);
+    const { root, literal, hit, homeHit } = compiled(privacy);
     const memo = new Map(); // only long tokens are costly enough to remember
     const test = (file, base) => {
         // shortcut: only the tail of an over-long token is checked (NAME_MAX is 255), raise if real paths are longer
         const piece = file.length > MAX_PATH ? file.slice(-MAX_PATH) : file;
         const abs = absolute(piece, base);
-        return abs !== "/" && abs !== root && hit(relative(abs));
+        return (abs !== "/" && abs !== root && hit(abs)) || homeHit(piece, base);
     };
-    return (file, base) => {
+    const found = (file, base) => {
         if (file.length <= 200)
             return test(file, base);
         const key = base + "\0" + file;
@@ -821,6 +769,12 @@ function matcher(privacy) {
             memo.set(key, known = test(file, base));
         return known;
     };
+    // the literal reading alone, for the single words of a name with spaces
+    found.plain = (file, base) => {
+        const abs = absolute(file.length > MAX_PATH ? file.slice(-MAX_PATH) : file, base);
+        return abs !== "/" && abs !== root && literal(abs);
+    };
+    return found;
 }
 
 const isGlobText = (s) => /[*?[]|\{[^{}]{0,200},/.test(s);
@@ -905,17 +859,23 @@ const ENV_FILE_READ = /(?:^|[\s;|&(])(?:cat|head|tail|less|more|source|cp|scp)[ 
 const LINE_COUNT = /^\d{1,3}$/;
 
 // Adds the folders that cd, pushd and -C name. False when there are more than are followed.
+// Each is followed as written, and also with "--" skipped and a leading "~" read as home.
 function addFolders(bases, words, cwd) {
+    let written = cwd;
     let at = cwd;
+    const add = (folder) => bases.includes(folder) || (bases.length < MAX_BASES && bases.push(folder) > 0);
     for (let i = 0; i + 1 < words.length; i++) {
-        if (!(words[i] === "cd" || words[i] === "pushd" || (words[i] === "-C" && !LINE_COUNT.test(words[i + 1]))) || /[$*?[\\]/.test(words[i + 1]))
+        const counted = words[i] === "-C";
+        if (!counted && words[i] !== "cd" && words[i] !== "pushd")
             continue;
-        at = path.posix.resolve("/", at, words[i + 1]);
-        if (bases.includes(at))
-            continue;
-        if (bases.length === MAX_BASES)
+        const follows = (word) => !(counted && LINE_COUNT.test(word)) && !/[$*?[\\]/.test(word);
+        const next = words[i + 1];
+        if (follows(next) && !add(written = path.posix.resolve("/", written, next)))
             return false;
-        bases.push(at);
+        const word = next === "--" ? words[i + 2] ?? "--" : next;
+        // "~" is the home folder here, so that ".." after it goes above home
+        if (follows(word) && !add(at = path.posix.resolve("/", at, word.replace(/^~(?=\/|$)/, () => slashes(os.homedir())))))
+            return false;
     }
     return true;
 }
@@ -933,6 +893,10 @@ function shellWords(command) {
 }
 
 function deniedCommand(command, cwd, denied) {
+    // read once more with $HOME written as ~, which cd and the word split can follow
+    const tilded = command.replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, "~");
+    if (tilded !== command && deniedCommand(tilded, cwd, denied))
+        return true;
     const split = (t) => t.split(/[\s"'`=:;|&<>(),{}]+/).filter(Boolean);
     const words = split(command);
     const whole = shellWords(command);
@@ -1018,7 +982,7 @@ function deniedInCall(name, input, cwd, privacy) {
         // a string or number where the tool takes an object: nothing can be checked
         if (input !== undefined && input !== null && typeof input !== "object")
             return true;
-        return deniedInput(name, input, typeof cwd === "string" && cwd ? cwd : "/", matcher(privacy));
+        return workingFolders(cwd).some((base) => deniedInput(name, input, base, matcher(privacy)));
     }
     catch {
         return true;
@@ -1066,23 +1030,20 @@ function contentSources(line, next) {
 const LINE_NUMBERED = /^[:-]\d{1,9}[:-]/;
 // A sentence that merely mentions a file is not a path: with a space and no "/", no single word may be denied.
 const isPathLike = (p, base, denied) => p.includes("/") || !p.includes(" ")
-    || (denied(p, base) && !p.split(" ").some((word) => word !== "" && denied(word, base)));
+    || (denied(p, base) && !p.split(" ").some((word) => word !== "" && denied.plain(word, base)));
 
 // True when output holds lines from a denied file. A bare listing of its name is not a leak.
 function deniedInOutput(text, cwd, privacy) {
     try {
         const denied = matcher(privacy);
-        const base = typeof cwd === "string" && cwd ? cwd : "/";
         const lines = String(text).split("\n");
-        for (let i = 0; i < lines.length; i++) {
+        return workingFolders(cwd).some((base) => lines.some((full, i) => {
             // shortcut: paths are looked for in the first 4096 characters of a line
-            if (lines[i] === "")
-                continue;
-            const line = lines[i].slice(0, 4096).replace(/\r$/, "").replace(/\x1b\[[\d;]{0,20}[A-Za-z]/g, "");
-            if (contentSources(line, lines[i + 1] ?? "").some((p) => (LINE_NUMBERED.test(line.slice(line.indexOf(p) + p.length)) || isPathLike(p, base, denied)) && denied(p, base)))
-                return true;
-        }
-        return false;
+            if (full === "")
+                return false;
+            const line = full.slice(0, 4096).replace(/\r$/, "").replace(/\x1b\[[\d;]{0,20}[A-Za-z]/g, "");
+            return contentSources(line, lines[i + 1] ?? "").some((p) => (LINE_NUMBERED.test(line.slice(line.indexOf(p) + p.length)) || isPathLike(p, base, denied)) && denied(p, base));
+        }));
     }
     catch {
         return true;
