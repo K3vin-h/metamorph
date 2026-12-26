@@ -179,14 +179,14 @@ test("the answer says which settings were found, the worse of before and after t
 });
 
 test("limits that no longer allow it: the reason alone", async () => {
-    for (const allowed of ["changed", "settings", "blocked", "excluded"]) {
+    for (const allowed of ["changed", "settings", "blocked", "saved", "excluded"]) {
         const { facts } = stand({ allowed });
         assert.deepStrictEqual(await ask(["--keep"], { facts }), { reason: allowed });
     }
 });
 
 test("an unchanged session is checked too before it is said to be unchanged", async () => {
-    for (const allowed of ["changed", "settings", "blocked", "excluded"]) {
+    for (const allowed of ["changed", "settings", "blocked", "saved", "excluded"]) {
         const { facts } = stand({ built: () => ({ revision: 3, same: true }), allowed });
         assert.deepStrictEqual(await ask(["--have", "3"], { facts }), { reason: allowed });
     }
