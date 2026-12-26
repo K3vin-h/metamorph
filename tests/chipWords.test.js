@@ -132,7 +132,7 @@ test("sentence 9: a check with an unknown result", () => {
     says(s, [step(1, check(null))], 1);
     never(s, [step(1, check(true))], 1);
     says(s, [step(1, check(null, { ms: null, start: null, end: null }))], 1);
-    for (const o of [{ end: "running" }, { background: true }, { end: "guessed" }, { ms: null, end: null }])
+    for (const o of [{ end: "running" }, { background: true }, { end: "guessed", outcome: "unknown" }, { ms: null, end: null, outcome: "unknown" }])
         never(s, [step(1, check(null, o))], 1);
     never(s, [step(1, { checks: [{ kind: "test", same: 1, ok: null }, { kind: "lint", same: 2, ok: null }] })], 1);
 });
@@ -885,4 +885,25 @@ test("a command that didn't run is not said to have failed", () => {
     // It holds no check, so it may have been the next try of one that failed.
     const failed = step(1, { outcome: "failed", checks: [{ kind: "test", same: 1, ok: false }] });
     assert.ok(!meant([failed, notRun(2)], 1).includes("It did not try again."));
+});
+
+test("no failed calls is said plainly only when every outcome of the child is known", () => {
+    const start = step(1, { type: "subagent", tool: "Agent", command: null, agent: "agent-1", ms: 0 });
+    const overview = overviewOf([row("main"), row("agent-1", { name: "Explore 2", time: { work: 3000, about: true, missing: false },
+        tools: [{ tool: "Read", calls: 1, failed: 0, missing: false }] })]);
+    const said = (traces) => meaning({ agent: "main", steps: [start], requests: [] }, 1, overview, traces)[0];
+    const child = (outcome) => [{ agent: "agent-1", steps: [step(1, { tool: "Read", outcome, end: "guessed" })] }];
+    const known = "Explore 2 worked for about 3 s, with no failed calls";
+    assert.strictEqual(said(child("unknown")), `${known} that are known.`);
+    assert.strictEqual(said(child("ok")), `${known}.`, "a guessed length says nothing about the outcome");
+    assert.strictEqual(said(undefined), `${known} that are known.`, "its steps are not there");
+    assert.strictEqual(said([{ agent: "agent-1", steps: null }]), `${known} that are known.`);
+});
+
+test("a check's unknown result is said also when only its length is a guess", () => {
+    const s = "The result of this check is unknown.";
+    says(s, [step(1, check(null, { end: "guessed" }))], 1);
+    says(s, [step(1, check(null, { ms: null, own: null, end: null }))], 1);
+    never(s, [step(1, check(null, { end: "guessed", outcome: "unknown" }))], 1);
+    never(s, [step(1, check(null, { ms: null, own: null, end: null, outcome: "unknown" }))], 1);
 });

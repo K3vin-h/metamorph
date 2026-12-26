@@ -264,7 +264,7 @@ test("timeline: nobody worked, lanes, joining", () => {
     const s = session([{ segments: [model(0, 1000), tool("Read", 1000, 1000, { n: 2 }), tool("Grep", 1000, 1000, { n: 3 }), tool("A", 1000, 1000), tool("B", 1000, 1000), tool("C", 1000, 1000)] },
         worker(1, 0, { segments: [model(100000, 1000), tool("Bash", 101000, 10)] }), worker(2, 0, { segments: null, depth: null })]);
     const line = inOrder(s.flame, s.overview, { width: 400, smallest: 2, gap: 20 });
-    assert.deepStrictEqual(line.waits.map((w) => w.what), ["nobody worked"]);
+    assert.deepStrictEqual(line.waits.map((w) => w.what), ["no agent seen"]);
     const [main, one, two] = line.rows;
     assert.deepStrictEqual(main.bars.map((b) => b.lane), [0, 0, 1, 2, 3], "no lane above 3: the fifth call joins the fourth");
     assert.strictEqual(one.bars.length, 1, "a tiny call joins the bar before it");
@@ -519,7 +519,8 @@ test("a wait says unknown only when a shown agent has unknown time in it", () =>
     assert.deepStrictEqual(what([{ segments: [seg("unknown", 0, 120000), model(120000, 1000)] }]), ["unknown"]);
     assert.deepStrictEqual(what([idle]), ["nobody worked"]);
     assert.deepStrictEqual(what([idle], { hidden: 1 }), ["nobody worked"]);
-    assert.deepStrictEqual(what([idle, worker(1, 0, { segments: null })]), ["nobody worked"], "an agent without times has no stretch");
+    assert.deepStrictEqual(what([idle, worker(1, 0, { segments: null })]), ["no agent seen"], "it may have worked then");
+    assert.deepStrictEqual(what([idle, worker(1, 0, { segments: [], time: null })]), ["no agent seen"]);
     assert.deepStrictEqual(what([idle, worker(1, 0, { segments: [seg("unknown", 500000, 1000)] })]), ["nobody worked", "unknown"], "only the wait that holds it");
     assert.deepStrictEqual(what([idle, worker(1, 0, { segments: [seg("unknown", 60000, 1000)] })]), ["unknown"]);
     assert.deepStrictEqual(what([{ segments: [model(0, 1000), seg("unknown", 1000, 1000), model(301000, 1000)] }], { forYou: [{ start: 2000, ms: 299000 }] }), ["waiting for you"]);

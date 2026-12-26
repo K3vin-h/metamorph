@@ -172,11 +172,19 @@
             const failed = stop < 0 ? earlier.length : stop;
             return failed ? `Passed after ${failed} failed ${plural(failed, "try")}.` : null;
         }
-        const isOpen = s.end === "running" || s.background || s.end === "guessed" || (s.ms === null && s.start !== null);
+        // Sentence 4 already says a result isn't known. A length that is a guess says nothing about the check.
+        const isOpen = s.end === "running" || s.background
+            || (s.outcome === "unknown" && (s.end === "guessed" || (s.ms === null && s.start !== null)));
         return isOpen ? null : "The result of this check is unknown.";
     }
 
-    function startedWords(s, overview) {
+    // The overview counts failed calls, not those with an unknown outcome: only the child's own steps tell.
+    function isAllKnown(row, traces) {
+        const trace = traces.find((t) => t && t.agent === row.id);
+        return callsOf(row) === 0 || Boolean(trace && trace.steps && trace.steps.every((o) => o.outcome !== "unknown"));
+    }
+
+    function startedWords(s, overview, traces) {
         const row = s.type === "subagent" && s.agent !== "hidden" ? rowOf(overview, s.agent) : null;
         if (!row)
             return null;
@@ -186,8 +194,7 @@
         if (row.errors) {
             const calls = row.errors.filter((e) => e.tool !== null).length;
             const api = row.errors.length - calls;
-            const isShort = (row.tools || []).some((t) => t.missing); // a call without a result may have failed
-            how = `, with ${calls ? many(calls, "failed call") : `no failed calls${isShort ? " that are known" : ""}`}`
+            how = `, with ${calls ? many(calls, "failed call") : `no failed calls${isAllKnown(row, traces) ? "" : " that are known"}`}`
                 + (api ? ` and ${many(api, "API error")}` : "");
         }
         return row.status === "running" ? `${row.name} has worked for ${timeOf(row)} so far${how}.`
@@ -225,7 +232,8 @@
         return `${name} ${action === "edited" ? "edited" : "read"} this file ${uses.length} times, in steps ${where}.`;
     }
 
-    function meaning(trace, n, overview) {
+    // `traces`: those of other agents that the caller holds, for what a started agent did.
+    function meaning(trace, n, overview, traces = []) {
         const steps = trace.steps || [];
         const i = steps.findIndex((s) => s.n === n);
         if (i < 0)
@@ -256,7 +264,7 @@
             said.push(next ? `The next ${s.tool} call was step ${next.n}.${isNotRun(next) && next.outcome === "failed" ? " It didn't run." : then || ""}`
                 : isRunning ? `No other ${s.tool} call has come after it yet.` : `No other ${s.tool} call came after it.`);
         }
-        said.push(startedWords(s, overview), lengthWords(s, steps, name, isRunning), fileWords(s, steps, name));
+        said.push(startedWords(s, overview, traces), lengthWords(s, steps, name, isRunning), fileWords(s, steps, name));
         if (s.type === "prompt") {
             const end = after.findIndex((o) => o.type === "prompt");
             const followed = end < 0 ? after.length : end;
