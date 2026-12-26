@@ -117,7 +117,7 @@ Row = { id, parentId, depth, startedBy, name, agentType, model, status, start,
 | `context` | input + cacheRead + cacheWrite of the last request | null: unknown |
 | `contexts` | the same for each request, in order | an item is null when unknown; the list is null when the log can't be read |
 | `tools` | most `own` first, then most calls, then by label. Each entry also has `missing`: a call of that tool has no known length, and its boxes and rows say so; and `unknown`: how many of its calls have the outcome `unknown`, so "0 failed" reads `0 failed, 1 unknown` | null: the log can't be read. `failed` never counts denied calls. `own`: the sum of `own` of its segments with `doing` "tool", so 0 for `Agent`, `Task`, `AskUserQuestion` and `ExitPlanMode`. "model" work plus all `own` = `time.work` |
-| `files` | by `file` | One entry per file. A `Glob` path is never one; a `Grep` path is one only when its result shows it. `file`: number from 1. `read`, `edited`: uses. `first`: step. `label`: `"logged"` when any use is logged, else `"inferred"` |
+| `files` | by `file` | One entry per file. A `Glob` path is never one; a `Grep` path is one only when its result shows it: numbered lines without a file name, or a list of exactly that one file. A logged folder over 4,096 characters is taken as none when a call's paths are resolved. `file`: number from 1. `read`, `edited`: uses. `first`: step. `label`: `"logged"` when any use is logged, else `"inferred"` |
 | `skills` | by `first` | One entry per different skill. `skill`: a name from the list, else `"name not shown"` (then several entries can read the same) |
 | `errors` | by `n` | Failed calls and API errors. `tool`: label; null is an API error. Denied calls are not here |
 | `checks` | by `n`, then by place in the command | Denied calls are left out. `kind`: `test`, `build`, `lint`. `same`: see 3. `ok`: true, false, or null for "result unknown" |
@@ -137,7 +137,7 @@ or error: it is only an id in data, keys and addresses. `trace.exclude.agents` c
 `agent-N` goes to shown agents only: sorted by the time of their first row (none: last), then by logged ID as plain text.
 Files are numbered from 1 by their first successful use: time, then agent number (main is 0), then step, then place in the
 call. When `options.numbers` is given, a key that has a number keeps it, and new ones get the next higher number. The maps
-hold hashes of IDs and paths, never the text. A failed build changes nothing in them. New terminal starts new ones when what may be shown changed (8).
+hold hashes of IDs and paths, never the text. A failed build changes nothing in them. A followed session keeps the new numbers only of a result it uses. New terminal starts new ones when what may be shown changed (8).
 
 ### Flame
 
@@ -950,7 +950,7 @@ answer asked for before is thrown away. Until its first overview is there, Compa
 isn't followed, also when its revision did not change, and its notices, each after `Session 1:` or `Session 2:`.
 
 **A second session** (`trace <session> [<other session>]`) has a `live` of its own: its own log, limits, exclusions, names, numbers and revisions, made from its own folders.
-The two share only the check of metamorph's settings. The same log twice is refused (`Pass two different sessions.`). `other.check()` runs before each of its answers, and they pass
+The two share only the check of metamorph's settings. The same file twice is refused, also under a second name such as a link (`Pass two different sessions.`). `other.check()` runs before each of its answers, and they pass
 `checkFacts` with its own names. A fault or a refusal of one takes nothing from the other's answers. Two revisions of different sessions are never compared.
 
 **Files served:** `/` (`index.html`), `/style.css`, `/api.js`, `/motion.js`, `/info.js`, `/chip.js`, `/timeline.js`, `/steps.js`, `/compare.js`,
@@ -1065,6 +1065,7 @@ buildSnapshot(file, projects, { ..., live, held, have }) -> Snapshot | { revisio
 - **A missing path** keeps the drawing for a moment only: the same is asked again at the timer's pace, and the old facts go once two such intervals
   (10 s each while running, else 60 s) have passed since the first ask that found no path, whoever asks and however often; after "Read again" they go
   at once. The pane then says why, and reads the session again from all agents when the path is back.
+- A path that comes and goes counts as missing after 3 runs in a row could not start; only a run that starts ends the wait.
 - On `session.end` with reason `clear` or `resume` the pane looks again 1 s later.
 - **Rules stay with their session:** the path is asked for again after the live rules are read. When it changed, nothing is run, so the rules are neither
   used nor saved for another session.
