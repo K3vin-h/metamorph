@@ -1086,6 +1086,79 @@ test("a file page survives a rebuild, and gives way when its file is no longer s
     assert.equal(p.title(), "8 agents");
 });
 
+test("Back and Escape from the shared files put the focus back on their link", async () => {
+    const p = await open(8);
+    for (const up of [() => p.find("back").click(), () => p.press("Escape")]) {
+        linkTo(p).focus();
+        await openFiles(p);
+        p.$(".r")[0].focus();
+        up();
+        await settle();
+        assert.equal(p.context.document.activeElement, linkTo(p));
+    }
+});
+
+test("the narrow table hides its corner cell from the eye only, so every row keeps three cells", async () => {
+    assert.match(read("style.css"), /\.cmp thead td\{[^}]*clip-path:inset\(50%\)/);
+    assert.ok(!/\.cmp thead td\{[^}]*display:none/.test(read("style.css")));
+    const p = await compare();
+    assert.equal(p.$("table")[0].querySelectorAll("td")[0].attrs.role, "cell");
+});
+
+test("that the second session is being read is announced, and so is its table", async () => {
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const p = await compare({ answer: async (url) => {
+        if (url === "/api/other/overview")
+            await gate;
+    } });
+    assert.equal(p.text("say"), "Two sessions. The second session is being read.");
+    release();
+    await settle();
+    assert.equal(p.text("say"), "Two sessions. The same facts for both, side by side.");
+});
+
+test("a second session that keeps failing is not said to be read for ever", async () => {
+    const p = await compare({ answer: (url) => url === "/api/other/overview" ? [500, "Internal error"] : undefined });
+    const sentence = "The second session can't be shown right now. Trying again.";
+    assert.equal(p.text("info"), `Two sessions${sentence}`);
+    assert.equal(p.text("say"), `Two sessions. ${sentence}`);
+    const asked = otherCalls(p);
+    await beat(p);
+    assert.equal(otherCalls(p), asked + 1, "asked again with each ping");
+    p.server.answer = null;
+    await beat(p);
+    assert.equal(p.$("table").length, 1);
+});
+
+test("a second session refused as unauthorized clears the whole page", async () => {
+    const p = await compare();
+    Object.assign(p.server.other, { revision: 2, refuse: 401 });
+    await beat(p);
+    assert.equal(p.$("table").length, 0);
+    assert.equal(p.title(), undefined);
+    assert.equal(p.$(".note").length, 0);
+});
+
+test("a ping does not cut short the steps an earlier ping asked for", async () => {
+    const p = await open(8);
+    const release = [];
+    p.server.answer = async (url, answer) => {
+        if (!url.endsWith("/trace"))
+            return undefined;
+        await new Promise((resolve) => { release[release.length] = resolve; });
+        return answer(url);
+    };
+    p.find("view steps").click();
+    await settle(200);
+    await beat(p);
+    await beat(p);
+    assert.equal(release.length, 2, "the click's request and one of the pings");
+    release[1]();
+    await settle();
+    assert.ok(p.$(".s").length > 0);
+});
+
 // ---- two sessions ----
 
 const second = (over = {}) => ({ revision: 1, overview: session(SESSIONS[60]).overview, ...over });
@@ -1186,7 +1259,7 @@ test("a refused second session leaves nothing of it, only its sentence, and the 
     Object.assign(p.server.other, { revision: 3, refuse: null });
     await beat(p);
     assert.equal(p.$("table").length, 1);
-    assert.equal(p.text("say"), "");
+    assert.equal(p.text("say"), "Two sessions. The same facts for both, side by side.");
 });
 
 test("a refused first session clears the second too, and it is asked for again afterwards", async () => {
@@ -1204,28 +1277,56 @@ test("a refused first session clears the second too, and it is asked for again a
     assert.equal(p.$("table").length, 1);
 });
 
-test("an answer of the second session from before a refusal is thrown away", async () => {
+test("an answer of the second session from before a refusal is cancelled and thrown away", async () => {
     const p = await compare();
-    const [, head] = expected(p).heads;
-    let release;
+    let release, signal;
     p.server.answer = async (url, answer) => {
         if (url !== "/api/other/overview" || release)
             return undefined;
+        signal = p.signals.at(-1);
         const early = answer(url);
         await new Promise((resolve) => { release = resolve; });
         return early;
+    };
+    const noticed = (text) => ({ ...second().overview, notices: [text] });
+    Object.assign(p.server.other, { revision: 2, overview: noticed("Old made-up notice.") });
+    await beat(p);
+    Object.assign(p.server, { revision: 2, refuse: 403 });
+    await beat(p);
+    assert.ok(signal.aborted);
+    release();
+    await settle();
+    // The same revision of the second session, with other facts: a stale answer that was kept would never give way.
+    p.server.other.overview = noticed("New made-up notice.");
+    Object.assign(p.server, { revision: 3, refuse: null });
+    await beat(p);
+    await beat(p);
+    assert.ok(p.text("stage").includes("New made-up notice."));
+    assert.ok(!everything(p).includes("Old made-up notice."));
+});
+
+test("the end of a cancelled request doesn't pass for the end of the one after it", async () => {
+    const p = await compare();
+    const release = [];
+    p.server.answer = async (url, answer) => {
+        if (url !== "/api/other/overview")
+            return undefined;
+        await new Promise((resolve) => { release[release.length] = resolve; });
+        return answer(url);
     };
     p.server.other.revision = 2;
     await beat(p);
     Object.assign(p.server, { revision: 2, refuse: 403 });
     await beat(p);
-    release();
-    await settle();
-    assert.ok(!everything(p).includes(head));
     Object.assign(p.server, { revision: 3, refuse: null });
     await beat(p);
     await beat(p);
-    assert.equal(p.$("table").length, 1);
+    assert.equal(release.length, 2, "one cancelled, one still on its way");
+    release[0]();
+    await settle();
+    const asked = otherCalls(p);
+    await beat(p);
+    assert.equal(otherCalls(p), asked);
 });
 
 test("a stuck request of the first session doesn't delay clearing the second", async () => {

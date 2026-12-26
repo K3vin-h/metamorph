@@ -42,11 +42,11 @@
         const count = total(failed.filter((n) => n !== null));
         const unknown = total(agents.map((a) => unknownOf(a) || 0));
         let text = counted(failed);
-        // A share only when all calls and failures are known, and never "0%" over unknown outcomes.
-        if (![...calls, ...failed].includes(null) && total(calls) && (count || !unknown))
-            text += `, ${percent(count / total(calls))} of its calls`;
-        else if (text !== UNKNOWN && !count && unknown)
+        // A share only when all calls and failures are known, and every outcome.
+        if (text !== UNKNOWN && unknown)
             text += `, ${short(unknown)} unknown`;
+        else if (![...calls, ...failed].includes(null) && total(calls))
+            text += `, ${percent(count / total(calls))} of its calls`;
         return cell(text, count > 0);
     }
 
@@ -76,7 +76,7 @@
             .sort((a, b) => (b === "main") - (a === "main") || work.get(b) - work.get(a) || (a < b ? -1 : 1));
         const rows = keys.slice(0, TYPE_ROWS).map((key) => [`type:${key}`, key || UNTYPED,
             (o) => typeCell(o.agents.filter((a) => typeKey(a) === key))]);
-        return { rows, more: keys.length - rows.length, isUntyped: work.has("") };
+        return { rows, more: keys.length - rows.length, isUntyped: keys.slice(0, TYPE_ROWS).includes("") };
     }
 
     // [group, [[key, label, overview -> cell]]]
