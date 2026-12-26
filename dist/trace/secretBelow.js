@@ -22,7 +22,9 @@ const LABEL = /(?<![A-Za-z0-9])(?:[A-Za-z0-9_-]{0,60}?(?:(?:password|passwd|pass
 // "Password for the router:" says less, so only a lone word on the next line counts
 const ABOUT = /(?:password|passphrase|passcode)[^:\n]{0,80}:[ \t*_`]{0,8}$/i;
 const OPENED = /(?:^|["'])(?:<([A-Za-z][\w-]{0,40})(?:[ \t][^<>]{0,100})?>|\[([A-Za-z][\w-]{0,40})\])$/;
-const SENTENCE = /^(?:the|a|an|see|then|and|or|after|before|now|press|make|do|open|go|send|copy|paste|keep|use|enter|type|please|set|must|should|can|will|run|choose|click|check|leave|your|this|it|if|to|you|we|no|not|never|always|avoid|rotate|change|store|pass|return|raise|break|continue|default)(?=[.,:;!?]{0,3}(?:[ \t]|$))/i;
+const SENTENCE = /^(?:the|a|an|see|then|and|or|after|before|now|press|make|do|open|go|send|copy|paste|keep|use|enter|type|please|set|must|should|can|will|run|choose|click|check|leave|your|this|it|if|to|you|we|no|not|pass|return|raise|break|continue|default)(?=[.,:;!?]{0,3}(?:[ \t]|$))/i;
+// an instruction. These words need more after them: alone on a line, each can be the password
+const ADVICE = /^(?:never|always|avoid|rotate|change|store)[ \t]/i;
 // a whole call on its own line is code
 const CODE_LINE = /^[A-Za-z_$][\w$]{0,80}(?:\??\.[A-Za-z_$][\w$]{0,80}){0,20}\([^\n]{0,200}\);?$/;
 // every label ends in one of these, so most lines need no further look
@@ -58,7 +60,7 @@ function loose(content, phrase) {
         const code = /:$/.test(word) || SENTENCE.test(word) || PLACEHOLDER.test(word) || REFERENCE.test(word) || TYPE_WORD.test(word);
         return code || word === "" ? null : value;
     }
-    if (!phrase || SENTENCE.test(value))
+    if (!phrase || SENTENCE.test(value) || ADVICE.test(value))
         return null;
     if (!STATEMENT.test(value) && value.split(/[ \t]+/).some((word) => MIXED.test(word)))
         return value;
@@ -166,8 +168,8 @@ const INFLECTED = /^[a-z]{2,20}(?:-[a-z]{2,20}){0,3}(?:ed|ing|ly|able|ible|ive)$
 // after "token is" and "secret is" only something that does not read as a word counts
 const SHAPED = /\d|[^A-Za-z.-]|[a-z][A-Z]/;
 
-// an owner ("user's"), a variable, an algorithm or an encoding, and code that opens a call or a template
-const NAMED = /^(?:[A-Za-z]+'s|[a-z]+(?:_[a-z]+)+|base(?:32|58|64)|(?:HS|RS|ES)(?:256|384|512)(?:-[a-z]+)?|[a-z_]\w*\.[\w.]+\(.*|\(\{.*)$/i;
+// an owner ("user's"), a variable, an algorithm or an encoding, and a whole dotted call or template
+const NAMED = /^(?:[A-Za-z]+'s|[a-z]+(?:_[a-z]+)+|base(?:32|58|64)|(?:HS|RS|ES)(?:256|384|512)(?:-[a-z]+)?|[a-z_]\w*\.[\w.]+\(.*\)\S*|\(\{.*\}.*)$/i;
 // "4096 bits" is a size
 const UNIT = /[ \t]{1,4}(?:bits|bytes|characters|chars)(?![\w-])/y;
 
@@ -187,7 +189,7 @@ function findStated(m, text) {
     if (OPERAND.test(found[1]) && TESTED.test(text.slice(Math.max(0, m.index - 80), m.index)))
         return null;
     const value = found[1].replace(TRAILING, "");
-    if (value.length < 3 || talk(value) || NAMED.test(value) || (/^\d+$/.test(value) && at(UNIT, text, found.indices[1][1])) || found[1].replace(/[.,;:]$/, "").endsWith("()") || reference(value)
+    if (value.length < 3 || talk(value) || NAMED.test(found[1].replace(/[.,;:]$/, "")) || (/^\d+$/.test(value) && at(UNIT, text, found.indices[1][1])) || found[1].replace(/[.,;:]$/, "").endsWith("()") || reference(value)
         || (/^(?:secret|token|(?:private|access).*)$/i.test(m[1]) && !SHAPED.test(value)))
         return null;
     // a final "!" or "?" may belong to the password, and so may a next word that holds a digit
