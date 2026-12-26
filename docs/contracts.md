@@ -1423,16 +1423,18 @@ The only way log text may leave metamorph's process. It is parked: nothing uses 
 
 **The filter has not passed. Nothing may feed it session logs before a new, unseen attack passes.** The attack of
 2026-12-24 ran 220 checks with made-up secrets, with 3 seeds and the same result each time: 3 serious leaks of two
-kinds. Both are still in the code:
+kinds. The first is still in the code; the second is fixed where the value stands:
 
 - **Hidden in its own line, shown later.** `パスワードは 12345678 です`: the line is hidden, but `12345678` shows in
   another text. What was removed is `12345678 です`, and it is remembered as one piece. A single word out of it is
   remembered only when it mixes letters and digits or looks like a key (`fromStretch` in `removals.js`). So a password
   of digits only or letters only is lost in any language when more words are removed with it, as in
   `password: 12345678 and then restart` or `password: 12345678, user: marta`.
-- **A value on a line of its own.** In an OpenVPN `<auth-user-pass>` block a passphrase of plain words shows, there and
-  later. The rule for `<name>value</name>` reads one line only. `<password>`, `[password]` and `password:` with the
-  value on the next line, not indented, leak the same way. Only a value that looks random by itself is hidden.
+- **A value on a line of its own** is hidden where it stands: in an `<auth-user-pass>`, `<password>` or `[password]`
+  block, and below `password:`. Not checked: whether it stays hidden when shown again later. Still shows: a value on
+  the line of a tag that is never closed, on the line after `password =`, behind a comment line, more than a few lines
+  down, or in a separate string from its label; several plain words below a longer phrase such as "Password for the
+  router:", or more than six below "password:".
 
 ```js
 createFilter() -> Filter
