@@ -59,7 +59,7 @@ Glob matching itself is hardened: `**/` compiles to an unambiguous linear-time r
 
 ## Control 3 — read permissions (`checkReadPermission`)
 
-The reading side, covered more fully in [privacy-model.md](privacy-model.md). It refuses to read anything that (a) sits outside `~/.claude` or (b) matches a deny-read pattern like `**/*.env*`. The pattern matcher allows neither `..` nor absolute paths, and normalizes Windows separators before matching, so the deny list can't be dodged on any platform.
+The reading side, covered more fully in [privacy-model.md](privacy-model.md). It refuses to read anything that (a) sits outside `~/.claude` or (b) matches a deny-read pattern like `**/*.env*`. A path containing `..` is refused and Windows separators are normalised before matching. A pattern may name an absolute path (`/...`) or one below your home folder (`~/...`); see [Deny-read globs](privacy-model.md#deny-read-globs) for how patterns are read and what they do not cover.
 
 ## Control 4 — config safety (`setConfigValue`)
 

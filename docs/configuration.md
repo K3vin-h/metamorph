@@ -32,7 +32,7 @@ The file is `config.jsonc` in the data folder. It may contain comments when you 
 | `read.scope` | `global`, `project`, `both` | `both` | Which config is read: global, project or both |
 | `read.transcripts` | `full`, `redacted`, `off` | `redacted` | Transcript privacy |
 | `read.mistakeTracking` | `true`, `false` | `true` | Keep short mistake and correction events |
-| `read.denyGlobs` | up to 100 globs of up to 256 characters | `projects/**/secrets*`, `**/*.env*`, `**/.env`, `**/credentials*` | Files left out of scans and scores, and withheld by `trace`. Not checked when you improve a CLAUDE.md file |
+| `read.denyGlobs` | up to 100 globs of up to 256 characters | `projects/**/secrets*`, `**/*.env*`, `**/.env`, `**/credentials*` | Files left out of scans and scores, and withheld by `trace`. A pattern starting `/` is an absolute path, `~/` is below your home folder, any other is relative to `~/.claude` ([details](privacy-model.md#deny-read-globs)). Not checked when you improve a CLAUDE.md file |
 | `read.trackCursor` | `true`, `false` | `true` | Include Cursor sessions |
 | `read.trackCodex` | `true`, `false` | `true` | Include Codex sessions |
 | `read.cursorRoot`, `read.codexRoot` | a folder inside your home | `~/.cursor`, `~/.codex` | Cursor and Codex folders |

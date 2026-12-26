@@ -163,6 +163,23 @@ test("cache is rebuilt when transcripts mode changes full -> redacted -> off", a
   }
 });
 
+test("a cache built before the deny rules were read more strictly is rebuilt", async () => {
+  const s = setupCache({ transcripts: "redacted", denyGlobs: ["notes/**"] });
+  try {
+    fs.writeFileSync(path.join(s.dir, "a.jsonl"), txLine("echo hi"), "utf8");
+    await updateCache(s.pluginRoot, s.claudeRoot);
+    const file = path.join(s.pluginRoot, "data", "profile.json");
+    const cache = JSON.parse(fs.readFileSync(file, "utf8"));
+    cache.privacy.denyHash = require("crypto").createHash("sha256").update(JSON.stringify(["notes/**"])).digest("hex");
+    cache.sessions.a.toolCalls = [];
+    fs.writeFileSync(file, JSON.stringify(cache), "utf8");
+    await updateCache(s.pluginRoot, s.claudeRoot);
+    assert.equal(readProfileCache(s.pluginRoot).sessions.a.toolCalls.length, 1);
+  } finally {
+    s.restore();
+  }
+});
+
 test("cache is rebuilt when denyGlobs change", async () => {
   const s = setupCache({ transcripts: "redacted", denyGlobs: [] });
   try {

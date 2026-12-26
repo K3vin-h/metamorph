@@ -39,6 +39,7 @@ All notable changes to this project are documented here, following [Keep a Chang
 
 ### Fixed
 
+- A `read.denyGlobs` rule that starts with `/` (or `//`) or `~/` now works: it used to match no file, with no warning. A linked home folder or `~/.claude` no longer lets Session Trace show a file that a rule covers. A `?` in a deny-read rule is now any one character or itself and no longer stops a scan with an error, and a rule with many wildcards now rarely stalls it. Cached sessions are rebuilt once after the update.
 - Undo now restores a file with an unclosed code fence, checking the backup against a saved checksum, and says precisely why something cannot be restored or listed (never had a backup, missing, unreadable, outside the current roots). It also refuses when a link now leads the recorded path somewhere else.
 - Session Trace withholds a token split by `__` or `:` in hook names, `<command-name>` tags, types, denial kinds and API error values, and more split forms in tool and skill names (a stray `_` beside the separator, a token holding `__`).
 - Session Trace hides a skill list that quotes a denied file however its content is nested, and lists no shell-command paths for a withheld step.

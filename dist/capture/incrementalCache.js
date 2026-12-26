@@ -314,7 +314,8 @@ async function updateCacheLocked(pluginRoot, claudeRoot) {
     const cache = readCache(pluginRoot);
     const privacy = {
         mode: config.read.transcripts,
-        denyHash: sha(JSON.stringify(config.read.denyGlobs)),
+        // bump when the same rules start denying more: what was cached under the old reading is rebuilt once
+        denyHash: sha(JSON.stringify(config.read.denyGlobs) + "2"),
         mistakeTracking: config.read.mistakeTracking,
         schema: CACHE_SCHEMA_VERSION,
     };

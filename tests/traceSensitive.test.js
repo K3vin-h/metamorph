@@ -343,10 +343,10 @@ test("a huge command in a long folder is refused, not scanned", () => {
     assert.ok(Date.now() - start < 5000, `took ${Date.now() - start}ms`);
 });
 
-test("a ? in a deny glob is literal, and also reads as permissions.js reads it", () => {
+test("a ? in a deny glob is any one character, and also reads as permissions.js reads it", () => {
     const privacy = (glob) => ({ denyGlobs: [glob], claudeRoot: "/h/.claude" });
     for (const [glob, denied, allowed] of [["?scratch/**", "/?scratch/x", "/w/a.ts"], ["**/?notes.md", "/w/?notes.md", "/w/a.ts"],
-        ["**/notes?.md", "/w/notes?.md", "/w/notes1.md"], ["**/notes?.md", "/w/note.md", "/w/a.md"]]) {
+        ["**/notes?.md", "/w/notes1.md", "/w/notes12.md"], ["**/notes?.md", "/w/note.md", "/w/a.md"]]) {
         assert.equal(S.isDenied(denied, privacy(glob)), true, `${glob} ${denied}`);
         assert.equal(S.deniedInCall("Read", { file_path: denied }, CWD, privacy(glob)), true, `${glob} ${denied}`);
         assert.equal(S.deniedInCall("Read", { file_path: allowed }, CWD, privacy(glob)), false, `${glob} ${allowed}`);
@@ -483,10 +483,17 @@ test("globs with many wildcards match what their regular expression matched", ()
             + pick(["", "/**", "*b*", "**/a*", "??"]);
         const expected = [reading(glob, /\*\*\/|\*\*|\*|[.+^${}()|[\]\\?]/g), reading(glob, /\*\*\/|\*\*|\*|[.+^${}()|[\]\\]/g)];
         const privacy = { denyGlobs: [glob], claudeRoot: "/nowhere/.claude" };
+        // "?" as any one character except "/"
+        const wild = glob.replace(/\?/g, "\u0001");
+        const anyOne = (g) => new RegExp(`^(?:${source(g, /\*\*\/|\*\*|\*|[.+^${}()|[\]\\]/g).replace(/\u0001/g, "[^/]")})$`, "i");
+        const one = anyOne(wild);
+        const oneRooted = glob.startsWith("/") ? anyOne(wild.replace(/^\/+/, "/")) : null;
         for (let j = 0; j < 30; j++) {
             // no "." and ".." segments or doubled slashes: paths are normalised before the match
             const rel = ("w/" + word(["a", "b", "A", "-", "/x", "a.b", "?", "\n"], 7)).replace(/\/+/g, "/");
-            const want = expected.some((re) => re !== null && re.test(rel));
+            // a glob that starts with "/" is read as an absolute one too
+            const rooted = glob.startsWith("/") && reading(glob.replace(/^\/+/, "/"), /\*\*\/|\*\*|\*|[.+^${}()|[\]\\?]/g)?.test(`/${rel}`);
+            const want = one.test(rel) || Boolean(oneRooted?.test(`/${rel}`)) || expected.some((re) => re !== null && re.test(rel)) || Boolean(rooted);
             hits += want;
             assert.equal(isDenied(`/${rel}`, privacy), want, JSON.stringify([glob, rel]));
         }
@@ -694,4 +701,34 @@ test("a condition that compares a password stays readable", () => {
         "elif token is expected: pass", "while not password is ready_value: wait()"])
         assert.equal(S.scrubStrict(text), text);
     hidden("if asked, the password is Zq7Hunter9: keep it", "Zq7Hunter9");
+});
+
+test("a ~/ or absolute deny rule covers a path the log writes with ~ or $HOME", (t) => {
+    const saved = process.env.HOME;
+    process.env.HOME = "/home/u";
+    t.after(() => (saved === undefined ? delete process.env.HOME : (process.env.HOME = saved)));
+    for (const rule of ["~/x/**", "/home/u/x/**", "//home/u/x/**"]) {
+        const privacy = { denyGlobs: [rule], claudeRoot: "/home/u/.claude" };
+        for (const [name, input] of [
+            ["Bash", { command: "cat ~/x/f" }],
+            ["Bash", { command: "cat \"$HOME/x/f\"" }],
+            ["Bash", { command: "cat ${HOME}/x/f" }],
+            ["Bash", { command: "cat ~/x/*" }],
+            ["Bash", { command: "cd ~/x && cat f" }],
+            ["Bash", { command: "cd $HOME/x && cat f" }],
+            ["Bash", { command: "cd \"$HOME/x\" && cat f" }],
+            ["Bash", { command: "cd ${HOME}/x; cat f" }],
+            ["Bash", { command: "cd \"$HOME\" && cat x/f" }],
+            ["Bash", { command: "pushd $HOME && cat x/f" }],
+            ["Bash", { command: "git -C $HOME/x show HEAD:f" }],
+            ["Bash", { command: "cat \"${HOME}\"/x/f" }],
+            ["Read", { file_path: "~/x/f" }],
+            ["Read", { file_path: "/home/u/x/f" }],
+        ]) {
+            assert.equal(S.deniedInCall(name, input, CWD, privacy), true, `${rule}: ${JSON.stringify(input)}`);
+        }
+        for (const command of ["cat ~/y/f", "cat x/f", "ls ~", "cd $HOME && cat y/f", "cat $HOMEX/x/f"]) {
+            assert.equal(S.deniedInCall("Bash", { command }, CWD, privacy), false, `${rule}: ${command}`);
+        }
+    }
 });
