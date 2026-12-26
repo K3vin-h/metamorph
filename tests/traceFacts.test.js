@@ -10,7 +10,7 @@ const { spawnSync } = require("child_process");
 const { buildFacts, buildFactsTrace, buildSnapshot, checkFacts, stillAllowed, FactsError } = require("../dist/trace/facts.js");
 const { checksOf } = require("../dist/trace/factsLog.js");
 const { REASONS } = require("../dist/trace/factsCheck.js");
-const { findSession, sessionFolders } = require("../dist/trace/findSession.js");
+const { findSession, sessionFolders, mayOpenByEveryName, linkScan } = require("../dist/trace/findSession.js");
 const { saveLiveRules } = require("../dist/trace/limits.js");
 const f = require("./_traceFixture.js");
 
@@ -870,6 +870,319 @@ test("a rule on the name of a link inside projects/ covers the path given throug
     await assert.rejects(given(w, w.main), { reason: "blocked" });
     w.settings({ permissions: { deny: ["Read(//**/secret*.jsonl)"] } });
     await assert.rejects(given(w, file), { reason: "blocked" });
+}));
+
+// ---- a lookup by ID judges the name of every link in projects/ that leads to the log
+
+const SECRET = "Read(~/.claude/projects/*secret*/**)";
+const link = (w, target, ...name) => {
+    fs.mkdirSync(path.dirname(path.join(w.projects, ...name)), { recursive: true });
+    fs.symlinkSync(target, path.join(w.projects, ...name));
+};
+const oneSession = (w) => {
+    const repo = w.at("repo");
+    w.log(w.main, [at(0, f.prompt("go"), repo)]);
+    w.log(w.agent("aaa"), agentRows(repo));
+    w.write(w.agent("aaa", "meta.json"), metaOf({}));
+};
+
+for (const [what, links] of [
+    ["a link to its folder", (w) => link(w, "-repo", "-secret-client")],
+    ["the second of two links", (w) => { link(w, "-repo", "-plain"); link(w, "-repo", "-secret-client"); }],
+    ["a chain of links", (w) => { link(w, "-repo", "-middle"); link(w, "-middle", "-secret-client"); }],
+    ["a chain that leaves projects/", (w) => {
+        fs.symlinkSync(path.join(w.projects, "-repo"), w.at("hop"));
+        link(w, w.at("hop"), "-secret-client");
+    }],
+    ["a link to projects/ itself", (w) => link(w, ".", "-secret-client")],
+    ["a linked log in another folder", (w) => link(w, `../-repo/${ID}.jsonl`, "-secret-client", "other.jsonl")],
+    ["a linked session folder", (w) => link(w, `../-repo/${ID}`, "-secret-client", ID)],
+]) {
+    test(`a lookup by ID asks the rules about ${what}`, () => world(async (w) => {
+        oneSession(w);
+        links(w);
+        const isFolderOnly = what === "a linked session folder";
+        w.settings({ permissions: { deny: [SECRET] } });
+        if (isFolderOnly)
+            assert.strictEqual((await given(w, ID)).overview.hidden, 1);
+        else
+            await assert.rejects(given(w, ID), { reason: "blocked" });
+    }));
+}
+
+// The rule names agent logs only, so the answer shows that the files below the log's folder were judged.
+for (const [what, linkName, target] of [
+    ["a linked folder", ["-secret-client"], "-repo"],
+    ["a linked log in another folder", ["-secret-client", "other.jsonl"], `../-repo/${ID}.jsonl`],
+    ["a link in projects/ that is the log itself", ["-secret-client.jsonl"], `-repo/${ID}.jsonl`],
+]) {
+    test(`by ID, agent files are judged as by the path through ${what}`, () => world(async (w) => {
+        oneSession(w);
+        link(w, target, ...linkName);
+        w.settings({ permissions: { deny: ["Read(~/.claude/projects/*secret*/**/agent-*.jsonl)"] } });
+        assert.strictEqual((await given(w, ID)).overview.hidden, 1);
+        // Only after the lookup by ID: a path that was given is remembered.
+        const through = path.join(w.projects, ...linkName, ...(what === "a linked folder" ? [`${ID}.jsonl`] : []));
+        assert.strictEqual((await given(w, through)).overview.hidden, 1);
+    }));
+}
+
+test("a log that only a link gives a second folder is not found by ID, and is judged by its path", () => world(async (w) => {
+    const file = path.join(w.projects, "-repo", "nested", `${ID}.jsonl`);
+    w.log(file, [at(0, f.prompt("go"), w.at("repo"))]);
+    link(w, "-repo/nested", "-secret-client");
+    w.settings({ permissions: { deny: [SECRET] } });
+    assert.throws(() => findSession(ID, w.projects), /No session starts with/);
+    await assert.rejects(given(w, path.join(w.projects, "-secret-client", `${ID}.jsonl`)), { reason: "blocked" });
+}));
+
+test("a link with the log's own name in a second folder still makes the ID ambiguous", () => world(async (w) => {
+    oneSession(w);
+    link(w, `../-repo/${ID}.jsonl`, "-other", `${ID}.jsonl`);
+    assert.throws(() => findSession(ID, w.projects), /matches 2 sessions/);
+}));
+
+test("a link added after a session was opened is judged before the next answer",() => world(async (w) => {
+    oneSession(w);
+    w.settings({ permissions: { deny: [SECRET] } });
+    const kept = await given(w, ID);
+    assert.strictEqual(kept.overview.hidden, 0);
+    link(w, "-repo", "-secret-client");
+    assert.strictEqual(stillAllowed(kept), "blocked");
+    await assert.rejects(given(w, w.main), { reason: "blocked" });
+}));
+
+test("a link added to folders already listed is still judged", { timeout: 30000 }, () => world(async (w) => {
+    oneSession(w);
+    fs.mkdirSync(path.join(w.projects, "-other"));
+    w.settings({ permissions: { deny: [SECRET] } });
+    // Old enough for the listings to be kept.
+    await new Promise((done) => setTimeout(done, 3200));
+    const kept = await given(w, ID);
+    assert.strictEqual(stillAllowed(kept), "same");
+    link(w, `../-repo/${ID}.jsonl`, "-other", "secret.jsonl");
+    assert.strictEqual(stillAllowed(kept), "same", "the rule is about folder names");
+    link(w, "-repo", "-secret-client");
+    assert.strictEqual(stillAllowed(kept), "blocked");
+}));
+
+test("a project folder that can't be listed does not close other sessions", () => world(async (w) => {
+    oneSession(w);
+    fs.mkdirSync(path.join(w.projects, "-locked"), { mode: 0 });
+    try {
+        assert.strictEqual((await given(w, ID)).overview.hidden, 0);
+    }
+    finally {
+        fs.chmodSync(path.join(w.projects, "-locked"), 0o700);
+    }
+}));
+
+test("links that lead elsewhere or nowhere change nothing",() => world(async (w) => {
+    oneSession(w);
+    link(w, "-secret-loop", "-secret-loop");
+    link(w, "-gone", "-secret-gone");
+    fs.mkdirSync(w.at("outside"));
+    w.write(w.at("outside", "other.jsonl"), "");
+    link(w, w.at("outside"), "-secret-outside");
+    w.settings({ permissions: { deny: [SECRET] } });
+    assert.strictEqual((await given(w, ID)).overview.hidden, 0);
+    // Without a rule about the name, a linked folder stays as open as it was.
+    link(w, "-repo", "-plain");
+    assert.strictEqual((await given(w, ID)).overview.hidden, 0);
+    // A log that is only reachable out of projects/ is still not readable.
+    const other = "11111111-2222-3333-4444-555555555555";
+    w.write(w.at("outside", `${other}.jsonl`), "");
+    assert.throws(() => findSession(other, w.projects), /No session starts with/);
+    assert.throws(() => findSession(path.join(w.projects, "-secret-outside", `${other}.jsonl`), w.projects),
+        /inside Claude Code's projects folder/);
+}));
+
+test("New terminal by ID refuses a log that a rule names through a link", () => world(async (w) => {
+    oneSession(w);
+    const show = () => spawnSync(process.execPath,
+        [path.join(__dirname, "..", "dist", "chip", "session.js"), "--show", "--session", ID],
+        { encoding: "utf8", timeout: 20000, env: { ...process.env, CLAUDE_PLUGIN_ROOT: w.at("plugin") } }).stdout;
+    link(w, "-repo", "-secret-client");
+    const open = show();
+    w.settings({ permissions: { deny: [SECRET] } });
+    const shut = show();
+    assert.ok(shut.includes(REASONS.blocked), "refused");
+    assert.ok(open.length > 200 && !open.includes(REASONS.blocked), "and it opened before the rule");
+}));
+
+// How often projects/ is listed while `run` works.
+async function listings(w, run) {
+    const real = fs.readdirSync;
+    let n = 0;
+    fs.readdirSync = (dir, ...rest) => {
+        n += String(dir) === w.projects ? 1 : 0;
+        return real(dir, ...rest);
+    };
+    try {
+        await run();
+    }
+    finally {
+        fs.readdirSync = real;
+    }
+    return n;
+}
+
+test("links to projects/ or above are not listed, and still name the log", () => world(async (w) => {
+    oneSession(w);
+    for (let i = 0; i < 6; i++)
+        link(w, ".", `-self${i}`);
+    link(w, "..", "-up");
+    assert.ok(await listings(w, () => given(w, ID)) <= 3);
+    w.settings({ permissions: { deny: ["Read(~/.claude/projects/-self3/**)"] } });
+    await assert.rejects(given(w, ID), { reason: "blocked" });
+}));
+
+test("a log with more link names than the cap, or projects/ with too many links, is not opened", () => world(async (w) => {
+    oneSession(w);
+    for (let i = 0; i < 8; i++)
+        link(w, "-repo", `-l${i}`);
+    await given(w, ID);
+    link(w, "-repo", "-one-more");
+    await assert.rejects(given(w, ID), { reason: "blocked" });
+    for (let i = 0; i < 8; i++)
+        fs.rmSync(path.join(w.projects, `-l${i}`));
+    fs.mkdirSync(w.at("empty"));
+    for (let i = 0; i < 499; i++)
+        link(w, w.at("empty"), `-e${i}`);
+    await given(w, ID);
+    link(w, w.at("empty"), "-e499");
+    await assert.rejects(given(w, ID), { reason: "blocked" });
+}));
+
+for (const mode of [0o300, 0o100]) {
+    test(`a folder that can be entered but not listed closes the log (${mode.toString(8)})`, () => world(async (w) => {
+        oneSession(w);
+        link(w, `../-repo/${ID}.jsonl`, "-secret-client", "x.jsonl");
+        fs.chmodSync(path.join(w.projects, "-secret-client"), mode);
+        w.settings({ permissions: { deny: [SECRET] } });
+        try {
+            await assert.rejects(given(w, ID), { reason: "blocked" });
+        }
+        finally {
+            fs.chmodSync(path.join(w.projects, "-secret-client"), 0o700);
+        }
+    }));
+}
+
+// A path with one byte that no UTF-8 name has. macOS refuses to make one.
+const odd = (...parts) => Buffer.concat([Buffer.from(path.join(...parts)), Buffer.from([0xff])]);
+for (const [what, make] of [
+    ["a link", (w) => fs.symlinkSync("-repo", odd(w.projects, "-secret-"))],
+    ["a link in a folder", (w) => {
+        fs.mkdirSync(path.join(w.projects, "-other"));
+        fs.symlinkSync(`../-repo/${ID}.jsonl`, odd(w.projects, "-other", "secret"));
+    }],
+    ["the folder a link is in", (w) => {
+        fs.mkdirSync(odd(w.projects, "-secret-"));
+        fs.symlinkSync(`../-repo/${ID}.jsonl`, Buffer.concat([odd(w.projects, "-secret-"), Buffer.from("/x.jsonl")]));
+    }],
+]) {
+    test(`a name that is not UTF-8 closes the log it names: ${what}`, { skip: process.platform === "darwin" }, () =>
+        world(async (w) => {
+            oneSession(w);
+            make(w);
+            await assert.rejects(given(w, ID), { reason: "blocked" });
+        }));
+}
+
+test("a name that is not UTF-8 and leads elsewhere closes nothing", { skip: process.platform === "darwin" }, () =>
+    world(async (w) => {
+        oneSession(w);
+        fs.mkdirSync(w.at("empty"));
+        fs.symlinkSync(w.at("empty"), odd(w.projects, "-elsewhere"));
+        fs.mkdirSync(odd(w.projects, "-folder"));
+        fs.symlinkSync(w.at("empty"), Buffer.concat([odd(w.projects, "-folder"), Buffer.from("/x")]));
+        link(w, "-repo", "-real-\ufffd");
+        assert.strictEqual((await given(w, ID)).overview.hidden, 0);
+    }));
+
+test("a listing is not kept when the folder changed while it was read", { timeout: 30000 }, () => world(async (w) => {
+    oneSession(w);
+    fs.mkdirSync(w.at("empty"));
+    fs.mkdirSync(w.at("full"));
+    fs.symlinkSync(w.main, w.at("full", "x.jsonl"));
+    link(w, w.at("empty"), "-secret-client");
+    const name = path.join(w.projects, "-secret-client");
+    const point = (to) => {
+        fs.rmSync(name);
+        fs.symlinkSync(to, name);
+    };
+    w.settings({ permissions: { deny: [SECRET] } });
+    // The folder it leads to when listed is old enough to be kept, and is swapped under the reader.
+    point(w.at("full"));
+    await new Promise((done) => setTimeout(done, 3200));
+    const real = fs.readdirSync;
+    fs.readdirSync = (dir, ...rest) => {
+        if (String(dir) !== name)
+            return real(dir, ...rest);
+        fs.readdirSync = real;
+        point(w.at("empty"));
+        return real(dir, ...rest);
+    };
+    const ask = () => mayOpenByEveryName((n) => !n.includes("secret"), w.projects)(fs.realpathSync(w.main));
+    try {
+        ask();
+    }
+    finally {
+        fs.readdirSync = real;
+    }
+    point(w.at("full"));
+    assert.strictEqual(ask(), false);
+}));
+
+test("one build looks at the links once, and each check before an answer looks again", () => world(async (w) => {
+    oneSession(w);
+    // Each look follows it once; a listing may be kept, so listings say nothing.
+    link(w, "..", "-up");
+    const up = path.join(w.projects, "-up");
+    const looks = async (run) => {
+        const real = fs.statSync;
+        let n = 0;
+        fs.statSync = (file, ...rest) => {
+            n += String(file) === up ? 1 : 0;
+            return real(file, ...rest);
+        };
+        try {
+            await run();
+        }
+        finally {
+            fs.statSync = real;
+        }
+        return n;
+    };
+    let kept;
+    // Once before the log is read for its folders, once for the rest of the build.
+    assert.strictEqual(await looks(async () => { kept = await w.snapshot(); }), 2);
+    assert.strictEqual(await looks(() => stillAllowed(kept)), 1);
+}));
+
+test("links that lead nowhere count towards the cap", () => world(async (w) => {
+    oneSession(w);
+    for (let i = 0; i < 501; i++)
+        link(w, "-gone", `-d${i}`);
+    await assert.rejects(given(w, ID), { reason: "blocked" });
+}));
+
+test("a shared look at the links that failed stays failed", () => world(async (w) => {
+    oneSession(w);
+    const scan = linkScan(w.projects);
+    const ask = () => mayOpenByEveryName(() => true, w.projects, scan)(fs.realpathSync(w.main));
+    const real = fs.readdirSync;
+    fs.readdirSync = () => {
+        throw Object.assign(new Error("made up"), { code: "EIO" });
+    };
+    try {
+        assert.strictEqual(ask(), false);
+    }
+    finally {
+        fs.readdirSync = real;
+    }
+    assert.strictEqual(ask(), false);
 }));
 
 test("unusable saved rules are named, and saving them again helps", () => world(async (w) => {
