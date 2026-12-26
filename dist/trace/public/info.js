@@ -7,16 +7,24 @@
     const PAGE = 8; // rows shown at once; the list of all agents scrolls
     const LONG = 12, WORDY = 22; // letters that fit the narrow columns for names and for the words at the end
 
-    // What went wrong is said in soft red, the time before it stays gray.
+    // What went wrong is said in soft red, the time before it stays gray. `wrong` is how the line ends.
     function endOf(row) {
         const text = row.text ? `${row.end}, ${row.text}` : row.end;
-        const failed = row.tone === "bad" && /(?<=, )[^,]*failed$/.exec(text);
-        return failed ? [text.slice(0, failed.index), el("span", "bad", failed[0])] : [text];
+        return row.wrong ? [text.slice(0, -row.wrong.length), el("span", "bad", row.wrong)] : [text];
+    }
+
+    // In a list with bars a long name is cut: in front of its number, which stays.
+    function nameNode(label, isShare) {
+        const [head, tail] = words.nameParts(label);
+        const node = isShare && tail
+            ? el("span", "c numbered", el("span", "stem", head), el("span", "digits", tail))
+            : el("span", "c", label);
+        node.title = label;
+        return node;
     }
 
     function rowNode(row, isShare) {
-        const name = el("span", "c", row.label);
-        name.title = row.label;
+        const name = nameNode(row.label, isShare);
         let kids;
         if (isShare) {
             const bar = row.bar === null ? el("span", "") : el("span", "bar", el("i", "fill"));

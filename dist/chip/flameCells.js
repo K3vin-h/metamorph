@@ -2,6 +2,7 @@
 // One answer of scene.js as a screen of characters, for the separate terminal: the four views' names, the chip or
 // the lines of the timeline, and the details with their rows and bars.
 const { canvas, chipCells, INK } = require("./cells.js");
+const { cutName } = require("./words.js");
 
 const TABS = [["agents", "Agents"], ["flame", "Flame graph"], ["timeline", "Timeline"], ["steps", "Steps"]];
 const KEYS = "a agents  f flame  l timeline  s steps  1-8 open  arrows Enter  b back  j k more  "
@@ -51,13 +52,13 @@ function rowLines(row, i, { columns, labelWide, cursor }) {
         const [first = [["", null]], ...rest] = plain(row.label, columns - head.length, ink);
         return [...above, [[head, ink], ...first], ...rest.map((line) => [["   ", null], ...line]), ...detail];
     }
-    const label = cut(row.label, labelWide).padEnd(labelWide);
+    const label = cutName(row.label, labelWide).padEnd(labelWide);
     let room = columns - head.length - label.length - 1;
     const end = cut(row.end, room);
     room -= end.length + (end ? 1 : 0);
     const bar = row.bar === null || room < 8 ? 0 : Math.min(BAR, row.text ? room >> 1 : room);
     const filled = bar ? Math.round(row.bar * bar) : 0;
-    const text = cut(row.text, room - bar - (bar ? 1 : 0)).padEnd(Math.max(0, room - bar - (bar ? 1 : 0)));
+    const text = cutName(row.text, room - bar - (bar ? 1 : 0)).padEnd(Math.max(0, room - bar - (bar ? 1 : 0)));
     return [...above, [[head, ink], [`${label} `, ink], [bar && text ? `${text} ` : text, INK.gray],
         ["━".repeat(filled), INK.strong], ["─".repeat(bar - filled), INK.dim], [end ? ` ${end}` : "", ink ?? INK.gray]], ...detail];
 }

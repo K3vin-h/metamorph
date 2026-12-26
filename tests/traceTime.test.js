@@ -475,3 +475,13 @@ test("a running idle agent with a queued notice is waiting once the silence is l
     assert.strictEqual(sweep(input([P(0), Rend(1000), P(2000)], { running: true, now: 2000 + HOURS })).segments.at(-1).doing, "model");
     assert.strictEqual(sweep(input([P(0), R(1000), N(2000)], { running: true, now: 2000 + HOURS })).segments.at(-1).doing, "model");
 });
+
+test("a call without a result is lost at a prompt, notice or interruption, also while the session runs", () => {
+    for (const boundary of [P, N, C]) {
+        const out = sweep(input([P(0), R(1000, "Bash#a"), boundary(2000), P(99000)], { running: true, now: 100000 }));
+        assert.ok(!out.segments.some((s) => s.tool === "Bash"), boundary(0).kind);
+        assert.ok(out.missing && out.calls[0].ms === null);
+    }
+    const open = sweep(input([P(0), R(1000, "Bash#a")], { running: true, now: 100000 }));
+    assert.deepStrictEqual(boxes(open).at(-1), box("Bash", 1000, 99000, 99000, "running"));
+});

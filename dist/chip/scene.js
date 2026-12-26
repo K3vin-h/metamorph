@@ -9,8 +9,7 @@ const VIEWS = ["agents", "flame", "timeline", "steps"];
 const BASE = Object.freeze({ view: "agents", agent: null, part: "", step: 0, measure: "time", only: "", at: 0 });
 const PARTS = ["Tools", "Context", "Files", "Skills", "Errors", "Checks"];
 // Rows on a page: below the chip in Agents, else the whole list.
-const PAGE = { agents: 6, flame: 8, timeline: 8, steps: 8 };
-const WORDS_PAGE = 8; // words.js pages the lists of several agents by this, through State.at
+const PAGE = { agents: 6, flame: words.PAGE, timeline: words.PAGE, steps: words.PAGE };
 const NAME_MOST = 16; // columns of a name before a line of the timeline
 const SPARKS = "▁▂▃▄▅▆▇█";
 
@@ -100,16 +99,10 @@ const paneRow = (row) => ({ ...row, detail: [] });
 
 // Every row of a view, also of the lists that words.js pages itself.
 function allRows(data, state) {
-    let made = words.detailsOf(data, { ...state, at: 0 });
-    const rows = [...made.rows];
-    const first = made;
-    for (let at = WORDS_PAGE; made.more.some((m) => m.go.view === state.view && m.go.at === at); at += WORDS_PAGE) {
-        made = words.detailsOf(data, { ...state, at });
-        rows.splice(rows.length, 0, ...made.rows);
-    }
-    // One agent's list past eight: what follows is in its Steps.
-    const beyond = first.more.find((m) => m.go.view !== state.view);
-    return { details: first, rows: rows.map(paneRow), beyond };
+    const made = words.detailsOf(data, { ...state, at: 0, whole: true });
+    // One agent's list past a page: what follows is in its Steps.
+    const beyond = made.more.find((m) => m.go.view !== state.view);
+    return { details: made, rows: made.rows.map(paneRow), beyond };
 }
 
 // ---- the timeline ----
@@ -171,8 +164,7 @@ function timelineLines(line, rows, columns, chosen) {
     const width = columns - left;
     const out = rows.map((row) => {
         const name = `${"  ".repeat(Math.min(2, row.depth))}${row.name}`;
-        const short = name.length > left - 1 ? `${name.slice(0, left - 3)}..` : name;
-        return [{ text: short.padEnd(left), tone: "name" }, ...lineSegments(graph(line, row, width, chosen))];
+        return [{ text: words.cutName(name, left - 1).padEnd(left), tone: "name" }, ...lineSegments(graph(line, row, width, chosen))];
     });
     return [...out, ...axis(line, width, left)];
 }

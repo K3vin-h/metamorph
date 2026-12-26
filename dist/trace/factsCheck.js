@@ -9,6 +9,7 @@ const REASONS = {
     "no-log": "There is no session log that can be read.",
     settings: "Reading transcripts is off, or metamorph's settings can't be used.",
     blocked: "Your permission rules do not let metamorph open this session.",
+    saved: "The saved rules of this session are damaged. Open /metamorph in that session to save them again.",
     excluded: "You exclude this session.",
     "too-large": "The session log is too large to read.",
     failed: "The facts of this session could not be worked out.",

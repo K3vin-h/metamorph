@@ -26,6 +26,8 @@
     const baseOf = (name) => name.replace(/ \d+$/, "");
     const numberOf = (id) => id === "main" ? 0 : Number(id.slice(id.indexOf("-") + 1));
     const groupKey = (members) => `group:${members.reduce((a, b) => numberOf(b.id) < numberOf(a.id) ? b : a).id}`;
+    // An API error has no tool: it is no failed call.
+    const callsFailed = (errors) => errors.filter((e) => e.tool !== null).length;
     const bySize = (a, b) => (b.value || 0) - (a.value || 0) || (a.label < b.label ? -1 : a.label > b.label ? 1 : 0);
     // Inside a block and a flame box "model" always comes first, as in the sketch.
     const modelFirst = (a, b) => (b.label === "model") - (a.label === "model") || bySize(a, b);
@@ -41,7 +43,8 @@
                 missing: work === null || Boolean(row.time.missing),
                 about: work !== null && Boolean(row.time.about),
                 calls: row.tools ? total(row.tools.map((t) => t.calls)) : null,
-                failed: row.errors ? row.errors.length : null,
+                failed: row.errors ? callsFailed(row.errors) : null,
+                apiErrors: row.errors ? row.errors.length - callsFailed(row.errors) : 0,
             };
         });
     }
@@ -101,7 +104,8 @@
     }
 
     function agentsOf(flame, overview, { most = Infinity, only = null } = {}) {
-        const shown = membersOf(flame, overview).filter((m) => !only || only.includes(m.id));
+        const wanted = only && new Set(only);
+        const shown = membersOf(flame, overview).filter((m) => !wanted || wanted.has(m.id));
         const main = shown.find((m) => m.id === "main");
         const others = shown.filter((m) => m !== main);
         let units = others.map((m) => [m]);
@@ -119,7 +123,8 @@
             for (const list of repeats) {
                 if (units.length <= most)
                     break;
-                units = units.filter((u) => u.length > 1 || !list.includes(u[0]));
+                const gone = new Set(list);
+                units = units.filter((u) => u.length > 1 || !gone.has(u[0]));
                 units.push(list);
             }
             units.sort((a, b) => a[0].index - b[0].index);
@@ -148,7 +153,7 @@
     function box(key, kind, label, fields) {
         return {
             key, label, kind, value: null, own: null, share: null, state: "unknown", about: false, missing: false,
-            calls: null, failed: null, agents: [], steps: [], art: "cells", children: [], tools: [], ...fields,
+            calls: null, failed: null, apiErrors: 0, agents: [], steps: [], art: "cells", children: [], tools: [], ...fields,
         };
     }
     // A box that holds others: its value is theirs, else what it has of its own.
@@ -231,6 +236,7 @@
                     about: isTime && members.some((m) => m.about),
                     missing: members.some((m) => isTime ? m.missing : !m.row.tokens),
                     calls: known(members.map((m) => m.calls)), failed: known(members.map((m) => m.failed)),
+                    apiErrors: total(members.map((m) => m.apiErrors)),
                 }, [...parts, ...agentBoxes(inner, under, measure)]);
         });
     }
@@ -246,12 +252,14 @@
             small = filled(`${parent.key}/small`, "small", `${merged.length} small`, {
                 agents: [...new Set(merged.flatMap((b) => b.agents))],
                 calls: known(callers.map((b) => b.calls)), failed: known(callers.map((b) => b.failed)),
+                apiErrors: total(merged.map((b) => b.apiErrors)),
             }, [...merged]);
             small.own = small.value;
         };
         const take = (boxes) => {
             merged.push(...boxes);
-            kept = kept.filter((b) => !boxes.includes(b));
+            const gone = new Set(boxes);
+            kept = kept.filter((b) => !gone.has(b));
             pack();
         };
         // Under a parent worth nothing, all are equal.
@@ -283,6 +291,7 @@
         const root = filled("all", "all", "All agents", {
             agents: members.map((m) => m.id),
             calls: known(members.map((m) => m.calls)), failed: known(members.map((m) => m.failed)),
+            apiErrors: total(members.map((m) => m.apiErrors)),
         }, agentBoxes(under.get(null) || [], under, measure));
         root.own = root.value;
         root.tools = measure === "time" ? timeParts("all", members).sort(bySize) : []; // rows on the left, not drawn
@@ -404,7 +413,7 @@
                 bar = {
                     key: "", lane, x, w: Math.max(smallest, right - x), start: s.start, ms: s.ms, doing: s.doing,
                     tool: s.tool, own: 0, till: s.start, calls: 0, failed: 0, segments: [], steps: [], about: false, gray: false,
-                    modelMs: 0, allMs: 0,
+                    modelMs: 0, allMs: 0, seen: new Set(),
                 };
                 lanes[lane].push(bar);
             }
@@ -424,14 +433,17 @@
             bar.allMs += s.ms;
             bar.calls += s.doing === "tool" ? 1 : 0;
             bar.about = bar.about || s.end !== "known";
-            if (s.n !== null && !bar.steps.includes(s.n))
-                bar.steps.push(s.n);
+            const { n } = s;
+            if (n !== null && !bar.seen.has(n)) {
+                bar.seen.add(n);
+                bar.steps.push(n);
+            }
             if (s.failed) {
                 bar.failed++;
                 out.fails.push({ x: xOf(line, s.start + s.ms / 2), n: s.n, lane });
             }
         }
-        out.bars = lanes.flat().map(({ modelMs, allMs, till, ...bar }) => ({
+        out.bars = lanes.flat().map(({ modelMs, allMs, till, seen, ...bar }) => ({
             ...bar, key: `${member.id}@${Math.min(...bar.segments)}`, gray: allMs ? modelMs * 2 > allMs : bar.doing === "model",
         }));
         return out;

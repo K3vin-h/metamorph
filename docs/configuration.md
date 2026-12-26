@@ -31,7 +31,7 @@ The file is `config.jsonc` in the data folder. It may contain comments when you 
 | `write.allow` | path globs, relative to `~/.claude` | `agents/*`, `skills/*/SKILL.md` | Paths that agent and skill edits are limited to |
 | `write.deny` | path globs | `[]` | Paths under `~/.claude` that are never edited, or restored by rollback |
 
-**`trace.exclude.agents`** takes an agent **type** (`reviewer`, `plugin:reviewer`, or the part after `:`) or a **logged ID**: the `<id>` of its log file `agent-<id>.jsonl`, with or without `agent-`. It does **not** take the numbers on screen (`custom agent 2`) or the `agent-N` in the page's data. While any agent is excluded, agents of unknown type, agents whose parent can't be found and agents that an excluded agent started are excluded too.
+**`trace.exclude.agents`** takes an agent **type** (`reviewer`, `plugin:reviewer`, or the part after `:`) or a **logged ID**: the `<id>` of its log file `agent-<id>.jsonl`, with or without `agent-`. Excluding `plugin:reviewer` also hides an agent logged as just `reviewer`, because it may be that one. It does **not** take the numbers on screen (`custom agent 2`) or the `agent-N` in the page's data. While any agent is excluded, agents of unknown type, agents whose parent can't be found and agents that an excluded agent started are excluded too.
 
 Other keys from version 1 (`warmupSessions`, `flagThreshold`, `maxSuggestionsPerRun`, the rest of `read`, `style`, `trackers`, `improve`) still load, so an old file keeps working. Nothing uses them now.
 
@@ -44,9 +44,12 @@ The data folder is `CLAUDE_PLUGIN_DATA`, for an installed Claude Code plugin typ
 | `config.jsonc` | Settings |
 | `data/analysis.json` | Written by version 1; `improve-review` and `improve-approve` find a suggestion's target in it |
 | `data/hook-errors.log` | Error log |
+| `data/limits/<session-id>.json` | The deny and ask rules about files, and the added folders, of a session that the `/metamorph` pane showed. One per session, mode 0600, never cleaned up |
 | `data/patch-*.json` | Model-written patches |
 | `suggestions/` | Pending records and reviewed diffs |
 | `backups/` | Pre-edit file copies and `manifest.json` |
+
+`dist/chip/session.js` writes the files in `data/limits/` (through `saveLiveRules` in `dist/trace/limits.js`). They let New terminal and `trace` follow rules that only the running session knows. You can delete them, but then rules set on the command line, and folders added during a session, are no longer known for that session: New terminal and `trace` may then show what they hid. Where your organization sets rules in a way metamorph can't read, such a session is hidden again. An open pane writes the file of its session again.
 
 metamorph writes to agent (`.md`) and skill (`SKILL.md`) files only, after approval and only where settings allow. It never edits CLAUDE.md, settings or hook files, whatever the settings say. The one exception is rollback, which puts back a CLAUDE.md that version 1 changed.
 

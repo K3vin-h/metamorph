@@ -32,7 +32,7 @@ type Facts = {
   reason?: string; stdout?: string; exitCode?: number; truncated?: boolean | "with --keep"; rejects?: boolean;
   title?: string; transcript?: string; gate?: Promise<void>; revision?: number; running?: boolean; ticking?: boolean; same?: boolean;
   // `once`: only the first run gives the reason. `counting`: every run is a new revision.
-  once?: boolean; counting?: boolean; isLit?: boolean; settings?: number; noHeld?: boolean; hasFailed?: boolean; noNotices?: boolean;
+  once?: boolean; counting?: boolean; isLit?: boolean; settings?: number; noHeld?: boolean; hasFailed?: boolean; noNotices?: boolean; labels?: string[];
 };
 type Run = { argv: string[]; stdin?: string };
 
@@ -56,7 +56,8 @@ function answerOf(argv: string[], facts: Facts) {
     revision, running: facts.running ?? false, ticking: facts.ticking ?? false, head: isDemo ? "Made-up data" : FACTS,
     status: "not running, 2 agents", state, gone: "", title: facts.title ?? `${state.view} ${state.agent ?? "all"}`, sub: "Pick one.",
     nums: [{ value: "2", label: "failed" }],
-    rows: [row("main", "main", { view: state.view, agent: "main" }), row("agent-1", "Explore 1", { view: state.view, agent: "agent-1" })],
+    rows: facts.labels?.map((label, i) => row(`agent-${i + 1}`, label, {}))
+      ?? [row("main", "main", { view: state.view, agent: "main" }), row("agent-1", "Explore 1", { view: state.view, agent: "agent-1" })],
     more: null, note: "", back: state.agent ? BASE : null, up: null, down: null,
     chip: state.view === "agents"
       ? { columns, rows, ...art, words: [{ key: "main", text: "main", col: 2, row: 1, tone: "name", isBold: true }], isLit: facts.isLit ?? false,
@@ -320,18 +321,20 @@ test("closing the pane by the person drops what was on show, and goes on to the 
   expect(passed).toBe(true);
 });
 
-test("a reason clears what was on show and the snapshot, and starts again at all agents", async ($, on) => {
+for (const [reason, words] of [["excluded", "You exclude this session."],
+  ["saved", "The saved rules of this session are damaged. Open /metamorph in that session to save them again."]] as const)
+test(`${reason}: a reason clears what was on show and the snapshot, and starts again at all agents`, async ($, on) => {
   const facts: Facts = {};
   const { seen, clock } = world(on, { facts });
   await run($);
   const ui = await mounted($, clock);
 
-  facts.reason = "excluded";
+  facts.reason = reason;
   await ui.press({ key: "row-agent-1" });
   await clock.advance(1);
 
   const shown = await texts(ui);
-  expect(shown).toContain("You exclude this session.");
+  expect(shown).toContain(words);
   expect(shown.join("\n")).not.toMatch(/agents agent-1|agents all|Pick one/);
   expect(await ui.find({ type: "Raster" })).toBeUndefined();
   expect(await ui.find({ key: "row-main" })).toBeUndefined();
@@ -350,6 +353,7 @@ const WHY: Array<[string, Facts, string]> = [
   ["no log", { reason: "no-log" }, "There is no session log that can be read yet."],
   ["settings", { reason: "settings" }, "Reading transcripts is off, or metamorph's settings can't be used."],
   ["denied", { reason: "blocked" }, "Your permission rules do not let metamorph open this session."],
+  ["saved rules damaged", { reason: "saved" }, "The saved rules of this session are damaged. Open /metamorph in that session to save them again."],
   ["changed", { reason: "changed" }, "Your settings or names changed. The session is being read again."],
   ["too large", { reason: "too-large" }, "The session log is too large to read."],
   ["too slow", { reason: "slow" }, "Working out the facts of this session took too long."],
@@ -383,6 +387,257 @@ test("too much output for one run: once more without --keep, and without it from
   await ui.press({ key: "row-agent-1" });
   await clock.advance(1);
   expect(seen.runs.map(r => r.argv.includes("--keep"))).toEqual([true, false, false]);
+  await ui.unmount();
+});
+
+test("after closing, a wish that was waiting starts no read and no timer, and opening again works", async ($, on) => {
+  const facts: Facts = { running: true };
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+
+  const slow = gated();
+  facts.gate = slow.gate;
+  await ui.press({ key: "row-agent-1" });
+  await clock.advance(1);
+  // A click, the drawing kind and "Read again", all waiting behind the slow read; then a resize after closing.
+  await ui.press({ key: "row-main" });
+  await ui.press({ key: "mode" });
+  await ui.press({ key: "again" });
+  await ui.press({ key: "close" });
+  const narrow = await mounted($, clock, { surface: "desktop", bodyColumns: 50 });
+  facts.gate = undefined;
+  slow.open();
+  await clock.advance(600_000);
+  expect(seen.runs).toHaveLength(2);
+  await ui.unmount();
+  await narrow.unmount();
+
+  await run($);
+  const again = await mounted($, clock);
+  expect(seen.runs).toHaveLength(3);
+  expect(await texts(again)).toContain("agents all");
+  await clock.advance(10_500);
+  expect(seen.runs).toHaveLength(4);
+  await again.unmount();
+});
+
+test("after /clear or /resume the timer reads the new session, from all agents, and never the old log", async ($, on) => {
+  const facts: Facts = { title: "FIRST SESSION" };
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+  await ui.press({ key: "row-agent-1" });
+  await clock.advance(1);
+
+  const next = TRANSCRIPT.replace("0a1b", "9f9f");
+  const slow = gated();
+  Object.assign(facts, { transcript: next, title: "SECOND SESSION", gate: slow.gate });
+  await clock.advance(61_000);
+  // While it is read, nothing of the old session stays.
+  expect(await texts(ui)).not.toContain("FIRST SESSION");
+  facts.gate = undefined;
+  slow.open();
+  await clock.advance(1);
+  await clock.advance(200_000);
+
+  const later = seen.runs.slice(2);
+  expect(later.length).toBeGreaterThan(1);
+  expect(later.map(r => after(r.argv, "--log"))).toEqual(later.map(() => next));
+  expect(held(later[0]!)).toBeNull();
+  expect(later[0]!.argv).not.toContain("--have");
+  expect(later[0]!.argv).not.toContain("--agent");
+  expect(await texts(ui)).toContain("SECOND SESSION");
+  await ui.unmount();
+});
+
+test("a wish that waited through a change of session reads only the new one", async ($, on) => {
+  const facts: Facts = {};
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+
+  const slow = gated();
+  facts.gate = slow.gate;
+  await ui.press({ key: "row-main" });
+  await clock.advance(1);
+  await ui.press({ key: "row-agent-1" });
+  const next = TRANSCRIPT.replace("0a1b", "9f9f");
+  Object.assign(facts, { transcript: next, gate: undefined });
+  slow.open();
+  await clock.advance(1);
+
+  expect(seen.runs.slice(2).map(r => after(r.argv, "--log"))).toEqual([next]);
+  expect(seen.runs[2]!.argv).not.toContain("--agent");
+  await ui.unmount();
+});
+
+// The expected names are what words.cutName (dist/chip/words.js) gives for 20 letters.
+test("a name too long for its row keeps the number that tells it from the others", async ($, on) => {
+  const labels = ["general-purpose-agent 1", "general-purpose-agent 2", "an-agent-with-a-name ×3",
+    "general-purpose 1, step 4", "a-name-without-a-number"];
+  const { clock } = world(on, { facts: { labels } });
+  await run($);
+  const ui = await mounted($, clock, { bodyColumns: 50 });
+
+  const shown = (await texts(ui)).filter(t => /^\d .*8 min$/.test(t)).map(t => t.slice(2, 22));
+  expect(shown).toEqual(["general-purpose-.. 1", "general-purpose-.. 2", "an-agent-with-a.. ×3",
+    "general-.. 1, step 4", "a-name-without-a-n.."]);
+  await ui.unmount();
+});
+
+test("a close that another plugin refused leaves a pane that reads again when a control is pressed", async ($, on) => {
+  // The stand-in beneath keeps the pane on screen, as a hook that answers without `next` does.
+  const { seen, clock } = world(on, { facts: { running: true } });
+  await run($);
+  const ui = await mounted($, clock);
+  for (const [i, key] of ["again", "view-flame", "mode"].entries()) {
+    await ui.press({ key: "close" });
+    await clock.advance(120_000);
+    expect(seen.runs).toHaveLength(1 + i);
+    await ui.press({ key });
+    await clock.advance(1);
+    expect(seen.runs).toHaveLength(2 + i);
+    expect(await texts(ui)).not.toContain("Drawing...");
+  }
+  await ui.unmount();
+});
+
+test("a key that was still on its way when the pane closed does nothing", async () => {
+  let key: any;
+  let shut: any;
+  register(((event: string, second: any, third: any) => {
+    if (event === "ui.key") key = third;
+    if (event === "ui.close") shut = second;
+  }) as any, {} as any);
+  let state: any = { want: BASE, turn: 0, shown: {} };
+  let queued: Array<() => unknown> = [];
+  const $ = {
+    clock: { after: (_: number, fn: () => unknown) => void (queued = [...queued, fn]) },
+    state: { get: async () => ({ value: state, version: 1 }), set: async (_: unknown, value: unknown) => {
+      state = value;
+      return { isSet: true, version: 2 };
+    } },
+  };
+
+  await key($, { key: "f" }, async () => ({}));
+  await shut($, { id: "metamorph" }, async () => {});
+  for (const fn of queued) await fn();
+  await Promise.resolve();
+
+  expect(state.want.view).toBe("agents");
+});
+
+for (const [name, facts] of [["an answer", {}], ["a reason", { reason: "excluded" }]] as const) {
+  test(`${name} being written when the pane closes is not written`, async ($, on) => {
+    const slow = gated();
+    let isHeld = false;
+    let last: any;
+    on("state.set", { plugin: "metamorph", key: "view" }, async (_: unknown, e: any, next: any) => {
+      if (!isHeld && Object.keys(e.value.shown).length > 0) {
+        isHeld = true;
+        await slow.gate;
+      }
+      const out = await next(e);
+      if (out.value?.isSet !== false) last = e.value;
+      return out;
+    });
+    const { clock } = world(on, { facts: { ...facts } });
+    await run($);
+    const ui = await mounted($, clock);
+    expect(isHeld).toBe(true);
+
+    await ui.press({ key: "close" });
+    slow.open();
+    await clock.advance(1);
+
+    expect(last.shown).toEqual({});
+    await ui.unmount();
+  });
+}
+
+for (const view of ["flame", "steps", "timeline"]) {
+  test(`a change of session in ${view} reads the new one once, at the size of Agents`, async ($, on) => {
+    const facts: Facts = {};
+    const { seen, clock } = world(on, { facts });
+    await run($);
+    const ui = await mounted($, clock);
+    await ui.press({ key: `view-${view}` });
+    await clock.advance(1);
+
+    const next = TRANSCRIPT.replace("0a1b", "9f9f");
+    facts.transcript = next;
+    await clock.advance(61_000);
+
+    const [first, , ...now] = seen.runs;
+    expect(now.map(r => after(r.argv, "--log"))).toEqual([next]);
+    expect(after(now[0]!.argv, "--columns")).toBe(after(first!.argv, "--columns"));
+    await ui.unmount();
+  });
+}
+
+test("a path that is missing for a moment keeps the drawing and the place", async ($, on) => {
+  const facts: Facts = { running: true };
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+  await ui.press({ key: "row-agent-1" });
+  await clock.advance(1);
+
+  facts.transcript = "";
+  await clock.advance(10_500);
+  expect(seen.runs).toHaveLength(2);
+  expect(await texts(ui)).toContain("agents agent-1");
+  // A click while it is missing is read when it is back.
+  await ui.press({ key: "view-flame" });
+  await clock.advance(1);
+  expect(seen.runs).toHaveLength(2);
+  facts.transcript = TRANSCRIPT;
+  await clock.advance(10_500);
+
+  expect(seen.runs).toHaveLength(3);
+  expect(after(seen.runs[2]!.argv, "--log")).toBe(TRANSCRIPT);
+  expect(held(seen.runs[2]!)).toBe("packed 1");
+  expect(await texts(ui)).toContain("flame all");
+  await ui.unmount();
+});
+
+test("a path that stays away shows that there is no log at the third timer, and the old facts go", async ($, on) => {
+  const facts: Facts = { running: true, title: "OLD FACTS" };
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+
+  facts.transcript = "";
+  await clock.advance(10_500);
+  await clock.advance(10_500);
+  expect(await texts(ui)).toContain("OLD FACTS");
+  await clock.advance(10_500);
+  await clock.advance(1);
+
+  expect(await texts(ui)).toContain("This session keeps no log on this machine.");
+  expect(await texts(ui)).not.toContain("OLD FACTS");
+  await clock.advance(200_000);
+  expect(seen.runs).toHaveLength(1);
+  await ui.unmount();
+});
+
+test("a change of session while the live rules are read: the old log never gets the new session's rules", async ($, on) => {
+  const facts: Facts = { title: "SECOND SESSION" };
+  const next = TRANSCRIPT.replace("0a1b", "9f9f");
+  // /clear falls between pump's look at the path and the reading of the rules.
+  on("state.get", { plugin: "engine", key: "rules" }, async () => {
+    facts.transcript = next;
+    return { value: { value: { of: "second" }, version: 1 } };
+  });
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+  await clock.advance(1);
+
+  expect(seen.runs.map(r => after(r.argv, "--log"))).toEqual([next]);
+  expect(JSON.parse(seen.runs[0]!.stdin!).live).toEqual({ of: "second" });
+  expect(await texts(ui)).toContain("SECOND SESSION");
   await ui.unmount();
 });
 

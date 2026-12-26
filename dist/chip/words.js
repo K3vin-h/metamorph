@@ -100,10 +100,20 @@
     const noted = (...notes) => notes.filter(Boolean).join(" ");
     const num = (value, label) => ({ value: String(value), label });
     const stateOf = (state, o) => ({ ...BASE, measure: state.measure, ...o });
-    const rowOf = (overview, id) => overview.agents.find((a) => a.id === id) || null;
+    // A list of thousands of rows names an agent in each: looked up, not searched for.
+    const byId = new WeakMap(); // overview.agents -> id to row
+    function rowOf(overview, id) {
+        let rows = byId.get(overview.agents);
+        if (!rows)
+            byId.set(overview.agents, rows = new Map(overview.agents.map((a) => [a.id, a])));
+        return rows.get(id) || null;
+    }
     const nameOf = (overview, id) => (rowOf(overview, id) || {}).name || "an agent";
     const callsOf = (row) => row.tools ? total(row.tools.map((t) => t.calls)) : null;
-    const failedOf = (row) => row.errors ? row.errors.length : null;
+    // "failed" is failed tool calls. An API error has no tool: it is no call, and is named on its own.
+    const failedOf = (row) => row.errors ? row.errors.filter((e) => e.tool !== null).length : null;
+    const apiOf = (row) => row.errors ? row.errors.length - failedOf(row) : 0;
+    const apiNums = (n) => n ? [num(short(n), plural(n, "API error"))] : [];
     // Calls whose outcome is unknown, of these tools or of all. null: the tools aren't known, or don't say.
     function unknownOf(row, tool) {
         const list = row.tools && row.tools.filter((t) => tool === undefined || t.tool === tool);
@@ -117,6 +127,22 @@
     const tokensOf = (row) => row.tokens ? row.tokens.input + row.tokens.cacheWrite + row.tokens.output : null;
     const timeOf = (row) => row.time ? amount({ ms: row.time.work, about: row.time.about, missing: row.time.missing }) : UNKNOWN;
     const worked = (row) => row.time && row.time.work === 0 && !row.time.missing ? "no work" : timeOf(row);
+
+    // [a name, the number that tells it from the others, or ""]
+    function nameParts(text) {
+        const tail = (/ ×?\d+(, step \d+)?$/.exec(text) || [""])[0];
+        return [text.slice(0, text.length - tail.length), tail];
+    }
+    // Cut to `max` letters, a name keeps its number: "general-p.. 1".
+    function cutName(text, max) {
+        if (text.length <= max)
+            return text;
+        if (max < 3)
+            return "";
+        const [, tail] = nameParts(text);
+        const head = max - 2 - tail.length;
+        return head > 0 ? `${text.slice(0, head)}..${tail}` : `${text.slice(0, max - 2)}..`;
+    }
 
     // ---- steps ----
 
@@ -196,8 +222,8 @@
             return `How long ${row.name} worked is unknown.`;
         let how = "";
         if (row.errors) {
-            const calls = row.errors.filter((e) => e.tool !== null).length;
-            const api = row.errors.length - calls;
+            const calls = failedOf(row);
+            const api = apiOf(row);
             how = `, with ${calls ? many(calls, "failed call") : `no failed calls${unknownOf(row) === 0 ? "" : " that are known"}`}`
                 + (api ? ` and ${many(api, "API error")}` : "");
         }
@@ -363,10 +389,10 @@
             return both(list.length > 3 ? `${first} and ${list.length - 3} more` : first, many(list.length, "skill"));
         }
         if (name === "Errors") {
-            const calls = list.filter((e) => e.tool !== null).length;
-            const api = list.length - calls;
+            const calls = failedOf(row);
+            const api = apiOf(row);
             return both([calls ? `${many(calls, "call")} failed` : "", api ? many(api, "API error") : ""].filter(Boolean).join(", "),
-                calls ? `${list.length} failed` : many(api, "error"));
+                calls ? `${calls} failed` : many(api, "API error"));
         }
         const passed = list.filter((c) => c.ok === true).length;
         const failed = list.filter((c) => c.ok === false).length;
@@ -402,7 +428,8 @@
     // At most 8 rows: one agent's go on in Steps, those of several agents page in place.
     function paged(d, state, owner) {
         const all = d.rows.length;
-        if (all <= PAGE)
+        // `whole`: every row of a list that would page in place, for a view that pages by itself.
+        if (all <= PAGE || (state.whole && !owner))
             return d;
         if (owner) {
             d.rows = d.rows.slice(0, PAGE);
@@ -454,14 +481,18 @@
     }
 
     function agentRows(overview, ids, state) {
-        const rows = overview.agents.filter((a) => ids.includes(a.id));
+        const wanted = new Set(ids);
+        const rows = overview.agents.filter((a) => wanted.has(a.id));
         const all = total(rows.map((a) => a.time ? a.time.work : 0));
         return rows.map((a) => {
-            const work = worked(a);
+            const failed = failedOf(a);
+            const api = apiOf(a);
+            // What went wrong: the end of the line, which the page colours.
+            const wrong = [api ? many(api, "API error") : "", failed ? `${failed} failed` : ""].filter(Boolean).join(", ");
             return infoRow(a.id, a.name, {
-                end: failedOf(a) ? `${work}, ${failedOf(a)} failed` : work,
+                end: [worked(a), wrong].filter(Boolean).join(", "), wrong,
                 bar: a.time && all ? a.time.work / all : null,
-                tone: failedOf(a) ? "bad" : "plain", go: stateOf(state, { agent: a.id }),
+                tone: failed || api ? "bad" : "plain", go: stateOf(state, { agent: a.id }),
             });
         });
     }
@@ -480,17 +511,19 @@
             path.push(key);
         }
         const ids = only || overview.agents.map((a) => a.id);
-        const rows = overview.agents.filter((a) => ids.includes(a.id));
+        const wanted = new Set(ids);
+        const rows = overview.agents.filter((a) => wanted.has(a.id));
         const calls = num(counted(rows.map(callsOf)), "tool calls");
         const failed = failedNum(counted(rows.map(failedOf)), rows);
         const some = isPartly(rows.map(callsOf)) || isPartly(rows.map(failedOf)) ? SOME : "";
+        const api = apiNums(total(rows.map(apiOf)));
         const shown = agentRows(overview, ids, state);
         if (!block)
             return details(many(ids.length, "agent"), "Pick one to see what it did.", {
-                nums: [...clockNums(overview), calls, failed], rows: shown, note: noted(sessionNotes(overview), some),
+                nums: [...clockNums(overview), calls, failed, ...api], rows: shown, note: noted(sessionNotes(overview), some),
             });
         return details(block.label, "Pick one to see what it did.", {
-            nums: [num(amount({ ms: block.value, about: block.about, missing: block.missing }), "of work"), calls, failed],
+            nums: [num(amount({ ms: block.value, about: block.about, missing: block.missing }), "of work"), calls, failed, ...api],
             rows: shown, note: some, back: backTo(state, "All agents", { part: path.slice(0, -1).join("/") }),
         });
     }
@@ -498,7 +531,7 @@
     function agentDetails({ overview }, state, row) {
         return details(row.name, agentSentence(overview, row), {
             nums: [num(worked(row), "worked"), num(short(callsOf(row)), "tool calls"), failedNum(short(failedOf(row)), [row]),
-                num(short(tokensOf(row)), `new ${token(tokensOf(row))}`)],
+                num(short(tokensOf(row)), `new ${token(tokensOf(row))}`), ...apiNums(apiOf(row))],
             rows: partsOf(row).map((p) => infoRow(p.key, p.name, {
                 end: p.value, tone: p.isBad ? "bad" : "plain", go: stateOf(state, { agent: row.id, part: p.key }),
             })),
@@ -564,11 +597,12 @@
         }
         if (state.part === "Errors") {
             const errors = row.errors || [];
-            const failed = row.errors ? errors.filter((e) => e.tool !== null).length : null;
+            const failed = failedOf(row);
             const calls = callsOf(row);
             const nums = [failedNum(short(failed), [row])];
             if (calls && failed !== null && (failed || !unknownOf(row)))
                 nums.push(num(percent(failed / calls), "of all calls"));
+            nums.push(...apiNums(apiOf(row)));
             const sentence = errors.some((e) => e.tool === null) ? `Failed calls and API errors of ${row.name}.` : `Calls of ${row.name} that failed.`;
             return [sentence, nums, errors.map((e) => infoRow(`${row.id}/${e.n}`, `Step ${e.n}`, {
                 text: e.tool === null ? "API error" : `${e.tool} failed`, end: when(e.start), tone: "bad", go: toStep(e.n),
@@ -613,7 +647,7 @@
     }
     const boxRow = (box, state, all, o) => infoRow(box.key, box.label, {
         end: boxEnd(box, state, all), bar: box.value && all ? box.value / all : null,
-        tone: box.failed ? "bad" : "plain", go: stateOf(state, { view: "flame", part: box.key }), ...o,
+        tone: box.failed || box.apiErrors ? "bad" : "plain", go: stateOf(state, { view: "flame", part: box.key }), ...o,
     });
     const parentOf = (box, key) => box.children.some((c) => c.key === key) ? box
         : box.children.reduce((found, c) => found || parentOf(c, key), null);
@@ -668,14 +702,24 @@
         const ownerKey = box.key.slice(0, box.key.lastIndexOf("/"));
         const owner = ownerKey === "all" ? "all agents" : (flameApi().findBox(root, ownerKey) || {}).label;
         const isWorker = box.kind === "agent" || box.kind === "group";
-        const value = isTime && isWorker && box.value === 0 && !box.missing ? "no work" : boxAmount(box, state);
-        const nums = [num(value, !isTime ? token(box.value) : isWorker ? "worked" : "in total")];
-        if (box.share !== null)
-            nums.push(num(percent(box.share), isTime ? "of all work" : "of all tokens"));
+        const members = new Set(box.agents);
+        const counts = overview.agents.filter((a) => members.has(a.id));
+        // A box with agents below it says its own numbers; only its share, like its width, holds theirs too.
+        const hasStarted = isWorker && box.children.some((c) => c.agents.some((id) => !members.has(id)));
+        const shown = hasStarted ? { ...box, value: box.own, about: counts.some((a) => a.time && a.time.about),
+            missing: counts.some((a) => isTime ? !a.time || a.time.missing : !a.tokens) } : box;
+        const value = hasStarted && isTime && counts.length === 1 ? worked(counts[0])
+            : isTime && isWorker && shown.value === 0 && !shown.missing ? "no work" : boxAmount(shown, state);
+        const nums = [num(value, !isTime ? token(shown.value) : isWorker ? "worked" : "in total")];
+        if (box.share !== null) {
+            const of = isTime ? "of all work" : "of all tokens";
+            const who = counts.length === 1 ? "it" : "they";
+            nums.push(num(percent(box.share), hasStarted ? `${of}, with the agents ${who} started` : of));
+        }
         // A small box says calls only where they apply: not for tokens, and not for replies alone.
         if (box.kind === "small" ? isTime && box.calls !== null : isTime || holdsAgents(box))
-            nums.push(num(short(box.calls), box.kind === "model" ? "replies" : "tool calls"), failedNum(short(box.failed), box.kind === "model" ? [] : overview.agents.filter((a) => box.agents.includes(a.id)),
-                box.kind === "tool" ? box.label : undefined));
+            nums.push(num(short(box.calls), box.kind === "model" ? "replies" : "tool calls"), failedNum(short(box.failed),
+                box.kind === "model" ? [] : counts, box.kind === "tool" ? box.label : undefined), ...apiNums(box.apiErrors));
 
         let rows;
         let owners;
@@ -683,7 +727,7 @@
             owners = new Set(box.steps.map((s) => s.agent));
             rows = box.steps.map((s) => infoRow(`${s.agent}/${s.n}`,
                 owners.size > 1 ? `${nameOf(overview, s.agent)}, step ${s.n}` : `Step ${s.n}`, {
-                    end: `${spent(s.own)}${s.failed ? ", failed" : ""}`, bar: box.value ? s.own / box.value : null,
+                    end: `${spent(s.own)}${s.failed ? ", failed" : ""}`, wrong: s.failed ? "failed" : "", bar: box.value ? s.own / box.value : null,
                     tone: s.failed ? "bad" : "plain", go: stateOf(state, { view: "steps", agent: s.agent, step: s.n }),
                 }));
         }
@@ -693,9 +737,12 @@
             owners = new Set(box.children.flatMap((b) => b.agents));
             // The members of a group have no box of their own: each opens as an agent.
             if (box.kind === "group") {
+                const stretches = new Map(flame.agents.map((a) => [a.id, a]));
                 for (const id of box.agents) {
                     owners.add(id);
-                    const one = flameApi().totalsOf(flame, { agents: [rowOf(overview, id)] }, state.measure);
+                    // Only its own stretches: totalsOf reads all it is given, once per member.
+                    const one = flameApi().totalsOf({ ...flame, agents: stretches.has(id) ? [stretches.get(id)] : [] },
+                        { agents: [rowOf(overview, id)] }, state.measure);
                     inner.splice(inner.length, 0, { box: one, o: { key: id, label: nameOf(overview, id), go: stateOf(state, { agent: id }) } });
                 }
             }
@@ -704,7 +751,6 @@
                 .map((r) => boxRow(r.box, state, root.value, r.o));
         }
         // Which of its counts leave an agent out.
-        const counts = overview.agents.filter((a) => box.agents.includes(a.id));
         const isSome = holdsAgents(box) && (isTime ? box.calls !== null && (isPartly(counts.map(callsOf)) || isPartly(counts.map(failedOf)))
             : box.value !== null && box.missing);
         const d = details(box.label, boxSentence(overview, box, owner), {
@@ -732,6 +778,29 @@
         return `${at(ms)}: ${who || (isUnsure ? "no agent seen at work" : "nobody at work")}`;
     }
 
+    // Says whether a stretch touches one of these. They are joined once, so each question is a binary search.
+    function touching(stretches) {
+        const joined = [];
+        for (const [from, to] of stretches.map((s) => [s.start, s.start + Math.max(s.ms, 1)]).sort((a, b) => a[0] - b[0])) {
+            const last = joined[joined.length - 1];
+            if (last && from < last[1])
+                last[1] = Math.max(last[1], to);
+            else
+                joined.push([from, to]);
+        }
+        return ({ start, ms }) => {
+            let low = 0, high = joined.length;
+            while (low < high) {
+                const middle = (low + high) >> 1;
+                if (joined[middle][1] > start)
+                    high = middle;
+                else
+                    low = middle + 1;
+            }
+            return low < joined.length && joined[low][0] < start + ms;
+        };
+    }
+
     function timelineDetails({ flame, overview, trace, line }, state) {
         const found = /^(.+)@(\d+)$/.exec(state.part);
         const bar = found && flameApi().barOf(line, found[1], Number(found[2]));
@@ -752,20 +821,26 @@
         const id = found[1];
         const segments = flame.agents.find((a) => a.id === id).segments;
         // By the bar's own stretches: a bar joined over a wait spans time when it did nothing.
-        const own = bar.segments.map((i) => segments[i]);
-        const atOnce = new Set(own.flatMap((s) => flameApi().othersAt(flame, id, s.start, s.ms)));
+        const isDuring = touching(bar.segments.map((i) => segments[i]));
+        const atOnce = new Set(flame.agents.filter((a) => a.id !== id
+            && (a.segments || []).some((s) => (s.doing === "model" || s.doing === "tool") && isDuring(s))).map((a) => a.id));
         const others = overview.agents.map((a) => a.id).filter((o) => atOnce.has(o));
         // "unknown" only for an unknown stretch during the bar. A hidden agent, or one without times, has no stretch
         // to point at: then only what was seen is said.
         const rest = flame.agents.filter((a) => a.id !== id && !atOnce.has(a.id));
-        const isUnknown = rest.some((a) => (a.segments || []).some((u) => u.doing === "unknown"
-            && own.some((s) => u.start < s.start + Math.max(s.ms, 1) && u.start + u.ms > s.start)));
+        const isUnknown = rest.some((a) => (a.segments || []).some((u) => u.doing === "unknown" && isDuring(u)));
         const isUnseen = overview.hidden > 0 || overview.agents.some((a) => a.id !== id && !a.time) || rest.some((a) => !a.segments);
         const names = others.length > 3 ? `${others.length} other agents` : andList(others.map((o) => nameOf(overview, o)));
         const who = isUnknown ? (names ? `${names}. Others unknown` : UNKNOWN) : names || (isUnseen ? "no other agent seen" : "nobody else");
+        const traced = new Map((trace && trace.agent === id && trace.steps || []).map((s) => [s.n, s]));
+        const lengths = new Map();
+        for (const s of segments) {
+            const { n } = s;
+            lengths.set(n, (lengths.get(n) || 0) + s.ms);
+        }
         const rows = bar.steps.map((n) => {
-            const step = trace && trace.agent === id && (trace.steps || []).find((s) => s.n === n);
-            const ms = step ? step.ms : total(segments.filter((s) => s.n === n).map((s) => s.ms));
+            const step = traced.get(n);
+            const ms = step ? step.ms : lengths.get(n) || 0;
             return infoRow(`${id}/${n}`, `Step ${n}`, {
                 text: step ? didOf(step, overview, id) : "", end: ms === null ? "" : spent(ms),
                 tone: step && (step.outcome === "failed" || step.type === "error") ? "bad" : "plain",
@@ -797,13 +872,14 @@
         }
         if (!trace.steps)
             return details(title, "Its steps are unknown.", { back });
-        const failed = trace.steps.filter(isFailed).length;
+        const failed = trace.steps.filter((s) => s.outcome === "failed").length;
+        const api = trace.steps.filter((s) => s.type === "error").length;
         // A call whose result isn't known may have failed.
         const none = trace.steps.some((s) => s.outcome === "unknown") ? "none known to have failed" : "none failed";
         const rows = trace.steps.filter((s) => state.only !== "failed" || isFailed(s)).map((s) => stepRow(s.n, {
             text: didOf(s, overview, id), end: lengthWords(s.tool, s.ms), tone: isFailed(s) ? "bad" : "plain",
         }));
-        return details(title, `${many(trace.steps.length, "step")}, ${failed ? `${failed} failed` : none}.`, { rows, back });
+        return details(title, `${many(trace.steps.length, "step")}, ${failed ? `${failed} failed` : none}${api ? `, ${many(api, "API error")}` : ""}.`, { rows, back });
     }
 
     function detailsOf(data, state) {
@@ -903,7 +979,7 @@
     const api = {
         spent, at, amount, short, many, percent, modelWords, didOf, meaning, bits, links, carry, partsOf, detailsOf,
         status, info, turn, barLine, atWork, GONE,
-        SAYS, WAITING, isFailed, tip, lengthOf,
+        SAYS, WAITING, isFailed, tip, lengthOf, cutName, nameParts, PAGE,
     };
     if (typeof module === "object")
         module.exports = api;

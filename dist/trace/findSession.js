@@ -10,6 +10,8 @@ const usage = () => utils.usage("trace <session-id | path> [--port N]");
 
 // A log that changed this recently belongs to an agent that may still be running.
 const RUNNING_MS = 5 * 60 * 1000;
+// A log does not change while a call is open, and a foreground command may take 10 minutes.
+const OPEN_CALL_MS = 15 * 60 * 1000;
 // loadLimits closes every log above 500 folders, so one more is enough.
 const MAX_FOLDERS = 501;
 
@@ -36,6 +38,10 @@ function matchesById(id, projectsRoot) {
         .filter((f) => f.endsWith(".jsonl") && f.toLowerCase().startsWith(id.toLowerCase()))
         .map((f) => path.join(projectsRoot, d.name, f)));
 }
+
+// A log's real path -> the other paths this process was given for it. Rules must allow those too, also when the
+// log is asked for again by the real path.
+const GIVEN = new Map();
 
 // Resolve a session ID (8+ characters) or a path to one readable log inside projectsRoot. No message quotes a folder
 // or file name; a session ID is hex, so quoting the one asked for is safe.
@@ -64,7 +70,37 @@ function findSession(arg, projectsRoot) {
     }
     if (!stat.isFile())
         throw new TraceError("The session file is not a regular file");
+    if (candidate !== real)
+        GIVEN.set(real, (GIVEN.get(real) ?? new Set()).add(candidate));
     return real;
+}
+
+// A file of a session (its log, or one below its folder) as it is named under each path given for the log.
+function givenNames(file) {
+    return [...GIVEN].flatMap(([real, paths]) => {
+        const folder = real.slice(0, -".jsonl".length);
+        if (file === real)
+            return [...paths];
+        return file.startsWith(folder + path.sep)
+            ? [...paths].map((given) => given.slice(0, -".jsonl".length) + file.slice(folder.length)) : [];
+    });
+}
+
+// May a log be opened? Rules must allow its real path, the name Claude Code gives it, under projectsRoot as written,
+// which may lie behind a link, and the paths it was given by. A log whose name can't be worked out may not.
+function mayOpenByEveryName(mayOpenLog, projectsRoot) {
+    let real = null;
+    try {
+        real = fs.realpathSync(projectsRoot);
+    }
+    catch {
+        // Gone: nothing can be named.
+    }
+    return (file) => {
+        const inside = real === null ? ".." : path.relative(real, file);
+        return inside.split(path.sep)[0] !== ".." && [file, path.join(projectsRoot, inside), ...givenNames(file)]
+            .every((name) => mayOpenLog(name));
+    };
 }
 
 // The folders a session ran in, the first one first (undefined when it can't be told).The only read before the limits are known, because these
@@ -103,4 +139,4 @@ async function sessionFolders(mainFile) {
     return isFirstUnknown ? [undefined, ...found] : [...found];
 }
 
-module.exports = { findSession, sessionFolders, RUNNING_MS, TraceError, usage };
+module.exports = { findSession, sessionFolders, mayOpenByEveryName, RUNNING_MS, OPEN_CALL_MS, TraceError, usage };

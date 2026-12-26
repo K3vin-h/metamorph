@@ -7,10 +7,11 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { spawnSync } = require("child_process");
-const { buildFacts, buildFactsTrace, buildSnapshot, checkFacts, FactsError } = require("../dist/trace/facts.js");
+const { buildFacts, buildFactsTrace, buildSnapshot, checkFacts, stillAllowed, FactsError } = require("../dist/trace/facts.js");
 const { checksOf } = require("../dist/trace/factsLog.js");
 const { REASONS } = require("../dist/trace/factsCheck.js");
-const { sessionFolders } = require("../dist/trace/findSession.js");
+const { findSession, sessionFolders } = require("../dist/trace/findSession.js");
+const { saveLiveRules } = require("../dist/trace/limits.js");
 const f = require("./_traceFixture.js");
 
 const { world } = f;
@@ -729,4 +730,155 @@ test("an agent whose log can't be found is said, not counted as none", () => wor
     assert.strictEqual(await said(), false, "a workflow run");
     w.log(path.join(path.dirname(w.agent("aaa")), "other", "agent-o.jsonl"), []);
     assert.strictEqual(await said(), true, "a subfolder");
+}));
+
+// ---- a silent log with an open call
+
+const MINUTE = 60000;
+const clock = (second) => `2026-12-20T10:00:${String(second).padStart(2, "0")}.000Z`;
+const at = (second, row, repo) => ({ ...row, cwd: repo, timestamp: clock(second) });
+const calling = (second, repo, id, name = "Bash") => at(second, f.assistant([f.toolUse(id, name, { command: "sleep" })],
+    { requestRef: `r${id}`, usage: usage(1, 1, 1, 1) }), repo);
+const age = (file, minutes) => {
+    const then = new Date(Date.now() - minutes * MINUTE);
+    fs.utimesSync(file, then, then);
+};
+const CURRENT = { isCurrent: true, live: { rules: [], directories: [] } };
+const statuses = async (w, more) => (await w.build(more)).agents.map((a) => a.status);
+
+test("main with an open call runs for 15 minutes without a change, and in the pane for longer", () => world(async (w) => {
+    const repo = w.at("repo");
+    w.log(w.main, [at(0, f.prompt("go"), repo), calling(1, repo, "a")]);
+    age(w.main, 8);
+    const overview = await w.build();
+    assert.deepStrictEqual([overview.session.running, overview.agents[0].status], [true, "running"]);
+    age(w.main, 20);
+    assert.deepStrictEqual(await statuses(w), ["unknown"]);
+    assert.deepStrictEqual(await statuses(w, CURRENT), ["running"]);
+}));
+
+test("an unanswered question in the pane keeps waiting for you", () => world(async (w) => {
+    const repo = w.at("repo");
+    w.log(w.main, [at(0, f.prompt("go"), repo), calling(1, repo, "a", "AskUserQuestion")]);
+    age(w.main, 20);
+    const { flame } = await w.snapshot(CURRENT);
+    assert.strictEqual(flame.agents[0].segments.at(-1).end, "running");
+    assert.strictEqual(flame.agents[0].segments.at(-1).doing, "waiting for you");
+}));
+
+test("a call that was interrupted keeps nothing running", () => world(async (w) => {
+    const repo = w.at("repo");
+    w.log(w.main, [at(0, f.prompt("go"), repo), calling(1, repo, "a"),
+        at(2, f.user("[Request interrupted by user]"), repo)]);
+    age(w.main, 8);
+    assert.deepStrictEqual(await statuses(w, CURRENT), ["unknown"]);
+}));
+
+test("an agent with an open call runs for 15 minutes, and main while an agent below it runs", () => world(async (w) => {
+    const repo = w.at("repo");
+    w.log(w.main, [at(0, f.prompt("go"), repo), calling(1, repo, "c", "Agent")]);
+    w.log(w.agent("aaa"), [at(2, f.user("go", { isSidechain: true }), repo), calling(3, repo, "d", "Agent")]);
+    w.write(w.agent("aaa", "meta.json"), { agentType: "Explore", toolUseId: "c" });
+    w.log(w.agent("bbb"), [at(4, f.user("go", { isSidechain: true }), repo), calling(5, repo, "e")]);
+    w.write(w.agent("bbb", "meta.json"), { agentType: "Explore", toolUseId: "d" });
+    age(w.main, 20);
+    age(w.agent("aaa"), 20);
+    age(w.agent("bbb"), 8);
+    assert.deepStrictEqual(await statuses(w), ["running", "running", "running"]);
+    age(w.agent("bbb"), 20);
+    assert.deepStrictEqual(await statuses(w), ["unknown", "unknown", "unknown"]);
+}));
+
+test("the pane is told when an open call passes 15 minutes", () => world(async (w) => {
+    const repo = w.at("repo");
+    // A damaged line: nothing ticks, so only the files can say that something changed.
+    w.log(w.main, [at(0, f.prompt("go"), repo), "{", calling(1, repo, "a")]);
+    age(w.main, 8);
+    const first = await w.snapshot({ have: 1 });
+    assert.strictEqual((await w.snapshot({ have: first.revision })).same, true);
+    const later = await w.snapshot({ have: first.revision, now: Date.now() + 10 * MINUTE });
+    assert.strictEqual(later.overview.agents[0].status, "unknown");
+}));
+
+// ---- a config folder behind a link
+
+// ~/.claude is a link to ~/dotclaude, with one agent in the session and one in a workflow.
+function linkedSession(w) {
+    fs.renameSync(w.at("home/.claude"), w.at("home/dotclaude"));
+    fs.symlinkSync("dotclaude", w.at("home/.claude"));
+    const repo = w.at("repo");
+    w.log(w.main, [at(0, f.prompt("go"), repo)]);
+    w.log(w.agent("aaa"), agentRows(repo));
+    w.write(w.agent("aaa", "meta.json"), metaOf({}));
+    w.log(w.flow("run1", "bbb"), agentRows(repo));
+}
+
+test("a deny rule that names the linked config folder closes the logs", () => world(async (w) => {
+    linkedSession(w);
+    assert.strictEqual((await w.build()).agents.length, 3);
+    for (const rule of ["Read(//**/.claude/projects/**)", "Read(//**/.claude/**)", "Read(~/.c*/projects/**)",
+        "Read(//**/dotclaude/**)"]) {
+        w.settings({ permissions: { deny: [rule] } });
+        await assert.rejects(w.build(), { reason: "blocked" }, rule);
+    }
+}));
+
+test("a deny rule by the linked name hides an agent's log, a workflow's and an info file", () => world(async (w) => {
+    linkedSession(w);
+    const kept = await w.snapshot();
+    for (const [rule, hidden] of [["agent-aaa.jsonl", 1], ["agent-bbb.jsonl", 1], ["agent-aaa.meta.json", 0]]) {
+        w.settings({ permissions: { deny: [`Read(//**/.claude/**/${rule})`] } });
+        assert.strictEqual(stillAllowed(kept), "changed", rule);
+        const overview = await w.build();
+        assert.strictEqual(overview.hidden, hidden, rule);
+        if (rule.endsWith("meta.json"))
+            assert.ok(!overview.agents.some((a) => a.agentType === "Explore"), "the info file is not read");
+    }
+    w.settings({ permissions: { deny: ["Read(//**/.claude/projects/**)"] } });
+    assert.strictEqual(stillAllowed(kept), "blocked");
+}));
+
+test("a config folder link that goes away closes the logs", () => world(async (w) => {
+    linkedSession(w);
+    const kept = await w.snapshot();
+    fs.rmSync(w.at("home/.claude"));
+    assert.notStrictEqual(stillAllowed(kept), "same");
+}));
+
+// ---- the path as given
+
+const given = (w, arg) => buildSnapshot(findSession(arg, w.projects), w.projects, w.options);
+
+test("a rule on the name of a link inside projects/ covers the path given through it", () => world(async (w) => {
+    const repo = w.at("repo");
+    w.log(w.main, [at(0, f.prompt("go"), repo)]);
+    w.log(w.agent("aaa"), agentRows(repo));
+    w.write(w.agent("aaa", "meta.json"), metaOf({}));
+    fs.symlinkSync("-repo", path.join(w.projects, "-secret-app"));
+    const through = path.join(w.projects, "-secret-app", `${ID}.jsonl`);
+    const file = path.join(w.projects, "-repo", "secret.jsonl");
+    fs.symlinkSync(`${ID}.jsonl`, file);
+    const kept = await given(w, through);
+    assert.strictEqual(stillAllowed(kept), "same");
+    w.settings({ permissions: { deny: ["Read(//**/-secret-*/**/agent-*.jsonl)"] } });
+    assert.strictEqual(stillAllowed(kept), "changed");
+    assert.strictEqual((await given(w, through)).overview.hidden, 1);
+    w.settings({ permissions: { deny: ["Read(//**/-secret-*/**)"] } });
+    assert.strictEqual(stillAllowed(kept), "blocked");
+    await assert.rejects(given(w, through), { reason: "blocked" });
+    // The same process follows the session by the real path it was given back.
+    await assert.rejects(given(w, w.main), { reason: "blocked" });
+    w.settings({ permissions: { deny: ["Read(//**/secret*.jsonl)"] } });
+    await assert.rejects(given(w, file), { reason: "blocked" });
+}));
+
+test("unusable saved rules are named, and saving them again helps", () => world(async (w) => {
+    w.log(w.main, [at(0, f.prompt("go"), w.at("repo"))]);
+    const kept = await w.snapshot();
+    w.write(w.at("data/data/limits", `${ID}.json`), "{");
+    assert.strictEqual(stillAllowed(kept), "saved");
+    await assert.rejects(w.build(), { reason: "saved", message: REASONS.saved });
+    assert.match(REASONS.saved, /saved rules.*\/metamorph/);
+    saveLiveRules(w.at("data"), ID, CURRENT.live);
+    await w.build();
 }));

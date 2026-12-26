@@ -68,6 +68,8 @@ No text from the log is shown: no prompts, replies, commands, file contents, fil
 - **Names** of your own agents and skills can be turned off with [`trace.names`](configuration.md#settings). Without a name an agent is "custom agent" and a skill "name not shown".
 - **Excluding** agents, projects or sessions: [`trace.exclude`](configuration.md#settings). The number of hidden agents is shown; nothing else about them is, apart from what their parent shows ([details](privacy-model.md#hidden-agents)).
 
+In counts and at the end of a row, "failed" means failed tool calls; API errors are counted and named on their own. The failed-steps filter (`x`) shows both.
+
 ## How time is counted
 
 - A tool call runs from the call to its result. Calls that run at once share that time in the totals, so an agent's parts add up to its real time.
@@ -80,7 +82,7 @@ The full rules are in [contracts.md](contracts.md#2-time).
 
 ## Following a running session
 
-A running session is followed while the page is open: new steps of every agent appear within a few seconds. If the settings, exclusions or names change, what is shown is taken away and the session is read again. If it can no longer be shown, also because a setting can't be used, the facts are taken away and the page says why. If only the log can't be read for a while, the last facts stay on show and it keeps trying. A log that takes over 4 seconds to read twice in a row is no longer followed.
+A running session is followed while the page is open: new steps of every agent appear within a few seconds. An agent that isn't known to have finished or stopped counts as running while its log changed in the last 5 minutes. With a call still open that is 15 minutes, and longer while an agent it started runs (for the main agent: any other agent), or, for the main agent in the pane, as long as the call is open. If the settings, exclusions or names change, what is shown is taken away and the session is read again. If it can no longer be shown, also because a setting can't be used, the facts are taken away and the page says why. If only the log can't be read for a while, the last facts stay on show and it keeps trying. A log that takes over 4 seconds to read twice in a row is no longer followed.
 
 ## Limits
 

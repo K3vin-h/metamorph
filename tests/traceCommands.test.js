@@ -51,7 +51,7 @@ test("the other rows", () => {
         ["Got changes", ["git pull", "git fetch", "git clone url"]],
         ["Worked with branches", ["git checkout x", "git switch x", "git branch", "git worktree list"]],
         ["Joined changes", ["git merge x", "git rebase x", "git cherry-pick x"]],
-        ["Set changes aside or undid them", ["git stash", "git restore a", "git reset", "git revert x", "git clean -n"]],
+        ["Set changes aside or undid them", ["git stash", "git restore a", "git reset", "git revert x", "git clean -fd"]],
         ["Used GitHub", ["gh", "gh pr view"]],
         ["Searched text", ["grep -h x a", "rg x"]],
         ["Searched for files", ["find . -name '*.js'", "fd x"]],
@@ -406,4 +406,12 @@ test("no text of a command reaches a result", () => {
             assert.ok(!JSON.stringify(result).includes(word), template);
         }
     }
+});
+
+test("what only looks or only tries claims nothing", () => {
+    none(["git stash list", "git stash show -p", "git -C repo stash list", "git clean -n", "git clean -nd", "git clean -fdn",
+        "git clean --dry-run", "git add -n .", "git add --dry-run -A", "git add -An", "cmake --build", "cmake --build --verbose",
+        "cmake --build -j4 out"]);
+    is(["git stash", "git stash pop", "git clean -fd", "git clean -fd -- -n", "git -C repo clean -fd -- -n"], "Set changes aside or undid them", "git");
+    is(["git add -N a", "git add -- -n"], "Prepared changes", "git");
 });
