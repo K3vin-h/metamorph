@@ -188,6 +188,24 @@ test("notices show as a small i with their number, and i shows them", async () =
     await none.done;
 });
 
+test("a session that is not running is asked for its revision at a slower pace, and a resumed one is drawn", async () => {
+    let next = () => demo({ revision: 3 });
+    const w = world({ build: (o) => next(o), every: 40 });
+    await settle();
+    await new Promise((done) => setTimeout(done, 100));
+    assert.strictEqual(w.seen.builds.length, 1, "not at the running pace");
+    next = () => ({ revision: 3, same: true });
+    for (let i = 0; i < 100 && w.seen.builds.length < 2; i++)
+        await new Promise((done) => setTimeout(done, 20));
+    assert.deepStrictEqual(w.seen.builds[1], { have: 3 });
+    next = () => demo({ revision: 4 }, (t) => t.replace('"running":false', '"running":true'));
+    for (let i = 0; i < 100 && !/\brunning, 8/.test(w.screen().replace("not running", "")); i++)
+        await new Promise((done) => setTimeout(done, 20));
+    assert.match(w.screen().replace("not running", ""), /\brunning, 8/);
+    await w.press("q");
+    await w.done;
+});
+
 // A real process: the fake is only that its output says it is a terminal.
 const HARNESS = `
 const { EventEmitter } = require("node:events");

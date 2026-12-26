@@ -52,7 +52,7 @@ async function once({ build, check, head, stdout }) {
     }
 }
 
-async function runTerminal({ build, check, head, stdin, stdout, env = process.env, proc = process, every = 10000 }) {
+async function runTerminal({ build, check, head, stdin, stdout, env = process.env, proc = process, every = 10000, idle = 6 * every }) {
     if (!stdout.isTTY) {
         await once({ build, check, head, stdout });
         return 0;
@@ -66,6 +66,7 @@ async function runTerminal({ build, check, head, stdin, stdout, env = process.en
     let keys = false;
     let info = false; // the notices behind the small "i"
     let isBuilding = false;
+    let readAt = 0; // when the revision was last asked for
     let isOver = false;
     let finish;
     let timer;
@@ -138,6 +139,7 @@ async function runTerminal({ build, check, head, stdin, stdout, env = process.en
         if (isBuilding || isOver)
             return;
         isBuilding = true;
+        readAt = Date.now();
         try {
             const fresh = await build({ have });
             if (isOver || fresh.same)
@@ -237,7 +239,8 @@ async function runTerminal({ build, check, head, stdin, stdout, env = process.en
         const allowed = check(snapshot);
         if (allowed !== "same")
             return draw();
-        if (snapshot.overview.session.running)
+        // A session that is not running can go on: its revision is asked for too, at a slower pace.
+        if (snapshot.overview.session.running || Date.now() - readAt >= idle)
             load(snapshot.ticking ? 0 : snapshot.revision);
     }), every);
     stdin.resume();

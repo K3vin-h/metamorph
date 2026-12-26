@@ -90,6 +90,7 @@ let isRunning = false;
 let isFresh = false; // "Read again" was pressed
 let epoch = 0; // closing and reopening: what was asked before is thrown away
 let took = 0; // ms of the last reading of the logs
+let settingsSeen: number | null = null; // the best settings file an answer found while the pane is open
 let surfaceNow: RenderSurface = "terminal";
 let noKeep = ""; // the log whose snapshot is too large to hand back
 
@@ -101,6 +102,7 @@ function forget() {
   answered = null;
   isFresh = false;
   took = 0;
+  settingsSeen = null;
   timer?.cancel();
   timer = null;
 }
@@ -138,7 +140,7 @@ function argsOf(job: Job, isKeep: boolean) {
   ];
 }
 
-type Made = (Answer & { held?: string | null; same?: undefined }) | { same: true };
+type Made = (Answer & { held?: string | null; same?: undefined }) | { same: true; settings?: number };
 
 // The program's answer, or why there is none, in our own words.
 async function ask($: EngineInterface, job: Job): Promise<Made | { error: string; isChanged?: boolean }> {
@@ -193,9 +195,14 @@ function later($: EngineInterface, answer: Answer | null) {
 async function run($: EngineInterface, job: Job) {
   const mine = epoch;
   const start = Date.now();
-  const made = await ask($, job);
+  let made: Awaited<ReturnType<typeof ask>> = await ask($, job);
   // Closed or reopened since: nothing of it is kept. Another session's answer is never drawn: see ui.render.
   if (mine !== epoch) return;
+  // Settings that were there and are gone: what the program then read without them is not shown.
+  if (!("error" in made) && made.settings !== undefined) {
+    if (settingsSeen !== null && made.settings > settingsSeen) made = { error: WHY.settings! };
+    else settingsSeen = made.settings;
+  }
 
   if ("error" in made) {
     held = null;
@@ -280,6 +287,7 @@ async function open($: EngineInterface, go: Want | null | undefined) {
 
 const readAgain = async ($: EngineInterface) => {
   isFresh = true;
+  settingsSeen = null; // asked for by hand: what there is now counts
   await update($, view, (v): View => ({ ...v, turn: v.turn + 1 }));
 };
 

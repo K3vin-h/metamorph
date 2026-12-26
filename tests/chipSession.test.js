@@ -107,7 +107,7 @@ test("--have answers `same`, and --fresh reads without the kept snapshot", async
     const held = heldOf(snapshot());
     const same = stand({ built: () => ({ revision: held.revision, same: true }) });
     assert.deepStrictEqual(await ask(["--have", String(held.revision)], { facts: same.facts, stdin: { held } }),
-        { revision: held.revision, same: true });
+        { revision: held.revision, same: true, settings: 1 });
     assert.strictEqual(same.seen.options[0].held, undefined);
     const fresh = stand({ built: () => revised(snapshot(), 7) });
     const out = await ask(["--fresh", "--keep"], { facts: fresh.facts, stdin: { held } });
@@ -145,6 +145,24 @@ test("a snapshot that unpacks past 50 MB, or not at all, is thrown away", async 
         const out = await ask(["--agent", "main"], { facts, stdin: { held } });
         assert.strictEqual(seen.options[0].held, undefined);
         assert.match(out.gone, /no longer in the session/);
+    }
+});
+
+// Which config.jsonc would be read: 0 the data folder's, 1 the plugin's copy, 2 none. The pane keeps the number, so
+// that a config that goes away is noticed by the next run, which is a new process.
+test("the answer says which settings were found, the worse of before and after the reading", async () => {
+    const config = path.join(HOME, "data", "config.jsonc");
+    fs.mkdirSync(path.dirname(config), { recursive: true });
+    fs.writeFileSync(config, "{}");
+    try {
+        const { facts } = stand();
+        assert.strictEqual((await ask([], { facts })).settings, 0);
+        const gone = stand({ built: () => { fs.rmSync(config); return snapshot(); } });
+        assert.strictEqual((await ask([], { facts: gone.facts })).settings, 1);
+        assert.strictEqual((await ask([], { facts })).settings, 1);
+    }
+    finally {
+        fs.rmSync(config, { force: true });
     }
 });
 

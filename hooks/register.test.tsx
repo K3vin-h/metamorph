@@ -32,7 +32,7 @@ type Facts = {
   reason?: string; stdout?: string; exitCode?: number; truncated?: boolean | "with --keep"; rejects?: boolean;
   title?: string; transcript?: string; gate?: Promise<void>; revision?: number; running?: boolean; ticking?: boolean; same?: boolean;
   // `once`: only the first run gives the reason. `counting`: every run is a new revision.
-  once?: boolean; counting?: boolean; noHeld?: boolean; hasFailed?: boolean; noNotices?: boolean;
+  once?: boolean; counting?: boolean; settings?: number; noHeld?: boolean; hasFailed?: boolean; noNotices?: boolean;
 };
 type Run = { argv: string[]; stdin?: string };
 
@@ -63,7 +63,7 @@ function answerOf(argv: string[], facts: Facts) {
           blocks: [{ key: "main", label: "main", col: 1, row: 1, w: 10, h: 4, go: { ...BASE, agent: "main" } }] }
       : null,
     lines: state.view === "timeline" ? [[{ text: "main ", tone: "name" }, { text: "━━", tone: "white" }], [{ text: "     ", tone: "name" }, { text: "x", tone: "bad" }]] : null,
-    notices: facts.noNotices ? [] : ["A made-up notice."], hasFailed: facts.hasFailed ?? false,
+    notices: facts.noNotices ? [] : ["A made-up notice."], hasFailed: facts.hasFailed ?? false, settings: facts.settings ?? 0,
     // The program hands the snapshot over as text the pane does not open.
     held: argv.includes("--keep") && !facts.noHeld ? `packed ${revision}` : null,
   };
@@ -761,6 +761,55 @@ test("notices show behind a small i with their number, only when there are any",
   await clock.advance(1);
   expect(await ui.find({ key: "info" })).toBeUndefined();
   await ui.unmount();
+});
+
+const SETTINGS = "Reading transcripts is off, or metamorph's settings can't be used.";
+
+test("settings that were there and are gone show nothing but the sentence, until they are back", async ($, on) => {
+  const facts: Facts = { running: true };
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+
+  facts.settings = 1;
+  await ui.press({ key: "row-agent-1" });
+  await clock.advance(1);
+  expect(await texts(ui)).toContain(SETTINGS);
+  expect(await texts(ui)).not.toContain("agents agent-1");
+  expect(await ui.find({ type: "Raster" })).toBeUndefined();
+  await clock.advance(61_000);
+  expect(await texts(ui)).toContain(SETTINGS);
+  expect(held(seen.runs.at(-1)!)).toBeNull();
+
+  facts.settings = 0;
+  await clock.advance(61_000);
+  expect(await texts(ui)).toContain("agents all");
+  await ui.unmount();
+});
+
+test("r reads with the settings there are, and a new pane starts without a memory of them", async ($, on) => {
+  const facts: Facts = {};
+  const { clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+
+  facts.settings = 2;
+  await ui.press({ key: "row-agent-1" });
+  await clock.advance(1);
+  expect(await texts(ui)).toContain(SETTINGS);
+  await ui.press({ key: "again" });
+  await clock.advance(1);
+  expect(await texts(ui)).toContain("agents all");
+  await ui.unmount();
+
+  facts.settings = 0;
+  await run($);
+  await (await mounted($, clock)).unmount();
+  await run($);
+  facts.settings = 2;
+  const fresh = await mounted($, clock);
+  expect(await texts(fresh)).toContain("agents all");
+  await fresh.unmount();
 });
 
 test("the All / Failed switch shows only when something failed", async ($, on) => {
