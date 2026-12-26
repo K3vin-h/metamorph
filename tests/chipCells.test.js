@@ -1,366 +1,60 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-const { cells, ansi } = require("../dist/chip/cells.js");
-const { sceneOf } = require("../dist/chip/scene.js");
-const overview = require("./fixtures/overview.json");
-const { SAMPLES } = require("./_overviewSamples.js");
+const { answerOf, BASE } = require("../dist/chip/scene.js");
+const { chipCells, packed, ansi } = require("../dist/chip/cells.js");
+const { screenOf, chipSize } = require("../dist/chip/flameCells.js");
 
-const WIDTHS = [40, 60, 80, 120];
-const ESC = "\x1b";
+const made = require("../dist/chip/demo.json");
+const demo = { ...made.snapshot, names: { agents: new Set(made.names.agents), skills: new Set(made.names.skills) } };
+const at = (state, size) => answerOf(demo, { ...BASE, ...state }, size);
+const text = (grid) => grid.map((row) => row.map((c) => c.ch).join(""));
 
-const mark = (x, y, w, h, tone = "line", broken = false) => ({ x, y, w, h, tone, broken });
-const block = (id, at, number, sentence, marks = [], value = String(number)) =>
-    ({ id, name: id.toUpperCase(), at, number, value: number === null ? "unknown" : value, sentence, marks, perMark: 1 });
-const many = (n, make) => Array.from({ length: n }, (_, i) => make(i));
+test("the chip in characters has a frame, textures and words in their own cells", () => {
+    const answer = at({}, { columns: 60, rows: 20 });
+    const lines = text(chipCells(answer.chip, { words: true }));
+    assert.strictEqual(lines.length, 20);
+    assert.ok(lines.every((l) => [...l].length === 60));
+    assert.match(lines[0], /^┏━+┓$/);
+    assert.match(lines.join("\n"), /main/);
+    assert.match(lines.join("\n"), /[║▚┄╬]/);
+    for (const word of answer.chip.words)
+        assert.strictEqual([...lines[word.row]].slice(word.col, word.col + word.text.length).join(""), word.text);
+    const bare = text(chipCells(answer.chip));
+    assert.doesNotMatch(bare.join(""), /[a-z]/);
+});
 
-// Made-up data in the shape of the plan.
-function scene(over = {}) {
-    return {
-        id: "main", label: "main", status: "running", access: "open", note: null, warnings: 3,
-        blocks: [
-            block("goal", [0, 0, 63, 16], 12, "Add rate limiting to the sample API.", many(12, (i) => mark(i * 8, 0, 6, 100))),
-            block("context", [0, 19, 31, 46], 18000, "18000 tokens in the last request.", [mark(0, 0, 80, 10), mark(0, 20, 60, 10, "bright")]),
-            block("skills", [66, 0, 34, 30], 2, "planner, test", [mark(0, 0, 100, 20), mark(0, 50, 100, 20)]),
-            block("tools", [34, 19, 29, 46], 23, "Bash 14, Agent 9", [mark(0, 90, 20, 8), mark(40, 90, 20, 8, "failed", true)]),
-            block("files", [66, 33, 34, 32], 6, "2 were edited; the list may be incomplete.", many(6, (i) => mark(0, i * 16, 70, 8, i < 2 ? "bright" : "line"))),
-            block("errors", [0, 68, 39, 32], 3, "2 in Bash, 1 in Edit", many(3, (i) => mark(0, i * 33, 100, 20, "failed", true))),
-            block("result", [42, 68, 58, 32], 14, "14 of 14 checks passed.", many(14, (i) => mark(i * 7, 40, 5, 60, "bright"))),
-        ],
-        ...over,
-    };
-}
+test("a chosen part has a white outline", () => {
+    const chosen = chipCells(at({ agent: "main", part: "Files" }, { columns: 60, rows: 20 }).chip);
+    assert.ok(chosen.flat().some((c) => c.fg === 0xffffff));
+    const none = chipCells(at({ agent: "main" }, { columns: 60, rows: 20 }).chip);
+    assert.ok(!none.flat().some((c) => c.fg === 0xffffff));
+});
 
-const draw = (columns, extra = {}, data = scene()) => cells(data, { columns, rows: 60, ...extra });
-const text = (grid) => ansi(grid, { color: "none" });
+test("packed cells are twelve bytes a cell, and ansi without colour is the characters", () => {
+    const grid = chipCells(at({}, { columns: 40, rows: 10 }).chip);
+    assert.strictEqual(Buffer.from(packed(grid), "base64").length, 40 * 10 * 12);
+    assert.strictEqual(ansi(grid, { color: "none" }), text(grid).join("\n"));
+});
 
-// Columns a terminal gives these test strings: the wide ones used here take two.
-const widthOf = (line) => [...line].reduce((n, ch) => n + (/[\p{Emoji_Presentation}\u3040-\u30ff\u4e00-\u9fff\uff00-\uff60]/u.test(ch) ? 2 : 1), 0);
-
-// The box of a block: found from its title, then followed to its four corners.
-function box(lines, name) {
-    const rows = lines.map((l) => [...l]);
-    for (let y = 0; y < rows.length; y++) {
-        const found = new RegExp(`[┌╔][─═ ]?${name}(?![A-Z])`).exec(lines[y]);
-        if (!found) continue;
-        const x = [...lines[y].slice(0, found.index)].length;
-        const double = rows[y][x] === "╔";
-        const right = rows[y].indexOf(double ? "╗" : "┐", x);
-        let bottom = y + 1;
-        while (rows[bottom] && rows[bottom][x] === (double ? "║" : "│")) {
-            assert.equal(rows[bottom][right], double ? "║" : "│", `${name}: right edge broken in row ${bottom}`);
-            bottom += 1;
-        }
-        assert.equal(rows[bottom][x], double ? "╚" : "└", `${name}: no bottom left corner`);
-        assert.equal(rows[bottom][right], double ? "╝" : "┘", `${name}: no bottom right corner`);
-        const inside = rows.slice(y, bottom + 1).map((r) => r.slice(x, right + 1).join(""));
-        return { double, all: inside.join("\n"), body: inside.slice(1, -1).map((r) => r.slice(1, -1)).join("\n") };
-    }
-    return assert.fail(`no box for ${name}`);
-}
-
-test("the chip has a closed box with name, number and marks for every block", () => {
-    for (const columns of WIDTHS) {
-        const lines = text(draw(columns)).split("\n");
-        for (const b of scene().blocks) {
-            const found = box(lines, b.name);
-            const shown = b.number >= 1000 ? `${b.number / 1000}k` : b.value;
-            assert.ok(found.all.includes(shown), `${b.name} number at ${columns}`);
-            assert.match(found.body, /[▂▄▆█x]/, `${b.name} marks at ${columns}`);
-            assert.equal(found.double, false);
+test("every view fits its screen at three sizes, with keys only when asked", () => {
+    for (const [columns, rows] of [[60, 30], [100, 30], [120, 45], [36, 12]]) {
+        for (const view of ["agents", "flame", "timeline", "steps"]) {
+            const answer = at({ view }, chipSize(columns, rows));
+            const screen = text(screenOf(answer, { columns, rows }));
+            assert.ok(screen.length <= rows, `${view} ${columns}x${rows}: ${screen.length}`);
+            assert.ok(screen.every((l) => [...l].length <= columns));
+            if (rows >= 30)
+                assert.ok(screen.join("\n").includes(answer.title), `${view} title`);
+            assert.doesNotMatch(screen.join("\n"), /undefined|NaN|agent-\d/);
+            assert.doesNotMatch(screen.join("\n"), /q quit/);
+            assert.match(text(screenOf(answer, { columns, rows, keys: true })).join("\n"), /q quit/);
         }
     }
 });
 
-test("failed marks are crosses and passing marks are not", () => {
-    for (const columns of WIDTHS) {
-        const lines = text(draw(columns)).split("\n");
-        assert.match(box(lines, "ERRORS").body, /─x─/);
-        assert.match(box(lines, "TOOLS").body, /x/);
-        assert.doesNotMatch(box(lines, "RESULT").body, /x/);
-    }
-});
-
-test("a block with more marks looks busier", () => {
-    const busy = scene();
-    busy.blocks[1].marks = many(60, (i) => mark(0, (i * 100) / 60, 100, 1));
-    const quiet = scene();
-    quiet.blocks[1].marks = [mark(0, 0, 100, 1)];
-    const count = (s) => (box(text(draw(40, {}, s)).split("\n"), "CONTEXT").body.match(/[▂▄▆█]/g) || []).length;
-    assert.ok(count(busy) > 5 * count(quiet));
-    assert.match(box(text(draw(40, {}, busy)).split("\n"), "CONTEXT").body, /▆/);
-});
-
-test("the selected block has a double edge, also without colour, and the key points at it", () => {
-    for (const columns of WIDTHS) {
-        const lines = text(draw(columns, { selected: "tools" })).split("\n");
-        assert.equal(box(lines, "TOOLS").double, true);
-        assert.equal(box(lines, "FILES").double, false);
-        assert.ok(lines.some((l) => />[x ] TOOLS 23/.test(l)), `key at ${columns}`);
-    }
-});
-
-test("the key stands beside the chip from 72 columns and below it under that", () => {
-    const beside = text(draw(80)).split("\n");
-    const below = text(draw(60)).split("\n");
-    assert.match(beside.slice(0, 3).join("\n"), /▌ +main/);
-    assert.match(below.slice(31).join("\n"), /main[\s\S]*rate limiting/);
-    assert.match(beside.join("\n"), /x ERRORS 3/);
-    assert.match(beside.join("\n"), /! 3 warnings/);
-});
-
-test("every row is exactly as wide as asked, also with wide characters and emoji", () => {
-    const odd = scene({ label: "調査する担当者".repeat(20), status: "🚀".repeat(90) });
-    odd.blocks[0].sentence = "テスト 🚀 e\u0301 \u{1f468}\u200d\u{1f469} ".repeat(30);
-    odd.blocks[1].value = "漢字漢字漢字漢字漢字漢字";
-    odd.blocks[1].number = null;
-    for (const columns of [1, 2, 7, 24, 39, 40, 41, 55, 60, 71, 72, 80, 99, 120, 200]) {
-        const grid = cells(odd, { columns, rows: 40, selected: "goal" });
-        assert.equal(grid.length, 40);
-        for (const row of grid) assert.equal(row.length, columns);
-        for (const line of text(grid).split("\n")) assert.equal(widthOf(line), columns, `${columns}: ${line}`);
-    }
-});
-
-test("no control, direction or escape character from the data reaches the output", () => {
-    const hostile = `\u2800\u2068a${ESC}[31mred${ESC}]0;title\x07\u009b2J\u202egnp\u2066\u200b\r\n\tb\ud800`;
-    const bad = scene({ label: hostile, status: hostile, access: hostile, note: hostile, warnings: hostile });
-    for (const b of bad.blocks) Object.assign(b, { name: hostile, value: hostile, sentence: hostile });
-    for (const columns of [30, 40, 80]) {
-        const out = text(draw(columns, {}, bad));
-        assert.doesNotMatch(out.replace(/\n/g, ""), /[\p{C}\u2028\u2029\u2800\u2068\u2069]/u);
-        assert.match(out, /red/);
-    }
-});
-
-test("broken input never throws and a missing number reads unknown", () => {
-    for (const data of [null, {}, { blocks: "no" }, { blocks: [null, {}, { id: "x", at: [1], marks: [null] }] }]) {
-        assert.equal(cells(data, { columns: 40, rows: 20 }).length, 20);
-    }
-    assert.equal(cells(scene(), { columns: NaN, rows: -5 }).length, 1);
-    assert.equal(cells(scene(), { columns: 1e9, rows: 2 })[0].length, 500);
-    const none = scene();
-    none.blocks = none.blocks.map((b) => ({ ...b, number: null, value: undefined, marks: [] }));
-    const lines = text(draw(40, {}, none)).split("\n");
-    for (const b of none.blocks) assert.match(box(lines, b.name).all, /unknown/);
-});
-
-test("a closed agent shows its words and no number", () => {
-    const closed = scene({ note: "Blocked by your permission rules", access: "denied", warnings: 0 });
-    closed.blocks = closed.blocks.map((b) => ({ ...b, number: null, value: "unknown", sentence: "", marks: [] }));
-    for (const columns of [30, ...WIDTHS]) {
-        const out = text(draw(columns, {}, closed));
-        assert.match(out.replace(/\s+/g, " "), /Blocked by your/);
-        assert.doesNotMatch(out, /unknown/);
-    }
-    // The words cross no edge: every box is still closed.
-    for (const columns of WIDTHS) {
-        const lines = text(draw(columns, {}, closed)).split("\n");
-        for (const b of closed.blocks) box(lines, b.name);
-    }
-});
-
-test("outside the die the text keeps the terminal's own colour, so a white one can show it", () => {
-    for (const [columns, rows] of [[30, 40], [60, 60], [80, 30]]) {
-        for (const cell of cells(scene(), { columns, rows, selected: "goal" }).flat()) {
-            if (cell.bg !== null || cell.fg === null || /[▗▄▖▝▀▘▐▌]/.test(cell.ch)) continue;
-            assert.equal(cell.fg, 0xff5c48, `${columns}: ${cell.ch}`);
-        }
-    }
-});
-
-test("wide characters of every script are counted, and flags and skin tones leave no doubt", () => {
-    for (const code of [0x1100, 0x115e, 0x18d00, 0x1aff0]) {
-        const data = scene({ label: String.fromCodePoint(code).repeat(40) });
-        const row = cells(data, { columns: 30, rows: 30 })[0];
-        assert.equal(row.filter((c) => c.ch === "").length, 14, code.toString(16));
-    }
-    const out = text(draw(30, {}, scene({ label: "a\u{1f1ec}\u{1f1e7}b\u{1f3fd}c" })));
-    assert.match(out, /^abc /);
-});
-
-test("a short window keeps the label, status and warnings under the chip", () => {
-    for (const [columns, rows] of [[40, 23], [60, 23]]) {
-        const out = text(draw(columns, { rows }));
-        assert.match(out, /┌ ?GOAL/);
-        assert.match(out, /main[\s\S]*running[\s\S]*! 3 warnings/);
-    }
-});
-
-test("what a mark stands for is never cut off", () => {
-    const data = scene();
-    data.blocks[1] = { ...data.blocks[1], perMark: 16670000, sentence: "a long sentence about tokens ".repeat(8) };
-    for (const columns of [30, 60, 80]) assert.match(text(cells(data, { columns, rows: 60 })), /\(1 mark = 16\.7M\)/);
-});
-
-
-test("closed, unknown and zero look different without colour", () => {
-    const data = (number, note = null) => {
-        const d = scene({ note });
-        d.blocks = d.blocks.map((b) => ({ ...b, number, value: undefined, marks: [] }));
-        return d;
-    };
-    for (const columns of WIDTHS) {
-        const look = (d) => box(text(draw(columns, {}, d)).split("\n"), "CONTEXT").body;
-        const [zero, unknown, closed] = [data(0), data(null), data(null, "Hidden by you")].map(look);
-        assert.match(closed, /^[░]+(\n[░]+)+$/, `closed at ${columns}`);
-        assert.match(box(text(draw(columns, {}, data(null))).split("\n"), "CONTEXT").all, /unknown/);
-        assert.doesNotMatch(zero + unknown, /░/);
-    }
-});
-
-test("where the key is long, the selected block and RESULT keep their sentences", () => {
-    const data = scene();
-    data.blocks[6].sentence = "no checks logged; 4 of 11 subagents have warnings; 2 not opened, 1 still running";
-    const out = text(cells(data, { columns: 80, rows: 23, selected: "errors" }));
-    assert.match(out, /still/);
-    assert.match(out, /running/);
-    assert.match(out, /2 in Bash/);
-    assert.doesNotMatch(out, /Bash 14/);
-});
-
-test("long numbers are shortened to fit their box, never cut", () => {
-    const big = scene();
-    big.blocks[3] = block("tools", [34, 19, 29, 46], 1234567890, "many", [], "1,234,567,890");
-    assert.match(box(text(draw(40, {}, big)).split("\n"), "TOOLS").all, /1\.2G/);
-});
-
-test("below 40 columns, or without the height for a chip, it is a plain list", () => {
-    for (const out of [text(draw(39, { selected: "errors" })), text(draw(80, { rows: 12, selected: "errors" }))]) {
-        assert.doesNotMatch(out, /[┌╔▄]/);
-        assert.match(out, />x ERRORS 3/);
-        assert.match(out, /GOAL 12/);
-        assert.match(out, /RESULT 14/);
-    }
-});
-
-test("ansi: true colour, 256 colours and none", () => {
-    const grid = draw(60, { selected: "goal" });
-    const sgr = /\x1b\[[0-9;]*m/g;
-    for (const color of ["truecolor", "256"]) {
-        const out = ansi(grid, { color });
-        assert.equal(out.replace(sgr, ""), text(grid));
-        assert.ok(out.split("\n").every((l) => l.endsWith(`${ESC}[0m`)));
-        assert.equal(/;2;/.test(out), color === "truecolor");
-        assert.equal(/;5;/.test(out), color === "256");
-    }
-    assert.doesNotMatch(ansi(grid, { color: "none" }), /\x1b/);
-    const codes = (ch, out) => new Set([...out.matchAll(/((?:\x1b\[[0-9;]*m)+)([^\x1b\n]+)/g)].filter((m) => m[2].includes(ch)).map((m) => m[1]));
-    const out = ansi(grid, { color: "256" });
-    assert.ok(codes("▄", out).size > 3, "the frame changes colour");
-    const fg = (ch) => [...codes(ch, out)].join();
-    assert.match(fg("x"), /38;5;209/);
-    assert.match(fg("╔"), /38;5;255/);
-    assert.notEqual(fg("▂"), fg("█"));
-});
-
-test("of the marks in one cell the worst shows: failed, then bright, then line", () => {
-    const only = (...tones) => {
-        const data = scene();
-        data.blocks[4].marks = tones.map((tone, i) => mark(0, i, 100, 1, tone, tone === "failed"));
-        return box(text(draw(40, {}, data)).split("\n"), "FILES").body;
-    };
-    assert.match(only("line", "bright", "line"), /█/);
-    assert.doesNotMatch(only("line", "bright", "line"), /[▂▄▆x]/);
-    assert.match(only("line", "failed", "bright"), /x/);
-    assert.doesNotMatch(only("line", "failed", "bright"), /█/);
-});
-
-test("a tool column grows with its calls", () => {
-    const calls = (n) => {
-        const data = scene();
-        data.blocks[3].marks = many(n, (j) => mark(0, 100 - (j + 1) * (100 / 60), 20, 1));
-        return box(text(draw(40, {}, data)).split("\n"), "TOOLS").body.split("\n").map((l) => l[0]).join("").trim();
-    };
-    assert.equal(calls(1), "▁");
-    assert.ok(calls(4) > "▁" && calls(4).length === 1);
-    assert.equal(calls(30).length, 4);
-    assert.equal(calls(60).length, 7);
-});
-
-test("failures that share a row show one cross each, and tool columns stand apart", () => {
-    const data = scene();
-    data.blocks[5].marks = many(3, (i) => mark(4, i * (100 / 60), 92, 1, "failed", true));
-    data.blocks[3].marks = [mark(2, 90, 12, 1), mark(19, 90, 12, 1)];
-    const lines = text(draw(40, {}, data)).split("\n");
-    assert.equal(box(lines, "ERRORS").body.match(/x/g).length, 3);
-    assert.match(box(lines, "TOOLS").body, /▁▁ ▁▁ /);
-});
-
-test("real scenes of the sample overview draw at every width", () => {
-    for (const agent of overview.agents) {
-        const data = sceneOf(overview, agent.id);
-        for (const columns of [30, ...WIDTHS]) {
-            const grid = cells(data, { columns, rows: 64 });
-            const out = text(grid);
-            for (const line of out.split("\n")) assert.equal(widthOf(line), columns);
-            for (const b of data.blocks) assert.ok(out.includes(b.name), `${agent.id} ${b.name} at ${columns}`);
-        }
-    }
-    assert.match(box(text(draw(40, {}, sceneOf(overview, "main"))).split("\n"), "CONTEXT").all, /18k/);
-});
-
-test("every agent of every sample draws at every width, and nothing hidden gets out", () => {
-    for (const { name, make } of SAMPLES) {
-        const sample = make();
-        for (const agent of sample.agents) {
-            const data = sceneOf(sample, agent.id);
-            assert.ok(data, `${name} ${agent.id}`);
-            for (const columns of WIDTHS) {
-                const grid = cells(data, { columns, rows: 64, selected: "result" });
-                assert.equal(grid.length, 64);
-                for (const line of text(grid).split("\n")) {
-                    assert.equal(widthOf(line), columns, `${name} ${agent.id} at ${columns}: ${line}`);
-                    assert.doesNotMatch(line, /[\p{C}\p{M}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]|(?! )\s/u, name);
-                }
-            }
-        }
-    }
-});
-
-test("isolates around a right-to-left name reach the terminal and take no column", () => {
-    const name = "\u05d0\u05d1\u05d2";
-    const data = sceneOf({ agents: [{ id: "main", access: "open", errors: [],
-        tools: [{ name, calls: 14, errors: 0, denials: 0 }] }] }, "main");
-    for (const columns of [30, 80]) {
-        const out = text(cells(data, { columns, rows: 60 }));
-        assert.ok(out.includes(`\u2068${name}\u2069`), `at ${columns}`);
-        for (const line of out.split("\n"))
-            assert.strictEqual(widthOf(line.replace(/[\u2068\u2069]/g, "")), columns);
-    }
-});
-
-test("a pair of isolates parted by wrapping or cutting is closed again on each line", () => {
-    const name = "\u05d0\u05d1\u05d2 \u05d3\u05d4\u05d5 \u05d6\u05d7\u05d8 ".repeat(4).trim();
-    const bad = scene({ label: `\u2068${name}\u2069`, status: `\u2068${name}\u2069` });
-    for (const b of bad.blocks) Object.assign(b, { name: `\u2068${name}\u2069`, sentence: `calls \u2068${name}\u2069 14` });
-    for (let columns = 1; columns <= 120; columns++) {
-        for (const line of text(draw(columns, { rows: 80 }, bad)).split("\n")) {
-            assert.match(line, /^(?:[^\u2068\u2069]|\u2068[^\u2068\u2069]*\u2069)*$/u, `at ${columns}: ${JSON.stringify(line)}`);
-        }
-    }
-});
-
-test("unknown warnings are said", () => {
-    assert.match(text(draw(60, {}, scene({ warnings: null }))), /warnings unknown/);
-});
-
-test("where one row is left under the chip it holds the label, status and warnings", () => {
-    for (const rows of [19, 20]) {
-        const out = text(draw(60, { rows }));
-        assert.match(out, /┌ ?GOAL/);
-        assert.match(out, /main, running, ! 3 warnings/);
-    }
-});
-
-test("facts only: the terminal view counts errors, not warnings", () => {
-    const main = { id: "main", access: "open", errors: [{ n: 1, title: "Bash failed" }] };
-    for (const [errors, words] of [[main.errors, /! 1 error(?!s)/], [null, /errors unknown/]]) {
-        const data = sceneOf({ factsOnly: true, agents: [{ ...main, errors }] }, "main");
-        for (const columns of WIDTHS) {
-            const out = text(draw(columns, {}, data));
-            assert.match(out, words);
-            assert.doesNotMatch(out, /warning/);
-        }
-    }
+test("the last row of a page is on screen at 60x30", () => {
+    const answer = at({ view: "steps" }, chipSize(60, 30));
+    const screen = text(screenOf(answer, { columns: 60, rows: 30 })).join("\n");
+    assert.match(screen, new RegExp(`\\n.8 ${answer.rows[7].label} `));
 });
