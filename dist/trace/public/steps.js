@@ -129,6 +129,7 @@
         strip.replaceChildren();
         list.replaceChildren();
         who.replaceChildren();
+        filters.replaceChildren();
         offered = "";
         shown = null;
     }
