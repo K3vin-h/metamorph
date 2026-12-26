@@ -927,3 +927,35 @@ test("opening a step changes only its row and the one that was open", async () =
     assert.equal(p.$(".open-step").length, 0);
     assert.equal(p.$("rect").filter((n) => n.attrs.height === "4").length, 0);
 });
+
+test("scrolling to a focused thing leaves room for the header, two rows on a narrow screen, and the foot", () => {
+    const css = read("style.css");
+    const [wide, narrow] = css.split("@media(max-width:820px)");
+    const [, top, bottom] = /\nhtml\{scroll-padding:(\d+)px 0 (\d+)px\}/.exec(wide) || [];
+    assert.ok(Number(top) > 58 && Number(bottom) >= 74, `${top} ${bottom}`);
+    const two = /html\{scroll-padding:(\d+)px 0 (\d+)px\}/.exec(narrow);
+    assert.ok(two && Number(two[1]) > Number(top) && Number(two[2]) > Number(bottom), "the header and the foot wrap");
+    assert.ok(!/scroll-margin/.test(css), "a margin would be added to the padding");
+});
+
+test("a row with only API errors has the same red words as one with failed calls", async () => {
+    const snapshot = session(SESSIONS[8]);
+    const api = { n: 1, tool: null, start: 1000 };
+    snapshot.overview.agents[1].errors = [api];
+    snapshot.overview.agents[2].errors = [api, { n: 2, tool: "Read", start: 2000 }];
+    const p = await open(8, { server: { snapshot } });
+    const red = (id) => p.find(`row ${id}`).querySelectorAll("span.bad").map((n) => n.textContent);
+    assert.deepEqual([red("agent-1"), red("agent-2")], [["1 API error"], ["1 API error, 1 failed"]]);
+});
+
+test("a long name in a list is shortened before its number, which stays", async () => {
+    const snapshot = session(SESSIONS[8]);
+    snapshot.overview.agents[1].name = "general-purpose 1";
+    const p = await open(8, { server: { snapshot } });
+    const name = p.find("row agent-1").querySelectorAll("span.c")[0];
+    assert.equal(name.textContent, "general-purpose 1");
+    assert.deepEqual(name.children.map((n) => [n.className, n.textContent]), [["stem", "general-purpose"], ["digits", " 1"]]);
+    const css = read("style.css");
+    assert.match(css, /\.c \.stem\{[^}]*text-overflow:ellipsis/);
+    assert.match(css, /\.c \.digits\{[^}]*flex:none/);
+});

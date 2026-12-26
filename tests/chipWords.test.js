@@ -268,8 +268,8 @@ const nums = (d) => d.nums.map((n) => `${n.value} ${n.label}`);
 test("all agents", () => {
     const d = open({});
     assert.deepStrictEqual([d.title, d.sub, d.back], ["4 agents", "Pick one to see what it did.", null]);
-    assert.deepStrictEqual(nums(d), ["16 min of work", "12 min of clock time", "5 tool calls", "2 failed"]);
-    assert.deepStrictEqual(cells(d), ["main | 10 min, 2 failed", "Explore 1 | 1 min", "Explore 2 | 2 min", "Explore 3 | 3 min"]);
+    assert.deepStrictEqual(nums(d), ["16 min of work", "12 min of clock time", "5 tool calls", "1 failed", "1 API error"]);
+    assert.deepStrictEqual(cells(d), ["main | 10 min, 1 API error, 1 failed", "Explore 1 | 1 min", "Explore 2 | 2 min", "Explore 3 | 3 min"]);
     assert.deepStrictEqual([d.rows[1].key, d.rows[1].go.agent, d.rows[0].tone, d.rows[1].tone], ["agent-1", "agent-1", "bad", "plain"]);
     assert.strictEqual(d.rows[0].bar, 0.625);
     assert.strictEqual(d.note, "Without 2 hidden agents. Work is longer than clock time because agents ran at once. Background time isn't counted.");
@@ -279,7 +279,7 @@ test("all agents", () => {
     Object.assign(lost.overview.agents[1], { time: null, tools: null, errors: null });
     lost.overview.agents[2].time = { work: 0 };
     assert.deepStrictEqual(cells(open({}, lost)).slice(1, 3), ["Explore 1 | unknown", "Explore 2 | no work"]);
-    assert.deepStrictEqual(nums(open({}, lost)).slice(2), ["5 tool calls", "2 failed"]);
+    assert.deepStrictEqual(nums(open({}, lost)).slice(2), ["5 tool calls", "1 failed", "1 API error"]);
     assert.ok(open({}, lost).note.endsWith("Some unknown."));
 });
 
@@ -293,7 +293,7 @@ test("a shared block, opened by its path", () => {
 test("an agent and its parts", () => {
     const main = open({ agent: "main" });
     assert.deepStrictEqual([main.title, main.sub], ["main", "Opus 5.6. Started at least 3 agents."]);
-    assert.deepStrictEqual(nums(main), ["10 min worked", "5 tool calls", "2 failed", "600 new tokens"]);
+    assert.deepStrictEqual(nums(main), ["10 min worked", "5 tool calls", "1 failed", "600 new tokens", "1 API error"]);
     assert.deepStrictEqual(main.rows.map((r) => r.key), ["Tools", "Context", "Files", "Skills", "Errors", "Checks"]);
     assert.deepStrictEqual([main.rows[0].go.part, main.rows[4].tone, main.back.go.agent], ["Tools", "bad", null]);
     assert.strictEqual(open({ agent: "agent-1" }).sub, "Sonnet 5.6. Started by main at 44 min.");
@@ -325,7 +325,7 @@ test("tools, context, files and skills", () => {
 
 test("errors and checks", () => {
     const errors = open({ agent: "main", part: "Errors" });
-    assert.deepStrictEqual([errors.sub, ...nums(errors)], ["Failed calls and API errors of main.", "1 failed", "20% of all calls"]);
+    assert.deepStrictEqual([errors.sub, ...nums(errors)], ["Failed calls and API errors of main.", "1 failed", "20% of all calls", "1 API error"]);
     assert.deepStrictEqual(cells(errors), ["Step 3 | Bash failed | at 52 min", "Step 5 | API error"]);
     const none = session();
     Object.assign(none.overview.agents[0], { tools: [], errors: [] });
@@ -362,7 +362,7 @@ test("flame: nothing chosen, time and tokens", () => {
 test("flame: a box", () => {
     const main = open({ view: "flame", part: "main" });
     assert.deepStrictEqual([main.title, main.sub, main.back.go.part], ["main", "Opus 5.6. Started at least 3 agents.", ""]);
-    assert.deepStrictEqual(nums(main), ["10 min worked", "63% of all work", "5 tool calls", "2 failed"]);
+    assert.deepStrictEqual(nums(main), ["10 min worked", "63% of all work", "5 tool calls", "1 failed", "1 API error"]);
     assert.deepStrictEqual(cells(main), ["model | 5 min, 31%", "Bash | 5 min, 31%"]);
 
     const bash = open({ view: "flame", part: "main/Bash" });
@@ -426,7 +426,7 @@ test("timeline: the whole session and one bar", () => {
 
 test("steps", () => {
     const d = open({ view: "steps" });
-    assert.deepStrictEqual([d.title, d.sub], ["Steps of main", "5 steps, 2 failed."]);
+    assert.deepStrictEqual([d.title, d.sub], ["Steps of main", "5 steps, 1 failed, 1 API error."]);
     assert.deepStrictEqual(cells(d), ["1 | You sent a prompt", "2 | Thought and replied | 1 s", "3 | Ran the tests, failed | 3.3 min", "4 | Ran a command | 1.7 min", "5 | The API gave an error"]);
     assert.deepStrictEqual([d.rows[2].tone, d.rows[2].go.step], ["bad", 3]);
     assert.strictEqual(open({ view: "steps", step: 3 }).rows[2].go.step, 0, "clicking again closes it");
@@ -654,9 +654,9 @@ test("the parts have a short form, and a failure stays in it", () => {
     assert.deepStrictEqual(short_({
         tools: [{ tool: "Bash", calls: 24, own: 1 }], files: [{}, {}], skills: [{ skill: "a" }, { skill: "b" }, { skill: "c" }],
         errors: [{ tool: "Bash" }, { tool: null }], checks: [{ ok: true }, { ok: false }, { ok: false }],
-    }), ["24 calls", "118k", "2 files", "3 skills", "2 failed", "2 failed"]);
+    }), ["24 calls", "118k", "2 files", "3 skills", "1 failed", "2 failed"]);
     assert.deepStrictEqual(short_({ tools: null, context: null, requests: null, files: null, skills: null, errors: [{ tool: null }], checks: [{ ok: true }] }),
-        ["unknown", "unknown", "unknown", "unknown", "1 error", "1 of 1"]);
+        ["unknown", "unknown", "unknown", "unknown", "1 API error", "1 of 1"]);
 });
 
 test("a length that isn't known is never what was worked for", () => {
@@ -980,4 +980,67 @@ test("tokens have no note about work and clock time", () => {
         const { note } = open({ view: "flame", measure: "tokens", part }, data);
         assert.ok(!note.includes("clock time") && note.includes("Without 2 hidden agents."), note);
     }
+});
+
+const numbers = (details) => details.nums.map((n) => `${n.value} ${n.label}`);
+
+// The demo with other errors and, when asked, Explore 2 started by Explore 1.
+function changed({ errors = {}, parent = false }) {
+    const made = structuredClone(require("../dist/chip/demo.json").snapshot);
+    for (const agent of made.overview.agents) {
+        agent.name = agent.id === "main" ? "main" : `${agent.id} alone`; // three of one name would share a box
+        if (errors[agent.id])
+            agent.errors = errors[agent.id];
+        if (parent && agent.id === "agent-2")
+            Object.assign(agent, { parentId: "agent-1", depth: 2 });
+    }
+    const flame = require("../dist/chip/flame.js");
+    const ask = (state) => require("../dist/chip/words.js").detailsOf({ flame: made.flame, overview: made.overview,
+        trace: made.traces.find((t) => t.agent === (state.agent || "main")) || null,
+        box: flame.totalsOf(made.flame, made.overview, state.measure || "time") },
+    { view: "agents", agent: null, part: "", step: 0, measure: "time", only: "", at: 0, ...state });
+    return { made, ask };
+}
+
+test("the flame box of an agent that started others shows its own numbers, and its share says what it holds", () => {
+    const { ask } = changed({ parent: true });
+    for (const measure of ["time", "tokens"]) {
+        const box = numbers(ask({ view: "flame", part: "agent-1", measure }));
+        const [worked, calls, failed, tokens] = numbers(ask({ agent: "agent-1" }));
+        assert.strictEqual(box[0], measure === "time" ? worked : tokens.replace("new ", ""));
+        assert.match(box[1], /% of all (work|tokens), with the agents it started$/);
+        assert.deepStrictEqual(box.slice(2), [calls, failed]);
+    }
+    assert.match(numbers(changed({}).ask({ view: "flame", part: "agent-1" }))[1], /% of all work$/);
+});
+
+test("`failed` is failed tool calls in every view, and API errors are named on their own", () => {
+    const call = (n) => ({ n, tool: "Read", start: 1000 * n });
+    const api = (n) => ({ n, tool: null, start: 1000 * n });
+    const { made, ask } = changed({ errors: { "agent-1": [call(2), api(3)], "agent-2": [api(2)] } });
+    const failed = made.overview.agents.reduce((n, a) => n + a.errors.filter((e) => e.tool !== null).length, 0);
+    const list = ask({});
+    assert.ok(numbers(list).includes(`${failed} failed`), numbers(list).join());
+    assert.ok(numbers(list).includes("2 API errors"), numbers(list).join());
+    const row = (id) => list.rows.find((r) => r.key === id);
+    assert.match(row("agent-1").end, /, 1 API error, 1 failed$/);
+    assert.match(row("agent-2").end, /, 1 API error$/);
+    assert.strictEqual(row("agent-2").tone, "bad");
+    for (const [id, calls] of [["agent-1", 1], ["agent-2", 0]]) {
+        for (const state of [{ agent: id }, { view: "flame", part: id }, { agent: id, part: "Errors" }]) {
+            const said = numbers(ask(state));
+            assert.ok(said.some((s) => s.startsWith(`${calls} failed`)), said.join());
+            assert.ok(said.includes("1 API error"), said.join());
+        }
+        const box = ask({ view: "flame" }).rows.find((r) => r.key === id);
+        assert.strictEqual(box.tone, "bad");
+    }
+    assert.strictEqual(ask({ agent: "agent-2" }).rows.find((r) => r.key === "Errors").end, "1 API error");
+    const trace = made.traces.find((t) => t.agent === "main");
+    Object.assign(trace.steps[0], { type: "error", outcome: null });
+    const bad = trace.steps.filter((s) => s.outcome === "failed").length;
+    assert.ok(ask({ view: "steps", agent: "main" }).sub.includes(`${bad ? `${bad} failed` : "none"}`));
+    assert.match(ask({ view: "steps", agent: "main" }).sub, /, 1 API error\.$/);
+    const flame = require("../dist/chip/flame.js").totalsOf(made.flame, made.overview, "time");
+    assert.deepStrictEqual([flame.failed, flame.apiErrors], [failed, 2]);
 });

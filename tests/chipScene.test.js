@@ -191,3 +191,65 @@ test("an agent of a running session with a new step has its block lit", () => {
     assert.deepStrictEqual(lit(answerOf(running, BASE, SIZE)), []);
     assert.deepStrictEqual(lit(answerOf(demo, BASE, SIZE, earlier(demo, "agent-7"))), [], "not running");
 });
+
+// Every agent of the demo with `each` replies back to back, and how often a property of theirs was read.
+function counting(each, agents) {
+    const snapshot = { ...structuredClone({ ...demo, names: null }), names: demo.names };
+    const count = { reads: 0 };
+    const watch = (object, key) => {
+        const value = object[key];
+        Object.defineProperty(object, key, { enumerable: true, get: () => (count.reads++, value) });
+    };
+    snapshot.flame.agents.slice(0, agents).forEach((a) => {
+        a.segments = Array.from({ length: each }, (_, i) => ({ doing: "model", tool: null, start: i * 1000, ms: 1000, own: 1000,
+            n: i + 1, failed: false, end: "known" }));
+        a.segments.forEach((s) => watch(s, "n"));
+    });
+    snapshot.flame.agents = snapshot.flame.agents.slice(0, agents);
+    snapshot.overview.agents.forEach((a) => watch(a, "id"));
+    return { snapshot, count };
+}
+
+test("a shared box of thousands of rows is built once: names are looked up, not searched for", () => {
+    const { snapshot, count } = counting(400, 8);
+    const answer = at(snapshot, { view: "flame", part: "all/model", at: 8 });
+    assert.strictEqual(answer.more.total, 3200);
+    assert.ok(count.reads < 3200 * 40, `${count.reads} reads`);
+});
+
+test("a timeline bar of thousands of steps reads each step a few times, not once per step", () => {
+    const { snapshot, count } = counting(2000, 2);
+    const line = at(snapshot, { view: "timeline", agent: "main" });
+    count.reads = 0;
+    at(snapshot, { view: "timeline", agent: "main", part: line.rows[0].key });
+    assert.ok(count.reads < 2000 * 20, `${count.reads} reads`);
+});
+
+test("the rows of a shared box are the pages of words.js, one after another", () => {
+    const words = require("../dist/chip/words.js");
+    assert.strictEqual(words.PAGE, 8);
+    const state = { view: "flame", part: "all/model", at: 0 };
+    const whole = at(many, state);
+    const data = { flame: many.flame, overview: many.overview, trace: null,
+        box: require("../dist/chip/flame.js").totalsOf(many.flame, many.overview, "time") };
+    const paged = [];
+    for (let from = 0; from < whole.more.total; from += words.PAGE)
+        paged.splice(paged.length, 0, ...words.detailsOf(data, { ...BASE, ...state, at: from }).rows);
+    const seen = [];
+    for (let answer = whole; answer; answer = answer.down && at(many, answer.down))
+        seen.splice(seen.length, 0, ...answer.rows.map((r) => ({ ...r, detail: undefined })));
+    assert.deepStrictEqual(seen, paged.map((r) => ({ ...r, detail: undefined })));
+});
+
+test("a long name keeps its trailing number wherever it is cut", () => {
+    const snapshot = { ...demo, overview: { ...demo.overview,
+        agents: demo.overview.agents.map((a, i) => i ? { ...a, name: `general-purpose ${i}` } : a) } };
+    const size = { columns: 40, rows: 40 };
+    const lines = at(snapshot, { view: "timeline" }, size).lines.map(joined);
+    assert.match(lines[1], /^ *gener\w*-?\w*\.\. 1 /);
+    const { screenOf } = require("../dist/chip/flameCells.js");
+    const answer = at(snapshot, {}, { columns: 30, rows: 0 });
+    answer.head = "";
+    const screen = screenOf(answer, { columns: 30, rows: 60 }).map((row) => row.map((c) => c.ch ?? c[0]).join("")).join("\n");
+    assert.match(screen, /gene[\w-]*\.\. 1 /);
+});
