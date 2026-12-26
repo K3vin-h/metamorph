@@ -12,7 +12,7 @@ const PUBLIC = path.join(__dirname, "public");
 const STATIC = [["/", "index.html", "text/html"], ["/style.css", "style.css", "text/css"],
     ...["api", "motion", "info", "chip", "timeline", "steps", "compare", "app"].map((name) => [`/${name}.js`, `${name}.js`, "text/javascript"]),
     // The code that Node shares with the page.
-    ...["flame", "words", "layout", "pattern"]
+    ...["flame", "words", "sessions", "layout", "pattern"]
         .map((name) => [`/chip/${name}.js`, `../../chip/${name}.js`, "text/javascript"])];
 const HEADERS_MS = 5000;
 const REQUEST_MS = 10000; // a body sent slowly holds a connection too

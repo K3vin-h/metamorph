@@ -58,7 +58,7 @@ async function withServer(live, run) {
 
 const ROUTES = ["/api/ping", "/api/overview", "/api/flame", "/api/agents/main/trace", "/api/agents/agent-1/trace"];
 const FILES = ["/", "/style.css", "/api.js", "/motion.js", "/info.js", "/chip.js", "/timeline.js", "/steps.js", "/compare.js", "/app.js",
-    "/chip/flame.js", "/chip/words.js", "/chip/layout.js", "/chip/pattern.js"];
+    "/chip/flame.js", "/chip/words.js", "/chip/sessions.js", "/chip/layout.js", "/chip/pattern.js"];
 
 test("serves the listed files without a token, the four routes with one, and safe headers on both", () =>
     withServer(still(), async (server) => {
