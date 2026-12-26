@@ -116,8 +116,16 @@ async function open(which = 8, { isReduced = false, hash = "#token=abc", server 
     const mine = page;
     const answer = (url) => {
         const { snapshot, revision, refuse } = mine.server;
-        if (url === "/api/ping")
-            return [200, { revision, reason: null, running: true, retrying: false }];
+        const { other, reason = null } = mine.server;
+        if (url === "/api/ping") {
+            const second = other ? { revision: other.revision, reason: other.reason ?? null, retrying: false } : null;
+            return [200, { revision, reason, running: true, retrying: false, other: second }];
+        }
+        if (url === "/api/other/overview") {
+            if (!other)
+                return [404, "Not found"];
+            return other.refuse ? [other.refuse, "This session is excluded."] : [200, { ...copy(other.overview), revision: other.revision }];
+        }
         if (refuse)
             return [refuse, refuse === 409 ? "Your settings or names changed. The session is being read again." : "This session is excluded."];
         const data = url === "/api/overview" ? snapshot.overview : url === "/api/flame" ? snapshot.flame
@@ -144,7 +152,7 @@ async function open(which = 8, { isReduced = false, hash = "#token=abc", server 
         vm.runInContext(read(name), context, { filename: name });
     await settle();
     const find = (key) => body.all().find((n) => n.dataset.key === key && n.isShown);
-    const press = (key) => listeners.keydown.forEach((run) => run({ key }));
+    const press = (key, extra) => listeners.keydown.forEach((run) => run({ key, ...extra }));
     return Object.assign(page, { find, press, context, fire: (type) => listeners[type].forEach((run) => run({})), text: (id) => ids.get(id).textContent, title: () => ids.get("info").querySelectorAll("h1")[0]?.textContent,
         $: (selector) => body.querySelectorAll(selector).filter((n) => n.isShown),
         click: async (...keys) => {
@@ -168,8 +176,8 @@ test("the page has nothing the policy would block and never makes HTML from data
 });
 
 test("the page loads the shared files first and leaves nothing of the old page behind", () => {
-    assert.deepEqual(SCRIPTS, ["chip/flame.js", "chip/words.js", "chip/layout.js", "chip/pattern.js", "api.js", "motion.js", "info.js",
-        "chip.js", "timeline.js", "steps.js", "app.js"]);
+    assert.deepEqual(SCRIPTS, ["chip/flame.js", "chip/words.js", "chip/sessions.js", "chip/layout.js", "chip/pattern.js", "api.js",
+        "motion.js", "info.js", "chip.js", "timeline.js", "steps.js", "compare.js", "app.js"]);
     assert.deepEqual(fs.readdirSync(PUBLIC).sort(), [...SCRIPTS.filter((s) => !s.includes("/")), "index.html", "style.css"].sort());
     assert.ok(!/improve|inspector|legend"|findings|goal/i.test(read("index.html")));
 });
@@ -297,12 +305,12 @@ test("a row without a bar has nothing in its place where the bar goes under the 
 test("a line in Timeline lists its steps, and a second click closes it", async () => {
     const p = await open(8);
     await p.click("view timeline");
-    const bar = p.$(".b").find((n) => n.attrs["aria-label"].startsWith("tester, 8 min of Bash"));
-    assert.match(bar.attrs["aria-label"], /3 calls, 1 failed/);
+    const bar = p.$(".b").find((n) => n.attrs["aria-label"].startsWith("tester, 6 min of Bash"));
+    assert.match(bar.attrs["aria-label"], /2 calls, 1 failed/);
     bar.onmouseenter();
     assert.equal(p.$(".now")[0].textContent, bar.attrs["aria-label"]);
     await p.click(bar.dataset.key);
-    assert.deepEqual(rowsOf(p), ["agent-7/4", "agent-7/5", "agent-7/6"]);
+    assert.deepEqual(rowsOf(p), ["agent-7/8", "agent-7/9"]);
     assert.equal(p.$(".b").filter((n) => n.className.includes("off")).length, p.$(".b").length - 1);
     await p.click(bar.dataset.key);
     assert.deepEqual(rowsOf(p), []);
@@ -495,7 +503,7 @@ test("a rebuild keeps the open step under its new number, without motion", async
     assert.equal(p.$(".s").find((n) => n.attrs["aria-expanded"] === "true").dataset.key, "row main/12");
     assert.equal(p.$(".s").length, 37);
     assert.equal(p.moves.length, 0);
-    assert.ok(p.ids.get("tell").hidden);
+    assert.equal(p.text("tell"), "");
 });
 
 test("what is gone after a rebuild is said once, one level up", async () => {
@@ -509,7 +517,7 @@ test("what is gone after a rebuild is said once, one level up", async () => {
     assert.equal(p.text("tell"), "What you opened is no longer in the session.");
     assert.equal(p.text("say"), "What you opened is no longer in the session.");
     await p.click("row main");
-    assert.ok(p.ids.get("tell").hidden);
+    assert.equal(p.text("tell"), "");
 });
 
 test("an agent with a new step brightens once, and nothing else moves", async () => {
@@ -575,7 +583,7 @@ test("without a connection the page says so, keeps what it has and goes on", asy
     assert.equal(p.title(), "8 agents");
     p.server.isDown = false;
     await p.ping();
-    assert.ok(p.ids.get("tell").hidden);
+    assert.equal(p.text("tell"), "");
 });
 
 test("why the session isn't followed is said as long as the server gives a reason", async () => {
@@ -586,7 +594,7 @@ test("why the session isn't followed is said as long as the server gives a reaso
     assert.equal(p.text("tell"), "Not following: the log can't be read. Trying again.");
     p.server.answer = null;
     await p.ping();
-    assert.ok(p.ids.get("tell").hidden);
+    assert.equal(p.text("tell"), "");
 });
 
 test("an address without its token, or with a wrong one, says what to open", async () => {
@@ -619,7 +627,7 @@ test("a rebuild whose steps fail is shown all the same, and an open step is said
         await grow(p);
         assert.equal(p.title(), "tester");
         assert.equal(p.text("status"), "not running, 7 agents");
-        assert.ok(p.ids.get("tell").hidden);
+        assert.equal(p.text("tell"), "");
         p.calls.length = 0;
         await p.ping();
         assert.ok(!p.calls.includes("/api/overview"), "the overview is not asked for again");
@@ -640,12 +648,12 @@ test("steps that fail for one ping keep an open step, and the next ping goes on"
         p.server.answer = (url, answer) => /trace/.test(url) ? bad(answer(url)[1]) : answer(url);
         await grow(p);
         assert.equal(p.$(".open-step").length, 1);
-        assert.ok(p.ids.get("tell").hidden);
+        assert.equal(p.text("tell"), "");
         assert.ok(p.calls.filter((url) => /trace/.test(url)).length <= 2, "not asked in a loop");
         p.server.answer = null;
         await p.ping();
         assert.equal(p.$(".s").find((n) => n.attrs["aria-expanded"] === "true").dataset.key, "row main/11");
-        assert.ok(p.ids.get("tell").hidden);
+        assert.equal(p.text("tell"), "");
         p.calls.length = 0;
         await p.ping();
         assert.deepEqual(p.calls, ["/api/ping"], "the newer session is on the page now");
@@ -764,7 +772,7 @@ test("a zoom that starts while a rebuild is on its way isn't cut off either", as
         assert.equal(p.$(".layer")[0], layer);
         await ping;
         assert.notEqual(p.$(".layer")[0], layer);
-        assert.ok(p.ids.get("tell").hidden);
+        assert.equal(p.text("tell"), "");
     }
 });
 
@@ -993,6 +1001,316 @@ test("a long name in a list is shortened before its number, which stays", async 
     assert.equal(name.textContent, "general-purpose 1");
     assert.deepEqual(name.children.map((n) => [n.className, n.textContent]), [["stem", "general-purpose"], ["digits", " 1"]]);
     const css = read("style.css");
-    assert.match(css, /\.c \.stem\{[^}]*text-overflow:ellipsis/);
-    assert.match(css, /\.c \.digits\{[^}]*flex:none/);
+    assert.match(css, /\.c\.numbered \.stem\{[^}]*max-width:calc\(100% - 4ch\)[^}]*text-overflow:ellipsis/);
+    assert.match(css, /\.c \.digits\{[^}]*white-space:pre/);
+});
+
+// ---- files that more than one agent edited ----
+
+const sharedOf = (p) => p.context.metamorphWords.sharedEdits(p.server.snapshot.overview);
+const LINK = "2 files edited by more than one agent";
+const linkTo = (p) => p.$(".note").find((n) => n.textContent === LINK);
+const openFiles = async (p) => {
+    linkTo(p).click();
+    await settle();
+};
+
+test("All agents leads to the shared files and to each one, and Back and Escape go up again", async () => {
+    const p = await open(8);
+    await openFiles(p);
+    assert.equal(p.title(), "Files edited by more than one agent");
+    const [first] = sharedOf(p);
+    assert.deepEqual(rowsOf(p), sharedOf(p).map((s) => `file ${s.file}`));
+    await p.click(`row file ${first.file}`);
+    assert.equal(p.title(), `file ${first.file}`);
+    assert.deepEqual(rowsOf(p), first.by.map((b) => b.agent));
+    const row = p.find(`row ${first.by[0].agent}`), block = p.find(`block ${first.by[0].agent}`);
+    row.onmouseenter();
+    assert.ok(block.className.includes("on"));
+    block.onmouseenter();
+    assert.ok(row.className.includes("on"));
+    row.focus();
+    p.press("Escape");
+    await settle();
+    assert.equal(p.title(), "Files edited by more than one agent");
+    assert.equal(p.context.document.activeElement.dataset.key, `row file ${first.file}`, "the focus is on the file that was open");
+    await p.click("back");
+    assert.equal(p.title(), "8 agents");
+});
+
+test("from a file page the blocks lead where they lead on the start page", async () => {
+    const p = await open(60);
+    const group = p.$(".hit").map((n) => n.dataset.key).find((k) => k.startsWith("block group:"));
+    await p.click(group);
+    const [title, rows] = [p.title(), rowsOf(p)];
+    await p.click("back");
+    await openFiles(p);
+    await p.click(`row file ${sharedOf(p)[0].file}`, group);
+    assert.equal(p.title(), title);
+    assert.deepEqual(rowsOf(p), rows);
+    await p.click("back");
+    assert.equal(p.title(), "60 agents");
+});
+
+test("a part that only looks like a file page shows All agents", async () => {
+    const p = await open(8);
+    const blocks = p.$(".hit").map((n) => n.dataset.key);
+    for (const part of ["files/", "files/0", "files/x", "files/12/agent-1"]) {
+        p.context.tracePage.go({ part });
+        await settle();
+        assert.equal(p.title(), "8 agents", part);
+        assert.deepEqual(p.$(".hit").map((n) => n.dataset.key), blocks, part);
+    }
+});
+
+test("a file page survives a rebuild, and gives way when its file is no longer shared", async () => {
+    const p = await open(8);
+    await openFiles(p);
+    const [first] = sharedOf(p);
+    await p.click(`row file ${first.file}`);
+    const rebuild = async (edit) => {
+        const snapshot = copy(p.server.snapshot);
+        edit(snapshot.overview.agents);
+        Object.assign(p.server, { snapshot, revision: p.server.revision + 1 });
+        await p.ping();
+        await settle();
+    };
+    await rebuild(() => {});
+    assert.equal(p.title(), `file ${first.file}`);
+    assert.equal(p.text("tell"), "");
+    const unshare = (agents, file) => agents.forEach((a) => a.files?.filter((f) => f.file === file).forEach((f) => { f.edited = 0; }));
+    await rebuild((agents) => unshare(agents, first.file));
+    assert.equal(p.title(), "Files edited by more than one agent");
+    assert.equal(p.text("tell"), "What you opened is no longer in the session.");
+    await rebuild((agents) => agents.forEach((a) => a.files?.forEach((f) => { f.edited = 0; })));
+    assert.equal(p.title(), "8 agents");
+});
+
+// ---- two sessions ----
+
+const second = (over = {}) => ({ revision: 1, overview: session(SESSIONS[60]).overview, ...over });
+const beat = async (p) => {
+    p.ping();
+    await settle();
+};
+// Opened, pinged once so that the second session is known, and on Compare.
+async function compare(server = {}) {
+    const p = await open(8, { server: { other: second(), ...server } });
+    await beat(p);
+    await p.click("view compare");
+    return p;
+}
+const everything = (p) => p.body.all().flatMap((n) => [n.own, n.attrs["aria-label"], n.title]).join("\n");
+const expected = (p) => p.context.metamorphSessions.compareOf(p.server.snapshot.overview, p.server.other.overview);
+const otherCalls = (p) => p.calls.filter((url) => url === "/api/other/overview").length;
+
+test("without a second session there is no Compare and nothing more is asked", async () => {
+    const p = await open(8);
+    await beat(p);
+    assert.ok(!p.find("view compare"));
+    assert.equal(otherCalls(p), 0);
+    assert.ok(!p.ids.get("nav").className.includes("five"));
+});
+
+test("Compare is a real table of both sessions, with its notes under it", async () => {
+    const p = await compare();
+    const data = expected(p), [table] = p.$("table");
+    assert.equal(p.title(), "Two sessions");
+    assert.ok(p.ids.get("nav").className.includes("five"));
+    const heads = table.querySelectorAll("th").filter((n) => n.attrs.scope === "col").map((n) => n.textContent);
+    assert.deepEqual(heads, data.heads);
+    const rows = table.querySelectorAll("tr").map((tr) => tr.children.map((c) => c.textContent));
+    for (const { label, rows: of } of data.groups) {
+        assert.ok(rows.some((r) => r.length === 1 && r[0] === label), label);
+        for (const row of of)
+            assert.ok(rows.some((r) => r.join("|") === [row.label, ...row.values].join("|")), row.label);
+    }
+    assert.equal(table.querySelectorAll("th").filter((n) => n.attrs.scope === "row").length, data.groups.flatMap((g) => g.rows).length);
+    assert.equal(table.querySelectorAll("td.bad").length, data.groups.flatMap((g) => g.rows).flatMap((r) => r.bad).filter(Boolean).length);
+    for (const note of data.notes)
+        assert.ok(p.text("stage").includes(note), note);
+    assert.equal(p.$(".layer").length, 0);
+    await beat(p);
+    assert.equal(otherCalls(p), 1, "the same revision is asked once");
+    await p.click("view agents");
+    assert.equal(p.$("table").length, 0);
+});
+
+test("a newer second session is asked for again, and its reason and notices are said under the table", async () => {
+    const p = await compare();
+    const overview = { ...second().overview, notices: ["A made-up notice."] };
+    p.server.other = second({ revision: 2, overview });
+    await beat(p);
+    const head = () => expected(p).heads[1];
+    assert.equal(otherCalls(p), 2);
+    assert.ok(p.text("stage").includes(`${head()}: A made-up notice.`));
+    p.server.other.reason = "the log can't be read";
+    await beat(p);
+    assert.equal(otherCalls(p), 2);
+    assert.ok(p.text("stage").includes(`${head()}: Not following: the log can't be read. Trying again.`));
+    p.server.reason = "the log can't be read";
+    await beat(p);
+    assert.ok(p.text("stage").includes(`${expected(p).heads[0]}: Not following`));
+});
+
+test("a refused second session leaves nothing of it, only its sentence, and the other views stay", async () => {
+    const p = await compare();
+    const [, head] = expected(p).heads;
+    Object.assign(p.server.other, { revision: 2, refuse: 403 });
+    await beat(p);
+    assert.equal(p.$("table").length, 0);
+    assert.equal(p.text("info"), "This session is excluded.");
+    assert.equal(p.text("say"), "This session is excluded.");
+    assert.ok(!everything(p).includes(head) && !everything(p).includes("Two sessions"));
+    assert.equal(p.text("stage").includes("Session 2"), false);
+    assert.equal(p.$(".note").length, 0);
+    await beat(p);
+    assert.equal(otherCalls(p), 2, "not asked again for the refused revision");
+    await p.click("view agents");
+    assert.equal(p.title(), "8 agents");
+    await p.click("view compare");
+    assert.equal(p.text("info"), "This session is excluded.");
+    Object.assign(p.server.other, { revision: 3, refuse: null });
+    await beat(p);
+    assert.equal(p.$("table").length, 1);
+    assert.equal(p.text("say"), "");
+});
+
+test("a refused first session clears the second too, and it is asked for again afterwards", async () => {
+    const p = await compare();
+    const [, head] = expected(p).heads;
+    Object.assign(p.server, { revision: 2, refuse: 409 });
+    await beat(p);
+    assert.equal(p.$("table").length, 0);
+    assert.ok(!everything(p).includes(head));
+    assert.equal(otherCalls(p), 1, "not asked while the first is refused");
+    Object.assign(p.server, { revision: 3, refuse: null });
+    await beat(p);
+    await beat(p);
+    assert.equal(otherCalls(p), 2);
+    assert.equal(p.$("table").length, 1);
+});
+
+test("an answer of the second session from before a refusal is thrown away", async () => {
+    const p = await compare();
+    const [, head] = expected(p).heads;
+    let release;
+    p.server.answer = async (url, answer) => {
+        if (url !== "/api/other/overview" || release)
+            return undefined;
+        const early = answer(url);
+        await new Promise((resolve) => { release = resolve; });
+        return early;
+    };
+    p.server.other.revision = 2;
+    await beat(p);
+    Object.assign(p.server, { revision: 2, refuse: 403 });
+    await beat(p);
+    release();
+    await settle();
+    assert.ok(!everything(p).includes(head));
+    Object.assign(p.server, { revision: 3, refuse: null });
+    await beat(p);
+    await beat(p);
+    assert.equal(p.$("table").length, 1);
+});
+
+test("a stuck request of the first session doesn't delay clearing the second", async () => {
+    const p = await compare();
+    p.server.answer = (url) => url === "/api/overview" ? new Promise(() => {}) : undefined;
+    p.server.revision = 2;
+    await beat(p);
+    Object.assign(p.server.other, { revision: 2, refuse: 403 });
+    await beat(p);
+    assert.equal(p.text("info"), "This session is excluded.");
+    assert.equal(p.$("table").length, 0);
+});
+
+test("when the second session goes away, Compare gives way to Agents", async () => {
+    const p = await compare();
+    p.server.other = null;
+    await beat(p);
+    assert.equal(p.title(), "8 agents");
+    assert.ok(!p.find("view compare"));
+    assert.equal(p.$("table").length, 0);
+});
+
+test("the nav with five items is tighter on small screens, and the table stacks its labels", () => {
+    const css = read("style.css");
+    assert.match(css, /@media\(max-width:380px\)\{[^@]*nav\.five\{[^}]*font-size:13px/);
+    assert.match(css, /@media\(max-width:480px\)\{[^@]*\.cmp th\[scope=row\]\{grid-column:1\/-1/);
+});
+
+// ---- small faults ----
+
+const contrast = (color, alpha = 1) => {
+    const [r, g, b] = color.match(/\w\w/g).map((hex) => Math.round(parseInt(hex, 16) * alpha) / 255)
+        .map((v) => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05) / 0.05;
+};
+
+test("faint text and the words of dimmed blocks have a contrast of 4.5 to 1", async () => {
+    assert.ok(contrast(/--faint:#(\w{6})/.exec(read("style.css"))[1]) >= 4.5);
+    const p = await open(8);
+    await p.click("row agent-7", "block Tools");
+    const [art] = p.$(".layer")[0].children;
+    const dimmed = art.children.flatMap((g) => g.children).filter((g) => g.children[0]?.tag === "text" && g.attrs.opacity !== "1");
+    assert.ok(dimmed.length, "no dimmed words to look at");
+    for (const group of dimmed) {
+        for (const text of group.children)
+            assert.ok(contrast(text.attrs.fill.length === 4 ? "ffffff" : text.attrs.fill.slice(1), Number(group.attrs.opacity)) >= 4.5);
+    }
+});
+
+test("focus on a block shows in high-contrast mode, and a name is one piece of text when copied", () => {
+    const css = read("style.css");
+    assert.match(css, /@media\(forced-colors:active\)\{[^@]*\.hit:focus-visible[^{]*\{outline:2px solid/);
+    for (const [rule] of css.matchAll(/[^{}]*\.numbered\{[^}]*\}/g))
+        assert.ok(!/display:(flex|grid)/.test(rule), rule);
+});
+
+test("the line above the page is there before its first words, so they are announced", async () => {
+    assert.ok(!/id="tell"[^>]*\shidden/.test(read("index.html")));
+    const p = await open(8);
+    assert.ok(!p.ids.get("tell").hidden);
+});
+
+test("t acts only in Flame, never while typing or with a modifier", async () => {
+    const p = await open(8);
+    await p.click("view flame");
+    const isTime = () => p.find("measure time").attrs["aria-pressed"] === "true";
+    for (const extra of [{ target: { tagName: "INPUT" } }, { target: { tagName: "TEXTAREA" } }, { target: { isContentEditable: true } },
+        { shiftKey: true }, { ctrlKey: true }]) {
+        p.press("t", extra);
+        await settle();
+        assert.ok(isTime(), JSON.stringify(extra));
+    }
+    p.press("t");
+    await settle();
+    assert.ok(!isTime());
+});
+
+test("a step opened from a file page is scrolled to, also when its steps arrive late", async () => {
+    const p = await open(8);
+    const measure = Node.prototype.getBoundingClientRect;
+    Node.prototype.getBoundingClientRect = () => ({ top: 2000, bottom: 2040 });
+    try {
+        await openFiles(p);
+        const [{ file, by: [first] }] = sharedOf(p);
+        await p.click(`row file ${file}`);
+        p.server.answer = async (url) => {
+            if (url.endsWith("/trace"))
+                await settle(250);
+        };
+        p.find(`row ${first.agent}`).click();
+        await settle(400);
+        assert.deepEqual(p.scrolled.at(-1), [`row ${first.agent}/${first.first}`, "center"]);
+        const count = p.scrolled.length;
+        p.server.revision = 2;
+        await beat(p);
+        assert.equal(p.scrolled.length, count, "a later rebuild doesn't scroll again");
+    }
+    finally {
+        Node.prototype.getBoundingClientRect = measure;
+    }
 });
