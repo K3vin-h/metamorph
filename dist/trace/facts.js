@@ -459,6 +459,10 @@ function statusOf(agent, session, isBelowRunning) {
         return "stopped";
     if (isOver && agent.finished)
         return "finished";
+    // The result of the call that started it, when nothing of the agent is later.
+    const { ended, result } = agent.call ?? {};
+    if (ended && result && !(agent.log?.moments ?? []).some((m) => m.at > result.at + META_SLACK_MS))
+        return ended;
     if (session.isRecent(agent.file))
         return "running";
     // A log does not change while a call is open. In the pane, main's session is known to be there.

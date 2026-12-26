@@ -882,3 +882,140 @@ test("unusable saved rules are named, and saving them again helps", () => world(
     saveLiveRules(w.at("data"), ID, CURRENT.live);
     await w.build();
 }));
+
+// ---- known small faults
+
+const done = (row) => ({ ...row, message: { ...row.message, stop_reason: "end_turn" } });
+const answered = (second, repo, text = "ok") => at(second, done(f.assistant([f.text(text)],
+    { requestRef: `r${second}`, usage: usage(1, 1, 1, 1) })), repo);
+const slash = (second, repo, name) => at(second, f.user(`<command-name>/${name}</command-name>\n`
+    + `<command-message>${name}</command-message>\n<command-args></command-args>`), repo);
+const printed = (second, repo) => at(second, f.user("<local-command-stdout>Set</local-command-stdout>"), repo);
+const doings = async (w) => (await w.snapshot()).flame.agents[0].segments.map((s) => [s.doing, s.end]);
+
+test("a local command owes no reply", () => world(async (w) => {
+    const repo = w.at("repo");
+    const before = [at(0, f.prompt("go"), repo), answered(1, repo), slash(5, repo, "model"), printed(8, repo)];
+    w.log(w.main, before);
+    assert.deepStrictEqual(await doings(w), [["model", "known"], ["waiting for you", "known"]]);
+    w.log(w.main, [...before, at(9, f.prompt("next"), repo), answered(10, repo)]);
+    assert.deepStrictEqual(await doings(w), [["model", "known"], ["waiting for you", "known"], ["model", "known"]]);
+    // As the first thing of a session.
+    w.log(w.main, [slash(0, repo, "model"), printed(0, repo)]);
+    assert.deepStrictEqual(await doings(w), []);
+}));
+
+test("a local command's output in a system row owes no reply either", () => world(async (w) => {
+    const repo = w.at("repo");
+    const system = (second) => at(second, { type: "system", subtype: "local_command", uuid: `s${second}`,
+        content: "<local-command-stdout>Set</local-command-stdout>" }, repo);
+    const start = [at(0, f.prompt("go"), repo), answered(1, repo)];
+    const waited = [["model", "known"], ["waiting for you", "known"], ["model", "known"]];
+    w.log(w.main, [...start, slash(5, repo, "model"), system(8)]);
+    assert.deepStrictEqual(await doings(w), waited.slice(0, 2));
+    w.log(w.main, [...start, slash(5, repo, "model"), system(8), at(9, f.prompt("next"), repo), answered(10, repo)]);
+    assert.deepStrictEqual(await doings(w), waited);
+    // Without the command's own row there is nothing to take back, and the wait stays a wait.
+    w.log(w.main, [...start, system(8), at(9, f.prompt("next"), repo), answered(10, repo)]);
+    assert.deepStrictEqual(await doings(w), waited);
+    // Not while a prompt is unanswered.
+    w.log(w.main, [at(0, f.prompt("go"), repo), slash(1, repo, "status"), system(2)]);
+    assert.deepStrictEqual((await doings(w)).at(-1), ["model", "running"]);
+}));
+
+test("a command with a reply, and output while a prompt is unanswered, keep the model's time", () => world(async (w) => {
+    const repo = w.at("repo");
+    w.log(w.main, [at(0, f.prompt("go"), repo), answered(1, repo), slash(5, repo, "review")]);
+    assert.deepStrictEqual((await doings(w)).at(-1), ["model", "running"]);
+    w.log(w.main, [at(0, f.prompt("go"), repo), slash(1, repo, "status"), printed(2, repo)]);
+    assert.deepStrictEqual((await doings(w)).at(-1), ["model", "running"]);
+}));
+
+test("a searched folder is not counted as a file", () => world(async (w) => {
+    const repo = w.at("repo");
+    const search = (id, name, path, toolUseResult) => [
+        f.assistant([f.toolUse(id, name, { pattern: "x", path })], { requestRef: `r${id}`, usage: usage(1, 1, 1, 1) }),
+        f.toolResult(id, "ok", { toolUseResult })];
+    const files = async (...rows) => {
+        w.log(w.main, rows.flat().map((row, i) => at(i, row, repo)));
+        return (await w.build()).agents[0].files.length;
+    };
+    const found = (filenames) => ({ mode: "files_with_matches", filenames, numFiles: filenames.length });
+    const content = (text) => ({ mode: "content", filenames: [], numFiles: 0, content: text });
+    assert.strictEqual(await files(search("a", "Grep", `${repo}/src`, found(["src/a.js"]))), 0);
+    assert.strictEqual(await files(search("b", "Glob", `${repo}/src`, { filenames: ["src/a.js"], numFiles: 1 })), 0);
+    assert.strictEqual(await files(search("c", "Grep", `${repo}/src`, content("a.js:1:x"))), 0);
+    assert.strictEqual(await files(search("d", "Grep", `${repo}/src`, undefined)), 0);
+    assert.strictEqual(await files(search("e", "Grep", `${repo}/a.js`, found(["a.js"]))), 1);
+    assert.strictEqual(await files(search("f", "Grep", `${repo}/a.js`, content("1:x\n9:x"))), 1);
+    assert.strictEqual(await files(search("g", "Grep", `${repo}/src`, content("001-init.sql:x"))), 0);
+}));
+
+test("a check after exit, or in a command bash can't read, never ran", () => {
+    for (const command of ["exit 0; npm test", "cd a\nexit\nnpm run build", "npm test (", "if true; then\nnpm run lint"])
+        assert.deepStrictEqual(checksOf(command), [], command);
+    for (const command of ["npm test; exit 1", "cd a || exit 1; npm test", "exit | cat; npm test", "exit |& cat; npm test", "(exit 1); npm test",
+        "if x; then\nexit 1\nfi; npm test"])
+        assert.strictEqual(checksOf(command).length, 1, command);
+});
+
+// main's Agent call started "aaa", which stopped in the middle of a call.
+function deadChild(w, result, ...later) {
+    const repo = w.at("repo");
+    w.log(w.main, [at(0, f.prompt("go"), repo), calling(1, repo, "c", "Agent"), ...(result ? [at(6,
+        f.toolResult("c", "report", result), repo)] : [])]);
+    w.log(w.agent("aaa"), [at(2, f.user("go", { isSidechain: true }), repo), calling(3, repo, "d"), ...later]);
+    w.write(w.agent("aaa", "meta.json"), { agentType: "Explore", toolUseId: "c" });
+    // Quiet for longer than a recent log, and for less than an open call is given.
+    age(w.agent("aaa"), 8);
+}
+const childStatus = async (w) => (await statuses(w))[1];
+const COMPLETED = { toolUseResult: { status: "completed", agentId: "aaa" } };
+
+test("a child whose call main has the end of is not running", () => world(async (w) => {
+    deadChild(w, COMPLETED);
+    assert.strictEqual(await childStatus(w), "finished");
+    // Even when it was written to a moment ago.
+    age(w.agent("aaa"), 0);
+    assert.strictEqual(await childStatus(w), "finished");
+    deadChild(w, { isError: true, toolUseResult: "Error" });
+    assert.strictEqual(await childStatus(w), "unknown");
+    deadChild(w, { toolUseResult: { agentId: "aaa" } });
+    assert.strictEqual(await childStatus(w), "unknown");
+}));
+
+test("a child that main's log says nothing final about keeps running", () => world(async (w) => {
+    deadChild(w);
+    assert.strictEqual(await childStatus(w), "running");
+    age(w.agent("aaa"), 20);
+    assert.strictEqual(await childStatus(w), "unknown");
+    deadChild(w, { toolUseResult: { status: "async_launched", isAsync: true, agentId: "aaa" } });
+    assert.strictEqual(await childStatus(w), "running");
+    // Started again after its result.
+    deadChild(w, COMPLETED, calling(30, w.at("repo"), "e"));
+    assert.strictEqual(await childStatus(w), "running");
+}));
+
+test("a log is read up to 200 MB and no further", (t) => world(async (w) => {
+    const repo = w.at("repo");
+    w.log(w.main, [at(0, f.prompt("go"), repo)]);
+    w.log(w.agent("aaa"), agentRows(repo, ["d1", "Read", { file_path: `${repo}/b.js` }]));
+    const open = fs.promises.open;
+    let target = w.agent("aaa");
+    let size = 200 * 1024 * 1024;
+    t.mock.method(fs.promises, "open", async (file, ...rest) => {
+        const handle = await open(file, ...rest);
+        if (file === fs.realpathSync(target)) {
+            const stat = handle.stat.bind(handle);
+            handle.stat = async () => Object.assign(await stat(), { size });
+        }
+        return handle;
+    });
+    assert.strictEqual((await w.build()).agents[1].steps, 3);
+    size += 1;
+    const over = await w.build();
+    assert.deepStrictEqual([over.agents[0].steps, over.agents[1].steps], [1, null]);
+    assert.ok(over.notices.includes("A log could not be read in full, so its numbers are unknown."));
+    target = w.main;
+    await assert.rejects(w.build(), { reason: "too-large" });
+}));
