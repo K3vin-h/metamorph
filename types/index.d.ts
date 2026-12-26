@@ -15,6 +15,8 @@ export type PaneRow = {
   key: string;
   label: string;
   text: string;
+  /** `text` is never cut: it takes a line of its own when it does not fit. */
+  isWhole?: boolean;
   end: string;
   bar: number | null;
   tone: "plain" | "bad";

@@ -328,3 +328,30 @@ test("after a rebuild an open file page stays while the file is shared, else it 
     assert.deepStrictEqual(await after([4]), ["files", true]);
     assert.deepStrictEqual(await after([]), ["", true]);
 });
+
+test("New terminal does not keep the numbers of a build that then fails", async () => {
+    const given = [];
+    let isBroken = false;
+    const { facts } = stand({
+        // As buildSnapshot does: each build numbers one more file in the maps it is given.
+        built: ({ numbers }) => {
+            given.push([...numbers.files.values()]);
+            numbers.files.set(`file${given.length}`, numbers.files.size + 1);
+            return snapshot();
+        },
+        check: () => {
+            if (isBroken)
+                throw new FactsError("failed");
+        },
+    });
+    facts.newNumbers = () => ({ agents: new Map(), files: new Map() });
+    let source;
+    await main(["--show", "--log", LOG], { facts, terminal: async (made) => { source = made; } });
+    await source.build({});
+    isBroken = true;
+    await assert.rejects(source.build({}));
+    isBroken = false;
+    await source.build({});
+    await source.build({});
+    assert.deepStrictEqual(given, [[], [1], [1], [1, 2]]);
+});

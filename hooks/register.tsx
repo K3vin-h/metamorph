@@ -39,7 +39,7 @@ const FAILED = "The facts program failed.";
 const WHY: Record<string, string> = {
   "no-log": "There is no session log that can be read yet.",
   settings: "Reading transcripts is off, or metamorph's settings can't be used.",
-  blocked: "Your permission rules do not let metamorph open this session.",
+  blocked: "Your permission rules, or links to this session, do not let metamorph open it.",
   saved: "The saved rules of this session are damaged. Open /metamorph in that session to save them again.",
   excluded: "You exclude this session.",
   "too-large": "The session log is too large to read.",
@@ -495,18 +495,23 @@ function cutName(text: string, max: number) {
   return head > 0 ? `${text.slice(0, head)}..${tail}` : `${text.slice(0, max - 2)}..`;
 }
 
-// A row as one line: its number, what it is, a bar and its end. Cut to the pane.
-function rowText(row: PaneRow, n: number, labelWide: number, width: number) {
-  if (!row.text && !row.end && row.bar === null) return [`${n} ${row.label}`];
+// A row as one line: its number, what it is, a bar and its end. Cut to the pane, but words that are never cut and don't
+// fit come second, for a line of their own.
+function rowText(row: PaneRow, n: number, labelWide: number, width: number): [string[], string] {
+  if (!row.text && !row.end && row.bar === null) return [[`${n} ${row.label}`], ""];
   const label = cutName(row.label, labelWide).padEnd(labelWide);
   let room = width - label.length - 3;
   const end = cutName(row.end, room);
   room -= end.length + 1;
-  const bar = row.bar === null || room < 8 ? 0 : Math.min(BAR, row.text ? room >> 1 : room);
+  const barOf = (hasText: boolean) => (row.bar === null || room < 8 ? 0 : Math.min(BAR, hasText ? room >> 1 : room));
+  const isUnder = row.isWhole === true && row.text.length > Math.max(0, room - barOf(true) - (barOf(true) ? 1 : 0));
+  const words = isUnder ? "" : row.text;
+  const bar = barOf(Boolean(words));
   const filled = bar ? Math.round((row.bar ?? 0) * bar) : 0;
   const rest = Math.max(0, room - bar - (bar ? 1 : 0));
-  const text = cutName(row.text, rest).padEnd(rest);
-  return [`${n} ${label} `, text ? `${text}${bar ? " " : ""}` : "", "━".repeat(filled), "─".repeat(bar - filled), ` ${end}`];
+  const text = cutName(words, rest).padEnd(rest);
+  const line = [`${n} ${label} `, text ? `${text}${bar ? " " : ""}` : "", "━".repeat(filled), "─".repeat(bar - filled), ` ${end}`];
+  return [line, isUnder ? row.text : ""];
 }
 
 export const register: Register = on => {
@@ -631,15 +636,19 @@ export const register: Register = on => {
       Math.floor(width * 0.4),
       Math.max(1, ...(answer?.rows ?? []).filter(r => r.text || r.end || r.bar !== null).map(r => r.label.length)),
     );
-    const paneRow = (row: PaneRow, i: number) => (
+    const paneRow = (row: PaneRow, i: number) => {
+      const [line, under] = rowText(row, i + 1, labelWide, width);
+      return (
       <Box flexDirection="column">
         {row.head !== undefined && <Text dimColor>{plain(row.head)}</Text>}
         <Button key={`row-${row.key}`} plain label={plain(`${i + 1} ${row.label}`)} onPress={() => open($, row.go)}>
-          <Text {...(row.tone === "bad" ? { color: COLORS.bad } : {})}>{rowText(row, i + 1, labelWide, width).map(plain).join("")}</Text>
+          <Text {...(row.tone === "bad" ? { color: COLORS.bad } : {})}>{line.map(plain).join("")}</Text>
         </Button>
+        {under !== "" && <Text {...(row.tone === "bad" ? { color: COLORS.bad } : {})}>{`  ${plain(under)}`}</Text>}
         {row.detail.map(text => <Text dimColor>{`  ${plain(text)}`}</Text>)}
       </Box>
-    );
+      );
+    };
     const control = (key: string, label: string, press: () => unknown) => <Button key={key} plain label={label} onPress={() => void press()} />;
 
     return (

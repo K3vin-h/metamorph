@@ -32,13 +32,15 @@ type Facts = {
   reason?: string; stdout?: string; exitCode?: number; truncated?: boolean | "with --keep"; rejects?: boolean;
   title?: string; transcript?: string; gate?: Promise<void>; revision?: number; running?: boolean; ticking?: boolean; same?: boolean;
   // `once`: only the first run gives the reason. `counting`: every run is a new revision.
-  once?: boolean; counting?: boolean; isLit?: boolean; noInfo?: boolean; looks?: number; flaps?: boolean; unplaced?: boolean; settings?: number; noHeld?: boolean; hasFailed?: boolean; noNotices?: boolean; labels?: string[];
+  once?: boolean; counting?: boolean; isLit?: boolean; noInfo?: boolean; looks?: number; flaps?: boolean; started?: boolean; unplaced?: boolean; settings?: number; noHeld?: boolean; hasFailed?: boolean; noNotices?: boolean; labels?: string[];
 };
 type Run = { argv: string[]; stdin?: string };
 
 const after = (argv: string[], name: string) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined);
 
 // One answer in the program's shape, for the question in the arguments.
+const WHO = "with the agents it started";
+
 function answerOf(argv: string[], facts: Facts) {
   const isDemo = argv.includes("--demo");
   const state = {
@@ -56,7 +58,8 @@ function answerOf(argv: string[], facts: Facts) {
     revision, running: facts.running ?? false, ticking: facts.ticking ?? false, head: isDemo ? "Made-up data" : FACTS,
     status: "not running, 2 agents", state, gone: "", title: facts.title ?? `${state.view} ${state.agent ?? "all"}`, sub: "Pick one.",
     nums: [{ value: "2", label: "failed" }],
-    rows: facts.labels?.map((label, i) => row(`agent-${i + 1}`, label, {}))
+    rows: (facts.started ? [{ ...row("agent-1", "Explore 1", {}), text: WHO, isWhole: true }] : undefined)
+      ?? facts.labels?.map((label, i) => row(`agent-${i + 1}`, label, {}))
       ?? [row("main", "main", { view: state.view, agent: "main" }), row("agent-1", "Explore 1", { view: state.view, agent: "agent-1" })],
     more: null, note: "", back: state.agent ? BASE : null, up: null, down: null,
     chip: state.view === "agents"
@@ -358,7 +361,7 @@ test(`${reason}: a reason clears what was on show and the snapshot, and starts a
 const WHY: Array<[string, Facts, string]> = [
   ["no log", { reason: "no-log" }, "There is no session log that can be read yet."],
   ["settings", { reason: "settings" }, "Reading transcripts is off, or metamorph's settings can't be used."],
-  ["denied", { reason: "blocked" }, "Your permission rules do not let metamorph open this session."],
+  ["denied", { reason: "blocked" }, "Your permission rules, or links to this session, do not let metamorph open it."],
   ["saved rules damaged", { reason: "saved" }, "The saved rules of this session are damaged. Open /metamorph in that session to save them again."],
   ["changed", { reason: "changed" }, "Your settings or names changed. The session is being read again."],
   ["too large", { reason: "too-large" }, "The session log is too large to read."],
@@ -1487,3 +1490,20 @@ test("a path that comes and goes waits for the timer, and the facts still leave 
   expect(await texts(ui)).toContain(NO_PATH);
   await ui.unmount();
 });
+
+// Narrow panes put the words on their own line, a wide one beside the bar.
+for (const [bodyColumns, isUnder] of [[36, true], [52, true], [72, false]] as const) {
+  test(`words that are never cut are whole at ${bodyColumns} columns`, async ($, on) => {
+    const { clock } = world(on, { facts: { started: true } });
+    await run($);
+    const ui = await mounted($, clock, { bodyColumns });
+    const lines = (await texts(ui)).filter(t => t.includes(WHO));
+    expect(lines).toHaveLength(1);
+    if (isUnder) expect(lines[0]).toBe(`  ${WHO}`);
+    else {
+      expect(lines[0]).toContain("Explore 1");
+      expect(lines[0]).toContain("━");
+    }
+    await ui.unmount();
+  });
+}

@@ -18,6 +18,8 @@ const COMMAND_OUTPUT = /^\s*<local-command-(?:stdout|stderr)>/;
 const EDITORS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 const MAX_COMMAND = 10000;
 const MAX_FOLDER = 4096;
+// Characters of the paths worked out for one log's calls: MAX_PARTS paths of 200 characters each.
+const MAX_PATH_TEXT = 40e6;
 // Far more than a real log holds; past it the log is not read in full, so that it can't fill the memory.
 const MAX_CALLS = 100000;
 // And of the files and checks of those calls: one command can name hundreds.
@@ -252,7 +254,8 @@ function finalRequest(request) {
 // they point at their steps, which get their numbers only when the whole log is read.
 function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
     const log = { steps: [], moments: [], calls: [], requests: new Set(), spawns: new Map(), children: new Map(),
-        runs: new Set(), model: null, first: null, started: null, firstQueued: null, parts: 0, isOver: false, ids: new Set() };
+        runs: new Set(), model: null, first: null, started: null, firstQueued: null, parts: 0, pathText: 0, isOver: false,
+        ids: new Set() };
     const open = new Map(); // id -> the call a result with that id answers
     const usedIds = log.ids;
     const seenRows = new Set();
@@ -289,7 +292,7 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
         step.skill = { name: name ?? SKILL_NAME, id: name ?? keyOf(logged) ?? "" };
     };
     const onCall = (row, block, index, request) => {
-        if (log.calls.length >= MAX_CALLS || log.parts >= MAX_PARTS) {
+        if (log.calls.length >= MAX_CALLS || log.parts >= MAX_PARTS || log.pathText >= MAX_PATH_TEXT) {
             log.isOver = true;
             return;
         }
@@ -307,7 +310,9 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
         if (step.type === "skill")
             skillStep(step, input.skill);
         const action = EDITORS.has(name) ? "edited" : "read";
-        const files = new Map(pathsOf(name, input, folderOf(row)).map((f) => [sha256(f.path), f.label]));
+        const paths = pathsOf(name, input, folderOf(row));
+        log.pathText += paths.reduce((sum, f) => sum + f.path.length, 0);
+        const files = new Map(paths.map((f) => [sha256(f.path), f.label]));
         call.files = [...files].map(([hash, label]) => ({ hash, action, label }));
         if (name === "Bash") {
             // The words for a command that worked, and for one that failed or whose end nobody knows. The second holds
