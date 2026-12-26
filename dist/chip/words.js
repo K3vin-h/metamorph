@@ -722,9 +722,15 @@
         const value = lengthOf(box, state.measure === "tokens");
         return all && box.value ? `${value}, ${percent(box.value / all)}` : value;
     }
+    const hasStarted = (box) => (box.kind === "agent" || box.kind === "group")
+        && box.children.some((c) => c.agents.some((id) => !box.agents.includes(id)));
+    const whoStarted = (box) => `with the agents ${box.agents.length === 1 ? "it" : "they"} started`;
+    // A row's time and bar hold the agents started too, while the box's own page says its own time first.
+    // isWhole: these words are never to be cut.
     const boxRow = (box, state, all, o) => infoRow(box.key, box.label, {
         end: boxEnd(box, state, all), bar: box.value && all ? box.value / all : null,
-        tone: box.failed || box.apiErrors ? "bad" : "plain", go: stateOf(state, { view: "flame", part: box.key }), ...o,
+        tone: box.failed || box.apiErrors ? "bad" : "plain", go: stateOf(state, { view: "flame", part: box.key }),
+        ...(hasStarted(box) ? { text: whoStarted(box), isWhole: true } : {}), ...o,
     });
     const parentOf = (box, key) => box.children.some((c) => c.key === key) ? box
         : box.children.reduce((found, c) => found || parentOf(c, key), null);
@@ -782,16 +788,15 @@
         const members = new Set(box.agents);
         const counts = overview.agents.filter((a) => members.has(a.id));
         // A box with agents below it says its own numbers; only its share, like its width, holds theirs too.
-        const hasStarted = isWorker && box.children.some((c) => c.agents.some((id) => !members.has(id)));
-        const shown = hasStarted ? { ...box, value: box.own, about: counts.some((a) => a.time && a.time.about),
+        const isStarter = hasStarted(box);
+        const shown = isStarter ? { ...box, value: box.own, about: counts.some((a) => a.time && a.time.about),
             missing: counts.some((a) => isTime ? !a.time || a.time.missing : !a.tokens) } : box;
-        const value = hasStarted && isTime && counts.length === 1 ? worked(counts[0])
+        const value = isStarter && isTime && counts.length === 1 ? worked(counts[0])
             : isTime && isWorker && shown.value === 0 && !shown.missing ? "no work" : boxAmount(shown, state);
         const nums = [num(value, !isTime ? token(shown.value) : isWorker ? "worked" : "in total")];
         if (box.share !== null) {
             const of = isTime ? "of all work" : "of all tokens";
-            const who = counts.length === 1 ? "it" : "they";
-            nums.push(num(percent(box.share), hasStarted ? `${of}, with the agents ${who} started` : of));
+            nums.push(num(percent(box.share), isStarter ? `${of}, ${whoStarted(box)}` : of));
         }
         // A small box says calls only where they apply: not for tokens, and not for replies alone.
         if (box.kind === "small" ? isTime && box.calls !== null : isTime || holdsAgents(box))

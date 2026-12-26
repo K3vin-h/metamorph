@@ -56,11 +56,17 @@ function rowLines(row, i, { columns, labelWide, cursor }) {
     let room = columns - head.length - label.length - 1;
     const end = cut(row.end, room);
     room -= end.length + (end ? 1 : 0);
-    const bar = row.bar === null || room < 8 ? 0 : Math.min(BAR, row.text ? room >> 1 : room);
+    const barOf = (hasText) => row.bar === null || room < 8 ? 0 : Math.min(BAR, hasText ? room >> 1 : room);
+    const spaceBeside = (bar) => Math.max(0, room - bar - (bar ? 1 : 0));
+    // Words that are never to be cut stand under their row when they don't fit in it, and the bar keeps its width.
+    const isUnder = row.isWhole && row.text.length > spaceBeside(barOf(true));
+    const bar = barOf(Boolean(row.text) && !isUnder);
     const filled = bar ? Math.round(row.bar * bar) : 0;
-    const text = cutName(row.text, room - bar - (bar ? 1 : 0)).padEnd(Math.max(0, room - bar - (bar ? 1 : 0)));
+    const space = spaceBeside(bar);
+    const under = isUnder ? plain(row.text, columns - 4, INK.gray).map((line) => [["    ", null], ...line]) : [];
+    const text = cutName(isUnder ? "" : row.text, space).padEnd(space);
     return [...above, [[head, ink], [`${label} `, ink], [bar && text ? `${text} ` : text, INK.gray],
-        ["━".repeat(filled), INK.strong], ["─".repeat(bar - filled), INK.dim], [end ? ` ${end}` : "", ink ?? INK.gray]], ...detail];
+        ["━".repeat(filled), INK.strong], ["─".repeat(bar - filled), INK.dim], [end ? ` ${end}` : "", ink ?? INK.gray]], ...under, ...detail];
 }
 
 function detailLines(answer, columns, cursor, graph) {
@@ -79,14 +85,23 @@ function detailLines(answer, columns, cursor, graph) {
         used += 3 + long;
     }
     const { state, rows } = answer;
+    const isOverview = state.view === "timeline" && !state.agent && !state.part;
+    let focus = null; // [first, after]: the lines of the chosen or opened row
+    if (isOverview && cursor >= 0)
+        focus = [out.length + cursor, out.length + cursor + 1];
     // The timeline's graph stands above its rows; the growth of the context below them.
     if (state.view === "timeline")
         out.push(...graph);
     // In the timeline's overview the lines of the agents are the rows.
-    if (!(state.view === "timeline" && !state.agent && !state.part)) {
+    if (!isOverview) {
         const labelWide = Math.min(Math.floor(columns * 0.45), rows.reduce((n, r) => r.text || r.end || r.bar !== null
             ? Math.max(n, r.label.length) : n, 1));
-        rows.forEach((row, i) => out.push(...rowLines(row, i, { columns, labelWide, cursor })));
+        rows.forEach((row, i) => {
+            const made = rowLines(row, i, { columns, labelWide, cursor });
+            if (i === cursor || (cursor < 0 && row.detail.length))
+                focus = [out.length + (row.head ? 1 : 0), out.length + made.length];
+            out.push(...made);
+        });
     }
     if (state.view !== "timeline")
         out.push(...graph);
@@ -95,7 +110,7 @@ function detailLines(answer, columns, cursor, graph) {
     for (const text of [answer.note, answer.gone])
         if (text)
             out.push(...plain(text, columns, INK.line));
-    return out;
+    return { lines: out, focus };
 }
 
 function screenOf(answer, { columns, rows, keys = false, cursor = -1 }) {
@@ -137,7 +152,9 @@ function screenOf(answer, { columns, rows, keys = false, cursor = -1 }) {
         const number = isOverview && i < answer.rows.length ? `${cursor === i ? ">" : " "}${i + 1} ` : "   ";
         return [[number, null], ...line.map((s) => [s.text, TONES[s.tone]])];
     });
-    for (const line of detailLines(answer, wide, cursor, graph)) {
+    const { lines, focus } = detailLines(answer, wide, cursor, graph);
+    // Too short a terminal: what stands above the chosen or opened row is left out until that row shows.
+    for (const line of lines.slice(focus ? Math.max(0, Math.min(focus[0], focus[1] - (bottom - y))) : 0)) {
         if (y >= bottom)
             break;
         write(0, y++, line);

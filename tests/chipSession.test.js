@@ -305,3 +305,26 @@ test("as a program: the demo answers and exits 0, a bad call exits 1 with the us
     assert.strictEqual(bad.status, 1);
     assert.match(bad.stderr, /^usage: /);
 });
+
+test("a part of a file page is taken as it is", async () => {
+    const out = JSON.parse(await run(["--json", "--demo", "--view", "agents", ...SIZE, "--part", "files/12"]));
+    assert.deepStrictEqual([out.title, out.state.part, out.back.part], ["file 12", "files/12", "files"]);
+});
+
+test("after a rebuild an open file page stays while the file is shared, else it goes up and says so", async () => {
+    const shared = (files, revision = 2) => {
+        const made = revised(snapshot(), revision);
+        const agents = made.overview.agents.map((a, i) => ({ ...a, files: i < 2
+            ? files.map((file) => ({ file, read: 0, edited: 1, first: 1, label: null })) : [] }));
+        return { ...made, overview: { ...made.overview, agents } };
+    };
+    const held = heldOf(shared([3, 4], 1));
+    const after = async (files) => {
+        const { facts } = stand({ built: () => shared(files) });
+        const out = await ask(["--part", "files/3"], { facts, stdin: { live: null, held } });
+        return [out.state.part, Boolean(out.gone)];
+    };
+    assert.deepStrictEqual(await after([3, 4]), ["files/3", false]);
+    assert.deepStrictEqual(await after([4]), ["files", true]);
+    assert.deepStrictEqual(await after([]), ["", true]);
+});

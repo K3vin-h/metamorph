@@ -659,7 +659,7 @@ findBox(box, key) -> Box | null
 
 ```js
 Block = { key, label, agents: [id], value, share, state, about, missing, failed, running, start, parts: [Part] }
-Part  = { key, label, art, value, share }
+Part  = { key, label, art, value, share, about, missing }
 ```
 
 | Key | Meaning |
