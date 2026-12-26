@@ -5,12 +5,8 @@ const fs = require("fs");
 const path = require("path");
 const { mkTemp, rmTemp } = require("./_setup.js");
 const f = require("./_traceFixture.js");
-const facts = require("../dist/trace/facts.js");
 const { followTrace } = require("../dist/trace/live.js");
 const { FactsError, REASONS } = require("../dist/trace/factsCheck.js");
-
-// Stand-in until the reader's part is joined: the contract's shape.
-facts.newNumbers ??= () => ({ agents: new Map(), files: new Map() });
 
 const CHANGED = "Your settings or names changed. The session is being read again.";
 const append = (file, ...rows) => fs.appendFileSync(file, rows.map((r) => `${JSON.stringify(r)}\n`).join(""));

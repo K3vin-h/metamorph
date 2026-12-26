@@ -9,7 +9,8 @@ const { mkTemp, rmTemp, runClaude } = require("./_setup.js");
 
 const ROOT = path.join(__dirname, "..");
 
-const HOOKS = ["command.run{command=metamorph}", "session.start", "ui.key{component=Pane, requestId=metamorph}", "ui.render{component=Pane, requestId=metamorph}"];
+// ui.close: closing the pane stops its timer and drops the kept snapshot.
+const HOOKS = ["command.run{command=metamorph}", "session.start", "ui.close", "ui.key{component=Pane, requestId=metamorph}", "ui.render{component=Pane, requestId=metamorph}"];
 const CALLS = [
   "$.clock.after",
   "$.command.register",
