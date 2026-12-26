@@ -165,7 +165,7 @@ test("tokenize: \\' does not end a $'...' quote", () => {
     const words = (text) => tokenize(text).map((t) => t.op ?? t.word);
     assert.equal(words("echo $'a\\'; rm x; echo b' c").length, 3);
     assert.deepEqual(words("echo \\$'a\\' ; ls").slice(-2), [";", "ls"]);
-    assert.equal(commandOf("echo $(printf $'a\\')') ; ls").command, "Listed files");
+    assert.equal(commandOf("echo $(printf $'a\\')') ; ls").command, "Listed files and more");
 });
 
 const CLAIM = /^(?:Ran the tests|Ran the build|Ran lint|Checked types|Installed packages|Removed packages|Sent the work|Saved the work)/;
@@ -180,22 +180,22 @@ const says = (rows) => {
 const REAL = [
     ["cd /x && npm test 2>&1 | tail -20", "Ran the tests", "npm"],
     ["git status --short; git diff --stat", "Checked changes", "git"],
-    ["grep -rn a src | head; sed -n 1,20p f", "Searched text, and more", "grep"],
+    ["grep -rn a src | head; sed -n 1,20p f", "Searched text and more", "grep"],
     ["cd x; for f in *; do echo $f; done", "Ran a command", null],
-    ["cat > f <<'EOF'\nconst a = ((1)); // npm test\nEOF\nnode f", "Ran a script, and more", "node"],
-    ["npm run lint && npm test", "Ran the tests, and more", "npm"],
+    ["cat > f <<'EOF'\nconst a = ((1)); // npm test\nEOF\nnode f", "Ran a script and more", "node"],
+    ["npm run lint && npm test", "Ran the tests and more", "npm"],
     ["timeout 60 node --test a.test.js", "Ran the tests", "node"],
     ["ls; echo done", "Listed files", "ls"],
-    ["cd /x && git add -A && git commit -m 'fix: a; b' && git push -u origin x", "Sent the work, and more", "git"],
+    ["cd /x && git add -A && git commit -m 'fix: a; b' && git push -u origin x", "Sent the work and more", "git"],
     ["cd /x\nnpm run build 2>&1 | grep -E 'error|warn' | head -5", "Ran the build", "npm"],
     ["export CI=1; cd a && npx tsc --noEmit -p tsconfig.json 2>&1 | wc -l", "Checked types", "npx"],
     ["git log --oneline | head -3 && git status --short", "Checked changes", "git"],
     ["grep -rn x src | sort | uniq -c | sort -rn", "Searched text", "grep"],
     ["find . -name '*.js' | xargs grep -l x", "Searched for files", "find"],
-    ["mkdir -p a && cp b a/ && ls a", "Made a folder, and more", "mkdir"],
-    ["set -e\nnpm ci\nnpm test", "Ran the tests, and more", "npm"],
+    ["mkdir -p a && cp b a/ && ls a", "Made a folder and more", "mkdir"],
+    ["set -e\nnpm ci\nnpm test", "Ran the tests and more", "npm"],
     ["cat a.js; echo ---; cat b.js", "Read a file", "cat"],
-    ["for f in a b; do cat $f; done; git status", "Checked changes, and more", "git"],
+    ["for f in a b; do cat $f; done; git status", "Checked changes and more", "git"],
     ["sleep 30; tail -5 log", "Read a file", "tail"],
     ["npm test || echo failed", "Ran the tests", "npm"],
 ];
@@ -203,21 +203,21 @@ const REAL = [
 test("chains and pipes are described by their most telling part", () => {
     says(REAL);
     says([
-        ["ls; grep x a", "Searched text, and more", "grep"],
+        ["ls; grep x a", "Searched text and more", "grep"],
         ["grep x a; grep y b", "Searched text", "grep"],
-        ["rg x; find . -type f", "Searched text, and more", "rg"],
-        ["git diff; node a.js", "Ran a script, and more", "node"],
+        ["rg x; find . -type f", "Searched text and more", "rg"],
+        ["git diff; node a.js", "Ran a script and more", "node"],
         ["ls | wc -l", "Listed files", "ls"],
-        ["ls | xargs rm", "Listed files, and more", "ls"],
+        ["ls | xargs rm", "Listed files and more", "ls"],
         ["ls | xargs -n 1 echo", "Listed files", "ls"],
-        ["cat a | python3 b.py", "Read a file, and more", "cat"],
-        ["ls | sed s/a/b/", "Listed files, and more", "ls"],
-        ["echo y | npx jest", "Printed text, and more", "echo"],
+        ["cat a | python3 b.py", "Read a file and more", "cat"],
+        ["ls | sed s/a/b/", "Listed files and more", "ls"],
+        ["echo y | npx jest", "Printed text and more", "echo"],
         ["ls |& grep x", "Listed files", "ls"],
-        ["ls &&\nnpm test", "Ran the tests, and more", "npm"],
-        ["./x.sh; ls", "Listed files, and more", "ls"],
+        ["ls &&\nnpm test", "Ran the tests and more", "npm"],
+        ["./x.sh; ls", "Listed files and more", "ls"],
         ["FOO=\"a b\"; ls", "Listed files", "ls"],
-        ["X=$(ls); git status", "Checked changes, and more", "git"],
+        ["X=$(ls); git status", "Checked changes and more", "git"],
         ["git commit -m \"$(cat <<'EOF'\nfix: a thing; npm test\nEOF\n)\"", "Saved the work", "git"],
         ["echo a; sleep 1", "Printed text", "echo"],
         ["cd a; export B=1; set -x; true", "Ran a command", null],
@@ -230,26 +230,26 @@ test("only what surely ran is claimed", () => {
     says([
         ["cd a && npm test", "Ran the tests", "npm", true],
         ["export A=1 && set -x && true && B=2 && npm test", "Ran the tests", "npm", true],
-        ["npm test && git push", "Ran the tests, and more", "npm"],
-        ["npm test && git push", "Ran the tests, and more", "npm", true],
-        ["grep x a && npm test", "Ran the tests, and more", "npm"],
-        ["grep x a && npm test", "Searched text, and more", "grep", true],
-        ["false && npm test; ls", "Listed files, and more", "ls"],
+        ["npm test && git push", "Ran the tests and more", "npm"],
+        ["npm test && git push", "Ran the tests and more", "npm", true],
+        ["grep x a && npm test", "Ran the tests and more", "npm"],
+        ["grep x a && npm test", "Searched text and more", "grep", true],
+        ["false && npm test; ls", "Listed files and more", "ls"],
         ["false && npm test || true", "Ran a command", null],
-        ["ls || npm test", "Listed files, and more", "ls"],
-        ["ls || cat a && npm test", "Listed files, and more", "ls"],
+        ["ls || npm test", "Listed files and more", "ls"],
+        ["ls || cat a && npm test", "Listed files and more", "ls"],
         ["npm test &", "Ran a command", null],
-        ["npm test & ls", "Listed files, and more", "ls"],
-        ["npm test &\nls", "Listed files, and more", "ls"],
-        ["npm test & # later\n\nls", "Listed files, and more", "ls"],
-        ["cd a && npm test & ls", "Listed files, and more", "ls"],
-        ["npm run dev & sleep 2; tail log", "Started the app, and more", "npm"],
-        ["ls; npm test", "Ran the tests, and more", "npm", true],
-        ["ls\nnpm test", "Ran the tests, and more", "npm", true],
-        ["set -e; ls; npm test", "Ran the tests, and more", "npm"],
-        ["set -e; ls; npm test", "Listed files, and more", "ls", true],
+        ["npm test & ls", "Listed files and more", "ls"],
+        ["npm test &\nls", "Listed files and more", "ls"],
+        ["npm test & # later\n\nls", "Listed files and more", "ls"],
+        ["cd a && npm test & ls", "Listed files and more", "ls"],
+        ["npm run dev & sleep 2; tail log", "Started the app and more", "npm"],
+        ["ls; npm test", "Ran the tests and more", "npm", true],
+        ["ls\nnpm test", "Ran the tests and more", "npm", true],
+        ["set -e; ls; npm test", "Ran the tests and more", "npm"],
+        ["set -e; ls; npm test", "Listed files and more", "ls", true],
         ["set -euo pipefail\ncd a\nnpm test", "Ran the tests", "npm", true],
-        ["set -o errexit; ls; npm test", "Listed files, and more", "ls", true],
+        ["set -o errexit; ls; npm test", "Listed files and more", "ls", true],
         ["exit 0; npm test", "Ran a command", null],
         ["test -f x || exit 0; npm test", "Ran a command", null],
         ["if x; then return; fi; npm test", "Ran a command", null],
@@ -286,6 +286,68 @@ test("forms that claim nothing alone claim nothing inside a chain", () => {
             assert.ok(!CLAIM.test(command), `${JSON.stringify(text)}: ${command}`);
         }
     }
+});
+
+test("after set -e a failed \"a && b\" line does not stop the command", () => {
+    says([
+        ["set -e; test -f no && npm test; echo done", "Printed text and more", "echo"],
+        ["set -e\nls && npm test\nls", "Listed files and more", "ls"],
+        ["set -e; ls; npm test", "Ran the tests and more", "npm"],
+        ["set -e; ls; npm test; echo done", "Listed files and more", "ls", true],
+        ["set -e; npm test; ls", "Ran the tests and more", "npm", true],
+    ]);
+});
+
+test("words that say it worked need the whole command to have worked", () => {
+    says([
+        ["git commit -m x 2>&1 | tail -3", "Tried to save the work", "git"],
+        ["git commit -m x", "Saved the work", "git"],
+        ["git commit -m x", "Tried to save the work", "git", true],
+        ["git commit -m x\n", "Saved the work", "git"],
+        ["cd a && git commit -m x && git status", "Saved the work and more", "git"],
+        ["git commit -m x; git status", "Tried to save the work and more", "git"],
+        ["git push || echo no", "Tried to send the work", "git"],
+        ["git push; echo done", "Tried to send the work", "git"],
+        ["npm ci 2>&1 | tail -3", "Tried to install packages", "npm"],
+        ["npm uninstall x\nls", "Tried to remove packages and more", "npm"],
+        ["pip install x && ls", "Installed packages and more", "pip"],
+        ["npm test 2>&1 | tail -3", "Ran the tests", "npm"],
+        ["npm run build; ls", "Ran the build and more", "npm"],
+    ]);
+});
+
+test("a command ending in grep, rg, find, diff or test may have failed unreported", () => {
+    for (const last of ["grep x f", "rg x", "find . -name a", "diff a b", "test -f x", "[ -f x ]", "ls | grep x", "timeout 5 grep x f"]) {
+        assert.doesNotMatch(commandOf(`ls && npm test && ${last}`).command, CLAIM, last);
+        assert.doesNotMatch(commandOf(`git push && ${last}`).command, CLAIM, last);
+        assert.doesNotMatch(commandOf(`set -e; ls; npm test; ${last}`).command, CLAIM, last);
+    }
+    says([["cd a && npm test && grep x f", "Ran the tests and more", "npm"], ["grep x f", "Searched text", "grep"]]);
+});
+
+test("an unclosed quote or an empty heredoc delimiter is just a command", () => {
+    none(["echo 'abc", "ls; echo \"abc", "npm test \"x", "ls \"$(x", "echo `ls", "echo $'a\\'", "npm test; echo '",
+        "cat <<''\nnpm test\n\n", "cat <<\"\"\nnpm test\n\n"]);
+    says([["ls # don't", "Listed files", "ls"], ["cat <<EOF\nit's\nEOF\nls", "Listed files and more", "ls"],
+        ["echo \"a\n\"; ls \\\n -l", "Listed files", "ls"]]);
+});
+
+test("a helper that runs or writes something adds \"and more\"", () => {
+    says([
+        ["echo $(rm -rf x); ls", "Listed files and more", "ls"],
+        ["echo \"at `date`\"; ls", "Listed files and more", "ls"],
+        ["cd \"$(git rev-parse --show-toplevel)\" && npm test", "Ran the tests and more", "npm"],
+        ["export A=$(x); ls", "Listed files and more", "ls"],
+        ["echo x > f; ls", "Listed files and more", "ls"],
+        ["echo x >> f; ls", "Listed files and more", "ls"],
+        ["ls | sort > f", "Listed files and more", "ls"],
+        ["ls | sed -n 'w out'", "Listed files and more", "ls"],
+        ["ls | sed -n 's/a/b/w out'", "Listed files and more", "ls"],
+        ["echo x > f", "Printed text and more", "echo"],
+        ["echo hi >&2; echo $((1+1)) '$x' 2>/dev/null; cd a 2>&1; ls > /dev/null", "Listed files", "ls"],
+        ["ls | sed -n '1,5p' | grep -w x", "Listed files", "ls"],
+        ["ls $(x)", "Listed files", "ls"],
+    ]);
 });
 
 test("long chains stay quick", () => {

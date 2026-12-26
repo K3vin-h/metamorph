@@ -563,6 +563,8 @@ test("a report that was handed in finishes the reply; one that was refused does 
 test("a command's words are chosen when its outcome is known", () => world(async (w) => {
     const commands = require("../dist/trace/commands.js");
     const real = commands.commandOf;
+    const NOT_RUN = "A command that didn't run";
+    assert.ok(commands.COMMANDS.has(NOT_RUN));
     commands.commandOf = (text, hasFailed) => ({ command: hasFailed ? "Ran a command" : "Ran the tests", program: "npm" });
     try {
         const r = rows(w);
@@ -570,10 +572,15 @@ test("a command's words are chosen when its outcome is known", () => world(async
         w.log(w.main, [r.prompt(0), r.use(1, "q1", bash("ok"), bash("failed"), bash("denied"), bash("unknown"), bash("open")),
             r.result(2, "ok"), r.result(3, "failed", { isError: true }),
             r.result(4, "denied", { isError: true, toolDenialKind: "user-rejected" }),
-            r.result(5, "unknown", { toolUseResult: { interrupted: true } })]);
+            r.result(5, "unknown", { toolUseResult: { interrupted: true } }),
+            ...["Exit code 1\nboom", "Exit code 143\nCommand timed out after 2m 0s", "Command timed out after 2m 0s", "PreToolUse:Bash hook error: no",
+                "<tool_use_error>blocked</tool_use_error>"].flatMap((content, i) => [r.use(10 + i, `q${i + 2}`, bash(`e${i}`)),
+                r.at(20 + i, f.toolResult(`e${i}`, content, { isError: true }))])]);
         const s = checked(await w.snapshot({ now: LATER() }));
         assert.deepStrictEqual(stepsOf(s).filter((x) => x.tool).map((x) => [x.outcome, x.command]), [["ok", "Ran the tests"],
-            ["failed", "Ran a command"], ["denied", "Ran the tests"], ["unknown", "Ran a command"], ["unknown", "Ran a command"]]);
+            ["failed", NOT_RUN], ["denied", NOT_RUN], ["unknown", "Ran a command"], ["unknown", "Ran a command"],
+            ["failed", "Ran a command"], ["failed", "Ran a command"], ["failed", "Ran a command"], ["failed", NOT_RUN], ["failed", NOT_RUN]]);
+        assert.deepStrictEqual(stepsOf(s).filter((x) => x.command === NOT_RUN).map((x) => x.program), [null, null, null, null]);
     }
     finally {
         commands.commandOf = real;
