@@ -326,14 +326,19 @@
     }
     const overlap = (stretches, from, to) => total(stretches.map(([a, b]) => Math.max(0, Math.min(b, to) - Math.max(a, from))));
 
+    // A wait is only called idle when no shown agent has unknown time in it.
     function waitsOf(flame, end) {
+        const unknown = flame.agents.flatMap((a) => (a.segments || []).filter((s) => s.doing === "unknown"));
         const you = (flame.waitingForYou || []).map((w) => [w.start, w.start + w.ms]);
         const waits = [];
         let from = 0;
         for (const [a, b] of [...atWork(flame.agents), [end, end]]) {
             const to = Math.min(a, end);
-            if (to - from > WAIT_MS)
-                waits.push({ start: from, ms: to - from, what: overlap(you, from, to) * 2 > to - from ? "waiting for you" : "nobody worked" });
+            if (to - from > WAIT_MS) {
+                const isUnknown = unknown.some((s) => s.start < to && s.start + s.ms > from);
+                const what = overlap(you, from, to) * 2 > to - from ? "waiting for you" : isUnknown ? "unknown" : "nobody worked";
+                waits.push({ start: from, ms: to - from, what });
+            }
             from = Math.max(from, b);
         }
         return waits;

@@ -508,3 +508,19 @@ test("marks stay round and never stand in a wait", () => {
         });
     }
 });
+
+test("a wait says unknown only when a shown agent has unknown time in it", () => {
+    const what = (list, o = {}) => {
+        const s = session(list, o);
+        return inOrder(s.flame, s.overview, { width: 400, smallest: 2, gap: 20 }).waits.map((w) => w.what);
+    };
+    const idle = { segments: [model(0, 1000), model(121000, 1000)] };
+    // Two prompts 120 s apart with no reply between them.
+    assert.deepStrictEqual(what([{ segments: [seg("unknown", 0, 120000), model(120000, 1000)] }]), ["unknown"]);
+    assert.deepStrictEqual(what([idle]), ["nobody worked"]);
+    assert.deepStrictEqual(what([idle], { hidden: 1 }), ["nobody worked"]);
+    assert.deepStrictEqual(what([idle, worker(1, 0, { segments: null })]), ["nobody worked"], "an agent without times has no stretch");
+    assert.deepStrictEqual(what([idle, worker(1, 0, { segments: [seg("unknown", 500000, 1000)] })]), ["nobody worked", "unknown"], "only the wait that holds it");
+    assert.deepStrictEqual(what([idle, worker(1, 0, { segments: [seg("unknown", 60000, 1000)] })]), ["unknown"]);
+    assert.deepStrictEqual(what([{ segments: [model(0, 1000), seg("unknown", 1000, 1000), model(301000, 1000)] }], { forYou: [{ start: 2000, ms: 299000 }] }), ["waiting for you"]);
+});

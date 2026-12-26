@@ -629,7 +629,7 @@ barOf(line, agentId, segment) -> Bar | null          // the bar that holds this 
 - **Rows:** one per agent, in row order. Never folded. `state` as in Block; no bars for `"none"` and `"unknown"`. `depth` null is drawn like 1.
 - **`end`:** the largest `start + ms` of all segments of all agents, waiting and unknown ones too; 0 without any. Fixed before the waits are looked for.
 - **Waits:** every stretch of more than 60,000 ms between 0 and `end` when no shown agent was at work. `what` is `"waiting for you"` when
-  `flame.waitingForYou` covers more than half of it, else `"nobody worked"`. Each is `gap` wide, but all of them together at most half the width.
+  `flame.waitingForYou` covers more than half of it; else `"unknown"` when a shown agent has an `unknown` stretch in it; else `"nobody worked"`. Each is `gap` wide, but all of them together at most half the width.
 - **Scale:** `width` minus the gaps, divided by `end` minus the waits. Positions are in units of `width` (pixels or columns), with fractions.
   Rounding is the view's. When the waits are all there is, they share the whole width. `end` 0: every position and time is 0, and no axis is drawn.
 - **Lanes:** a call takes the lowest lane, 0 to 3, that is free at its start; none free: lane 3. "model" is in lane 0. Only "model" and "tool"
@@ -985,8 +985,8 @@ Also exported, for the views: `status`, `info`, `turn`, `barLine`, `atWork`, `ti
 that was open is looked for by what it is, never by its number alone. Used by the page, the pane's program and New terminal.
 
 1. The same `revision` on both sides: nothing changes.
-2. **What makes two things the same:** an agent: its first time on the clock (`startedAt` + `start`) and `agentType`. A step: agent, time on the clock, `type`, `tool`
-   and `command`. A segment: agent, time on the clock, `doing` and `tool`. Of several equal ones, the one at the same place among them.
+2. **What makes two things the same:** an agent: its first time on the clock (`startedAt` + `start`) and `agentType`. A step: agent, time on the clock, `type` and `tool` (not `command`:
+   its words may change with the result). A segment: agent, time on the clock, `doing` and `tool`. Of several equal ones, the one at the same place among them.
 3. The same number is tried first, then the others. `agent`, `step`, the ids inside `part` and the segment in a Bar's key are changed to the new numbers.
 4. **Not found, or without a time and no longer equal at the same number:** the State goes up to the nearest level that exists (`step` 0, `part` `""`, then
    `agent` null), and `isGone` is true. A block or box the view can't find any more is treated the same way.
@@ -1026,7 +1026,7 @@ that was open is looked for by what it is, never by its number alone. Used by th
 | AskUserQuestion, ExitPlanMode | `Asked you a question`, `Showed you its plan` |
 | all other tools | `Used <tool label>` |
 
-Then `, failed` for `failed`, `, not allowed` for `denied`. An unknown outcome adds nothing.
+Then `, failed` for `failed`, `, not allowed` for `denied`: `Ran the tests and more, failed`. An unknown outcome adds nothing.
 
 ### The sentences under an open step
 
@@ -1039,22 +1039,26 @@ Let `s` be the step and `a` its agent. **At most two are shown: the first two th
 | 1 | `It was not allowed, so it did not run.` | `outcome` is `denied` |
 | 2 | `It is still running.` | `end` is `running` |
 | 3 | `It went on in the background. That time isn't measured.` | `background`, and not a `subagent` step |
-| 4 | `Its result isn't in the log, so its length is a guess.` / `Its result isn't in the log, so its length is unknown.` | a call with `end` `guessed` / a call with `ms` null, a `start`, and not a hidden agent |
+| 4 | `Its length is a guess.` (`Its result isn't known, so its length is a guess.` when `outcome` is `unknown`) / `How long it took is unknown.` | a call with `end` `guessed` / a call with `ms` null, a `start`, not denied and not a hidden agent |
 | 5 | `It tried again in step 7, which failed too.` / `…, which passed.` / `…, result unknown.` | one check with `ok` false, and a later step of `a` has a check with the same `same`; the first such step's `ok` is false / true / null |
-| 6 | `It did not try again.` | one check with `ok` false, and there is no such step |
+| 6 | `It did not try again.` (running agent: `It has not tried again yet.`) | one check with `ok` false, no such step, and no later denied call of the same tool (it holds no check, so it may have been the try) |
 | 7 | `Passed after 2 failed tries.` (`1 failed try`) | one check with `ok` true, and the steps with the same `same` directly before it have `ok` false; count back until one is not false |
-| 8 | `Passed the first time.` | one check with `ok` true, and no earlier step has the same `same` |
+| 8 | `Passed the first time main ran it.` | one check with `ok` true, and no earlier step of `a` has the same `same` |
 | 9 | `The result of this check is unknown.` | one check with `ok` null, and 2 to 4 don't apply |
 | 10 | `The next Bash call was step 7.` then ` It failed too.` / ` It worked.` / ` It was not allowed.` / nothing | `outcome` is `failed`, no checks, and a later step has the same `tool`: its outcome is failed / ok / denied / unknown |
-| 11 | `No other Bash call came after it.` | the same, and there is none |
-| 12 | `Explore 2 worked for 8 min, with no failed calls.` / `…, with 2 failed calls.` / `How long Explore 2 worked is unknown.` | a `subagent` step whose `agent` is shown. The time is `amount(its time)`. Its `failed` unknown: end after the time |
-| 13 | `This was the longest step of main.` | `s` is timed, `a` has 3 or more timed steps, and every other is shorter |
-| 14 | `That is 3.1 times as long as its usual Bash step.` (`usual reply` for a reply) | 13 doesn't apply; `s` is timed and at least 5,000 ms; 3 or more other timed steps have the same `tool` (or are replies); their median is above 0, and `ms` is 1.5 times it or more. The median of an even number is the lower middle one. One decimal |
-| 15 | `This file was edited 3 times, in steps 14, 16 and 20.` (or `read`) | exactly one entry in `files`, and 2 or more steps of `a` have the same `file` and `action`. More than 6 steps: the first 6, then `and 4 more` |
+| 11 | `No other Bash call came after it.` (running agent: `No other Bash call has come after it yet.`) | the same, and there is none |
+| 12 | `Explore 2 worked for 8 min, with no failed calls.` / `…, with 1 failed call and 2 API errors.` / `How long Explore 2 worked is unknown.` Running: `Explore 2 has worked for 8 min so far, …`. A tool with `missing`: `no failed calls that are known` | a `subagent` step whose `agent` is shown. The time is `amount(its time)`. Failed calls are the `errors` with a `tool`, API errors the others. `errors` null: end after the time |
+| 13 | `This was the longest step of main.` (running agent: `This is the longest step of main so far.`) | `s` is timed and exact, `a` has 3 or more timed steps, every other one is exact and shorter |
+| 14 | `That is 3.1 times as long as its usual Bash step.` (`usual reply` for a reply) | 13 doesn't apply; `s` is timed, exact and at least 5,000 ms; 3 or more other timed steps have the same `tool` (or are replies), all of them exact; their median is above 0, and `ms` is 1.5 times it or more. The median of an even number is the lower middle one. One decimal |
+| 15 | `main edited this file 3 times, in steps 14, 16 and 20.` (or `read`) | exactly one entry in `files`, and 2 or more steps of `a` have the same `file` and `action`. More than 6 steps: the first 6, then `and 4 more`. It counts this agent's steps only, so it names it |
 | 16 | `29 steps followed.` (`1 step`) | `type` is `prompt`: steps after it, before the next prompt; not when 0 |
-| 17 | `Nothing unusual about this one.` | none of the above |
+| 17 | `It failed.` (a failed call or an API error) / `A check in it failed.` / `When this happened isn't known.` (a reply or call with no `ms` and no `start`) / `Nothing unusual about this one.` | none of the above, the first that fits |
 
-Each has a test for when it appears and one for when it must not. Nothing here comes from a model.
+**Exact** means: `ms` is known, `end` is not `guessed` or `running`, and the step did not go to the background. Steps that
+could have a length (to compare with) are calls, replies and API errors, but not waiting or denied calls.
+
+Each has a test for when it appears and one for when it must not. Nothing here comes from a model. **No sentence says more
+than is known:** what may still change says `yet` or `so far`, and what is unknown is said as unknown.
 
 **`bits`,** only what applies: `at 52 min`; `with npm` (program); `lines +24 −3`; `lines 120` (read); `context 63k` (of the step's request).
 **`links`:** `Open <name>` for a shown agent it started; `Step 9, same file` for the next step with the same file, else the first other one;
@@ -1070,10 +1074,10 @@ Each has a test for when it appears and one for when it must not. Nothing here c
 | A shared block | its label; `Pick one to see what it did.` | work, tool calls, failed | its agents, the same way |
 | An agent | name; `Sonnet 5.6. Started by main at 44 min.` (left out when unknown; main: `Opus 5.6. Started 7 agents.`) | `worked`, `tool calls`, `failed`, `new tokens` (input + cache write + output) | the six parts with one line each |
 | Tools | `Tools`; `Used by main.` | `calls`, `in tools`, `failed` | model, then each tool; bar = share of `time.work`; `4 calls, 5 min`; its first step |
-| Context | `Context`; `How much main had in mind at each request.` | `at the end`, `requests` | the line of `contexts`; then Read from cache, Written to cache, Written by the model, New input, in tokens |
+| Context | `Context`; `How much main had in mind at each request.` | `at the end` (running agent: `at the last request`), `requests` | the line of `contexts`; then Read from cache, Written to cache, Written by the model, New input, in tokens |
 | Files | `Files`; `Used by main.` | how many `files` | `file 3`; `read twice, edited once`; `first in step 14`; that step |
 | Skills | `Skills`; `Used by main.` | `skills used` | name; `3 times`; `first in step 2`; that step |
-| Errors | `Errors`; `Calls of main that failed.` | `failed` (calls), `of all calls` (percent; left out with no calls) | `Step 9`; `Bash failed` or `API error`; `at 52 min`; that step |
+| Errors | `Errors`; `Calls of main that failed.` (with an API error: `Failed calls and API errors of main.`) | `failed` (calls), `of all calls` (percent; left out with no calls) | `Step 9`; `Bash failed` or `API error`; `at 52 min`; that step |
 | Checks | `Checks`; `Tests, builds and lint runs by main.` | `passed`, `failed`, `result unknown` when above 0 | `Step 9`; `test failed`; `at 52 min`; that step |
 | Flame, nothing chosen | `Flame graph`; `Where the time went. Wider means longer.` (tokens: `Where the tokens went. Wider means more.`) | time: `of work`, `of clock time`, `waiting for you`, and `unknown` when above 0. Tokens: new tokens, `read from cache` | the root's children, then its `tools` (`all agents`; `all/Bash`); `15 min, 11%`; that box |
 | A box in Flame | its label; one sentence, below | its amount, `of all work` (percent), `tool calls` or `replies`, `failed` | an agent or group: its parts and members. A tool or model: its steps, largest `own` first; bar = `own`; `1.3 min, failed`; that step. With steps of several agents the label is `Explore 2, step 5` |
@@ -1081,10 +1085,10 @@ Each has a test for when it appears and one for when it must not. Nothing here c
 | A bar in Timeline | `tester, 8 min of Bash`; `At the same time: main.` / `4 other agents.` (more than 3) / `nobody else.` | none | its steps: `didOf`; `spent(ms)`; that step. `ms` is the bar's length |
 | Steps | `Steps of main`; `29 steps, none failed.` / `29 steps, 2 failed.` | none | every step: number, `didOf`, `spent(ms)` or nothing when null |
 
-- **Part lines:** Tools `17 calls, mostly Bash`; Context `118k tokens at the end`; Files `6 files`; Skills up to three names, then `and 2
+- **Part lines:** Tools `17 calls, mostly Bash` (more than half; else `most often Bash`; on a tie the count alone); Context `118k tokens at the end` (running agent: `at the last request`); Files `6 files`; Skills up to three names, then `and 2
   more`; Errors `2 calls failed`; Checks `3 of 5 passed`. Nothing: `none`. null: `unknown`.
 - **Box sentences:** "model": `Thinking, writing and waiting for the answer. This includes network delays and retries.` A tool: `Time <label>
-  spent in Bash. This may include waiting for your permission.` A group: `6 agents of the same type.` `small`: `Too small to show one by one.`
+  spent in Bash. This may include waiting for your permission.` A group: `6 agents of the same type.` (`3 custom agents.` for unnamed custom agents, whose types may differ.) `small`: `Too small to show one by one.`
 - **Bar words:** thinking for "model", the tool's label, `several tools` when they differ, `thinking and tools` for "both".
 - **More than 8 rows** (all but the list of agents and Steps). Rows that all belong to one agent: the first 8, then `12 more in Steps.`, which opens that agent's
   Steps. **Rows of several agents** (a group, a `small` box, `all/Bash`): 8 at a time in place, with `Next 8 of 23` and `Previous 8`, which change only
@@ -1100,6 +1104,17 @@ Each has a test for when it appears and one for when it must not. Nothing here c
 ---
 
 ---
+
+**Further wording,** where the plain form could be false:
+
+- main's sentence says `Started at least 7 agents.` when an agent is hidden or has no known parent.
+- Steps: `29 steps, none known to have failed.` when a call's result is unknown and none failed.
+- Timeline: `5 s is unknown.` follows the sentence when `time.unknown` is above 0.
+- A bar: `At the same time:` is worked out from the bar's own segments, not the span of a joined bar. `unknown.`, or
+  `main. Others unknown.`, only when a shown agent has an unknown stretch then. With nobody seen, and an agent hidden or
+  without known times: `no other agent seen.`
+- `29 steps have followed so far.` after the last prompt of a running agent.
+- While Play runs with nobody seen: `nobody at work` only when nothing is unknown or hidden, else `no agent seen at work`.
 
 ## Excluded agents: copied text
 

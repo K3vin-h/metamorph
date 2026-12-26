@@ -140,26 +140,32 @@
         return did + (step.outcome === "failed" ? ", failed" : step.outcome === "denied" ? ", not allowed" : "");
     }
 
-    const timed = (s) => s.ms !== null && !WAITING.includes(s.tool);
+    // Steps whose length can be compared, and whether it is known well enough to do so.
+    const comparable = (s) => !WAITING.includes(s.tool) && s.outcome !== "denied" && (s.outcome !== null || s.type === "reply" || s.type === "error");
+    const exact = (s) => s.ms !== null && s.end !== "guessed" && s.end !== "running" && !s.background;
     const sameCheck = (same) => (s) => s.checks.some((c) => c.same === same);
 
     // Sentences 5 to 9: only for a step with exactly one check.
-    function checkWords(s, before, after) {
+    function checkWords(s, before, after, name, isRunning) {
         if (s.checks.length !== 1)
             return null;
         const { same, ok } = s.checks[0];
         const okOf = (step) => step.checks.find((c) => c.same === same).ok;
         if (ok === false) {
             const next = after.find(sameCheck(same));
-            if (!next)
-                return "It did not try again.";
+            if (!next) {
+                // A call that was not allowed holds no check: it may have been the next try.
+                if (after.some((o) => o.outcome === "denied" && o.tool === s.tool))
+                    return null;
+                return isRunning ? "It has not tried again yet." : "It did not try again.";
+            }
             const then = okOf(next) === false ? "which failed too" : okOf(next) === true ? "which passed" : "result unknown";
             return `It tried again in step ${next.n}, ${then}.`;
         }
         if (ok === true) {
             const earlier = before.filter(sameCheck(same)).reverse();
             if (!earlier.length)
-                return "Passed the first time.";
+                return `Passed the first time ${name} ran it.`;
             const stop = earlier.findIndex((step) => okOf(step) !== false);
             const failed = stop < 0 ? earlier.length : stop;
             return failed ? `Passed after ${failed} failed ${plural(failed, "try")}.` : null;
@@ -174,28 +180,38 @@
             return null;
         if (timeOf(row) === UNKNOWN)
             return `How long ${row.name} worked is unknown.`;
-        const failed = failedOf(row);
-        const how = failed === null ? "" : `, with ${failed ? many(failed, "failed call") : "no failed calls"}`;
-        return `${row.name} worked for ${timeOf(row)}${how}.`;
+        let how = "";
+        if (row.errors) {
+            const calls = row.errors.filter((e) => e.tool !== null).length;
+            const api = row.errors.length - calls;
+            const isShort = (row.tools || []).some((t) => t.missing); // a call without a result may have failed
+            how = `, with ${calls ? many(calls, "failed call") : `no failed calls${isShort ? " that are known" : ""}`}`
+                + (api ? ` and ${many(api, "API error")}` : "");
+        }
+        return row.status === "running" ? `${row.name} has worked for ${timeOf(row)} so far${how}.`
+            : `${row.name} worked for ${timeOf(row)}${how}.`;
     }
 
-    function lengthWords(s, steps, name) {
-        if (!timed(s))
+    function lengthWords(s, steps, name, isRunning) {
+        if (!comparable(s) || !exact(s))
             return null;
-        const others = steps.filter((o) => o !== s && timed(o));
-        if (others.length >= 2 && others.every((o) => o.ms < s.ms))
-            return `This was the longest step of ${name}.`;
+        const others = steps.filter((o) => o !== s && comparable(o));
+        if (others.length >= 2 && others.every((o) => exact(o) && o.ms < s.ms))
+            return isRunning ? `This is the longest step of ${name} so far.` : `This was the longest step of ${name}.`;
         const isReply = s.type === "reply";
         if (s.ms < 5000 || (!isReply && !s.tool))
             return null;
-        const peers = others.filter((o) => isReply ? o.type === "reply" : o.tool === s.tool).map((o) => o.ms).sort((a, b) => a - b);
+        const alike = others.filter((o) => isReply ? o.type === "reply" : o.tool === s.tool);
+        if (alike.length < 3 || !alike.every(exact))
+            return null;
+        const peers = alike.map((o) => o.ms).sort((a, b) => a - b);
         const median = peers[Math.floor((peers.length - 1) / 2)];
-        if (peers.length < 3 || !median || s.ms < 1.5 * median)
+        if (!median || s.ms < 1.5 * median)
             return null;
         return `That is ${(s.ms / median).toFixed(1)} times as long as its usual ${isReply ? "reply" : `${s.tool} step`}.`;
     }
 
-    function fileWords(s, steps) {
+    function fileWords(s, steps, name) {
         if (s.files.length !== 1)
             return null;
         const { file, action } = s.files[0];
@@ -203,7 +219,8 @@
         if (uses.length < 2)
             return null;
         const where = uses.length > 6 ? `${uses.slice(0, 6).join(", ")} and ${uses.length - 6} more` : andList(uses);
-        return `This file was ${action === "edited" ? "edited" : "read"} ${uses.length} times, in steps ${where}.`;
+        // Only this agent's steps are counted: others may have used the file too.
+        return `${name} ${action === "edited" ? "edited" : "read"} this file ${uses.length} times, in steps ${where}.`;
     }
 
     function meaning(trace, n, overview) {
@@ -215,6 +232,8 @@
         const before = steps.slice(0, i);
         const after = steps.slice(i + 1);
         const isCall = s.outcome !== null;
+        const name = nameOf(overview, trace.agent);
+        const isRunning = (rowOf(overview, trace.agent) || {}).status === "running";
         const said = [];
         if (s.outcome === "denied")
             said.push("It was not allowed, so it did not run.");
@@ -223,25 +242,31 @@
         if (s.background && s.type !== "subagent")
             said.push("It went on in the background. That time isn't measured.");
         if (isCall && s.end === "guessed")
-            said.push("Its result isn't in the log, so its length is a guess.");
+            said.push(s.outcome === "unknown" ? "Its result isn't known, so its length is a guess." : "Its length is a guess.");
         else if (isCall && s.ms === null && s.start !== null && s.agent !== "hidden" && s.outcome !== "denied")
-            said.push("Its result isn't in the log, so its length is unknown.");
-        said.push(checkWords(s, before, after));
+            said.push("How long it took is unknown.");
+        said.push(checkWords(s, before, after, name, isRunning));
         if (s.outcome === "failed" && !s.checks.length) {
             const next = after.find((o) => o.tool === s.tool);
             const then = next && { failed: " It failed too.", ok: " It worked.", denied: " It was not allowed." }[next.outcome];
-            said.push(next ? `The next ${s.tool} call was step ${next.n}.${then || ""}` : `No other ${s.tool} call came after it.`);
+            said.push(next ? `The next ${s.tool} call was step ${next.n}.${then || ""}`
+                : isRunning ? `No other ${s.tool} call has come after it yet.` : `No other ${s.tool} call came after it.`);
         }
-        said.push(startedWords(s, overview), lengthWords(s, steps, nameOf(overview, trace.agent)), fileWords(s, steps));
+        said.push(startedWords(s, overview), lengthWords(s, steps, name, isRunning), fileWords(s, steps, name));
         if (s.type === "prompt") {
             const end = after.findIndex((o) => o.type === "prompt");
             const followed = end < 0 ? after.length : end;
+            const isOpen = isRunning && end < 0;
             if (followed)
-                said.push(`${many(followed, "step")} followed.`);
+                said.push(isOpen ? `${many(followed, "step")} ${followed === 1 ? "has" : "have"} followed so far.` : `${many(followed, "step")} followed.`);
         }
         const shown = said.filter(Boolean).slice(0, 2);
         if (shown.length)
             return shown;
+        if (isFailed(s))
+            return ["It failed."];
+        if (s.checks.some((c) => c.ok === false))
+            return ["A check in it failed."];
         const isUntimed = s.ms === null && s.start === null && s.agent !== "hidden" && (s.type === "reply" || isCall);
         return [isUntimed ? "When this happened isn't known." : "Nothing unusual about this one."];
     }
@@ -288,6 +313,16 @@
 
     // ---- the six parts of one agent ----
 
+    // A running agent has no end yet.
+    const atEnd = (row) => row.status === "running" ? "at the last request" : "at the end";
+    // "mostly" is more than half; a tie has no first.
+    function mostly(list, calls) {
+        const most = list.reduce((best, t) => !best || t.calls > best.calls ? t : best, null);
+        if (most.calls * 2 > calls)
+            return `, mostly ${most.tool}`;
+        return list.filter((t) => t.calls === most.calls).length === 1 ? `, most often ${most.tool}` : "";
+    }
+
     // [the words, the short form for where those don't fit]
     function partLine(name, row) {
         const both = (long, brief = long) => [long, brief];
@@ -295,15 +330,14 @@
             if (row.requests === 0)
                 return both("none");
             return row.context === null ? both(UNKNOWN)
-                : both(`${short(row.context)} ${token(row.context)} at the end`, short(row.context));
+                : both(`${short(row.context)} ${token(row.context)} ${atEnd(row)}`, short(row.context));
         }
         const list = { Tools: row.tools, Files: row.files, Skills: row.skills, Errors: row.errors, Checks: row.checks }[name];
         if (!list)
             return both(UNKNOWN);
         if (name === "Tools") {
             const calls = callsOf(row);
-            const most = list.reduce((best, t) => !best || t.calls > best.calls ? t : best, null);
-            return calls ? both(`${many(calls, "call")}, mostly ${most.tool}`, many(calls, "call")) : both("none");
+            return calls ? both(`${many(calls, "call")}${mostly(list, calls)}`, many(calls, "call")) : both("none");
         }
         if (!list.length)
             return both("none");
@@ -391,8 +425,10 @@
             said.push(`${modelWords(row.model)}.`);
         if (row.id === "main") {
             const started = overview.agents.filter((a) => a.parentId === "main").length;
+            // Hidden agents, and agents whose parent isn't known, may be main's too.
+            const isMore = overview.hidden > 0 || overview.agents.some((a) => a.id !== "main" && !a.parentId);
             if (started)
-                said.push(`Started ${many(started, "agent")}.`);
+                said.push(`Started ${isMore ? "at least " : ""}${many(started, "agent")}.`);
         }
         else if (rowOf(overview, row.parentId)) {
             const when = row.start === null ? "" : ` at ${at(row.start)}`;
@@ -490,7 +526,7 @@
             // The line of growth is drawn by the view, from row.contexts.
             const counts = [["cacheRead", "Read from cache"], ["cacheWrite", "Written to cache"], ["output", "Written by the model"], ["input", "New input"]];
             return [`How much ${row.name} had in mind at each request.`,
-                [num(short(row.context), "at the end"), num(short(row.requests), "requests")],
+                [num(short(row.context), atEnd(row)), num(short(row.requests), "requests")],
                 counts.map(([key, label]) => infoRow(key, label, { end: row.tokens ? `${short(row.tokens[key])} ${token(row.tokens[key])}` : UNKNOWN })), ""];
         }
         if (state.part === "Files") {
@@ -517,7 +553,8 @@
             const nums = [num(short(failed), "failed")];
             if (calls && failed !== null)
                 nums.push(num(percent(failed / calls), "of all calls"));
-            return [`Calls of ${row.name} that failed.`, nums, errors.map((e) => infoRow(`${row.id}/${e.n}`, `Step ${e.n}`, {
+            const sentence = errors.some((e) => e.tool === null) ? `Failed calls and API errors of ${row.name}.` : `Calls of ${row.name} that failed.`;
+            return [sentence, nums, errors.map((e) => infoRow(`${row.id}/${e.n}`, `Step ${e.n}`, {
                 text: e.tool === null ? "API error" : `${e.tool} failed`, end: when(e.start), tone: "bad", go: toStep(e.n),
             })), ""];
         }
@@ -593,8 +630,9 @@
             return "Thinking, writing and waiting for the answer. This includes network delays and retries.";
         if (box.kind === "tool")
             return `Time ${owner} spent in ${box.label}. This may include waiting for your permission.`;
+        // Custom agents without a shown name may be of different types.
         if (box.kind === "group")
-            return `${box.agents.length} agents of the same type.`;
+            return box.label.startsWith("custom agent ") ? `${box.agents.length} custom agents.` : `${box.agents.length} agents of the same type.`;
         if (box.kind === "small")
             return "Too small to show one by one.";
         if (box.kind === "agent")
@@ -668,7 +706,9 @@
     // The line below the graph while Play runs.
     function atWork(ms, ids, overview) {
         const who = ids.length > 2 ? `${ids.length} agents at work` : ids.map((id) => nameOf(overview, id)).join(", ");
-        return `${at(ms)}: ${who || "nobody at work"}`;
+        const { time, agents } = overview;
+        const isUnsure = overview.hidden > 0 || time.unknown > 0 || time.missing || agents.some((a) => !a.time);
+        return `${at(ms)}: ${who || (isUnsure ? "no agent seen at work" : "nobody at work")}`;
     }
 
     function timelineDetails({ flame, overview, trace, line }, state) {
@@ -681,12 +721,22 @@
             const sentence = clock === UNKNOWN
                 ? `How long the agents worked is unknown.${waited ? ` They waited ${waited} for you.` : ""}`
                 : `Agents worked for ${clock}${waited ? ` and waited ${waited} for you` : ""}.`;
-            return details("Timeline", sentence, {});
+            return details("Timeline", time.unknown > 0 ? `${sentence} ${spent(time.unknown)} is unknown.` : sentence, {});
         }
         const id = found[1];
-        const others = flameApi().othersAt(flame, id, bar.start, bar.ms);
-        const who = others.length > 3 ? `${others.length} other agents` : andList(others.map((o) => nameOf(overview, o))) || "nobody else";
         const segments = flame.agents.find((a) => a.id === id).segments;
+        // By the bar's own stretches: a bar joined over a wait spans time when it did nothing.
+        const own = bar.segments.map((i) => segments[i]);
+        const atOnce = new Set(own.flatMap((s) => flameApi().othersAt(flame, id, s.start, s.ms)));
+        const others = overview.agents.map((a) => a.id).filter((o) => atOnce.has(o));
+        // "unknown" only for an unknown stretch during the bar. A hidden agent, or one without times, has no stretch
+        // to point at: then only what was seen is said.
+        const rest = flame.agents.filter((a) => a.id !== id && !atOnce.has(a.id));
+        const isUnknown = rest.some((a) => (a.segments || []).some((u) => u.doing === "unknown"
+            && own.some((s) => u.start < s.start + Math.max(s.ms, 1) && u.start + u.ms > s.start)));
+        const isUnseen = overview.hidden > 0 || overview.agents.some((a) => a.id !== id && !a.time) || rest.some((a) => !a.segments);
+        const names = others.length > 3 ? `${others.length} other agents` : andList(others.map((o) => nameOf(overview, o)));
+        const who = isUnknown ? (names ? `${names}. Others unknown` : UNKNOWN) : names || (isUnseen ? "no other agent seen" : "nobody else");
         const rows = bar.steps.map((n) => {
             const step = trace && trace.agent === id && (trace.steps || []).find((s) => s.n === n);
             const ms = step ? step.ms : total(segments.filter((s) => s.n === n).map((s) => s.ms));
@@ -722,10 +772,12 @@
         if (!trace.steps)
             return details(title, "Its steps are unknown.", { back });
         const failed = trace.steps.filter(isFailed).length;
+        // A call whose result isn't known may have failed.
+        const none = trace.steps.some((s) => s.outcome === "unknown") ? "none known to have failed" : "none failed";
         const rows = trace.steps.filter((s) => state.only !== "failed" || isFailed(s)).map((s) => stepRow(s.n, {
             text: didOf(s, overview, id), end: lengthWords(s.tool, s.ms), tone: isFailed(s) ? "bad" : "plain",
         }));
-        return details(title, `${many(trace.steps.length, "step")}, ${failed ? `${failed} failed` : "none failed"}.`, { rows, back });
+        return details(title, `${many(trace.steps.length, "step")}, ${failed ? `${failed} failed` : none}.`, { rows, back });
     }
 
     function detailsOf(data, state) {
@@ -809,7 +861,7 @@
             if (state.step) {
                 // Both traces must be the ones of this agent.
                 const steps = (side, id) => (side.trace && side.trace.agent === id && side.trace.steps || [])
-                    .map((s) => [s.n, onClock(side, s.start), s.type, s.tool, s.command]);
+                    .map((s) => [s.n, onClock(side, s.start), s.type, s.tool]);
                 const n = match(steps(old, state.agent || "main"), steps(fresh, to), state.step);
                 if (n === null)
                     lost({ step: 0 });
