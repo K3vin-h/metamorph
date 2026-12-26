@@ -44,9 +44,12 @@ The data folder is `CLAUDE_PLUGIN_DATA`, for an installed Claude Code plugin typ
 | `config.jsonc` | Settings |
 | `data/analysis.json` | Written by version 1; `improve-review` and `improve-approve` find a suggestion's target in it |
 | `data/hook-errors.log` | Error log |
+| `data/limits/<session-id>.json` | The deny and ask rules about files, and the added folders, of a session that the `/metamorph` pane showed. One per session, mode 0600, never cleaned up |
 | `data/patch-*.json` | Model-written patches |
 | `suggestions/` | Pending records and reviewed diffs |
 | `backups/` | Pre-edit file copies and `manifest.json` |
+
+`dist/chip/session.js` writes the files in `data/limits/` (through `saveLiveRules` in `dist/trace/limits.js`). They let New terminal and `trace` follow rules that only the running session knows. You can delete them, but then rules set on the command line, and folders added during a session, are no longer known for that session: New terminal and `trace` may then show what they hid. Where your organization sets rules in a way metamorph can't read, such a session is hidden again. An open pane writes the file of its session again.
 
 metamorph writes to agent (`.md`) and skill (`SKILL.md`) files only, after approval and only where settings allow. It never edits CLAUDE.md, settings or hook files, whatever the settings say. The one exception is rollback, which puts back a CLAUDE.md that version 1 changed.
 

@@ -20,7 +20,11 @@ Going back to version 1 after deleting these files loses its history.
 
 - Session trace with four views (Agents, Flame graph, Timeline, Steps) in the `/metamorph` pane, a separate terminal and a local web page (`node dist/index.js trace <session-id | path> [--port N]`). `/metamorph demo` shows made-up data.
 - Facts only: no text from a log is shown. Your Claude Code permission rules and `trace.exclude` are followed; `trace` stores nothing. See [docs/privacy-model.md](docs/privacy-model.md#session-trace).
-- Every subagent has its own steps, and commands are described in fixed words.
+- Every subagent has its own steps, and commands are described in fixed words. A command that only looks, such as `git stash list` or `git add -n`, is not said to have changed anything.
+- "failed" counts failed tool calls; API errors are counted and named on their own.
+- An agent that waits for a long command still shows as running.
+- A log must be allowed under every name: as given, as named below the Claude folder, and its real path. A session with damaged saved rules is not shown until `/metamorph` in it saves them again, and excluding `plugin:reviewer` also hides an agent logged as `reviewer`.
+- After `/clear` or `/resume` the pane shows the new session. Long names are cut in front of their number.
 - The names of your own agents and skills are shown; `trace.names: false` turns them off.
 - A filter for log text (`dist/trace/safeText.js`), parked: it has not passed its attack test, and nothing uses it. See [docs/contracts.md](docs/contracts.md#known-limits-of-the-filter).
 
