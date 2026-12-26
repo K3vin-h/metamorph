@@ -27,7 +27,7 @@ Without a name an agent is "custom agent" and a skill "name not shown". This hap
 
 ### Hidden agents
 
-An agent is hidden when `trace.exclude` covers it (**excluded**) or your permission rules deny its log (**denied**). Its log is not opened and it has no row, block, name, time or number. While any agent is excluded, agents of an unknown type, agents whose parent can't be found, and agents an excluded agent started are excluded too.
+An agent is hidden when `trace.exclude` covers it (**excluded**) or your permission rules deny its log (**denied**). Its log is not opened and it has no row, block, name, time or number. Its info file (`agent-<id>.meta.json`), which can hold a task description, is still read, for its type and place only: they decide what else is hidden. A `Read` rule on `agent-<id>.*` stops that too. While any agent is excluded, agents of an unknown type, agents whose parent can't be found, and agents an excluded agent started are excluded too.
 
 What a hidden agent still tells:
 
@@ -43,7 +43,9 @@ A wait for your permission is inside the tool's time, because the log does not m
 
 ### Your rules
 
-Claude Code's permission rules, `trace.exclude` and `trace.names` are followed. Since no file name or content is shown, `read.denyGlobs` changes nothing on screen except that names are not read from a folder or file it covers. `read.transcripts: "off"` makes `trace` refuse; `redacted` and `full` show the same facts. A log that is excluded or denied is not opened. Your rules must allow it under these names: the path it was given by, its path as named below Claude Code's folder, its real path, and the names that links directly in `projects/`, or directly in a folder there, give it. Not looked for: links deeper than that, links outside `projects/`, hard links, and names below a link to `projects/` itself or to a folder above it. A rule about one of those names applies only when you open the session by that path. The links are not looked at when every rule could be read and none is about reading; otherwise a log with more than 64 names from links, or a `projects/` with more than 2,000 links to check, is not opened. The rules are checked again before every answer: when limits or names changed, the held facts are dropped before the session is read again. When the session may no longer be shown (excluded, blocked, settings unusable, `read.transcripts: "off"`, the `config.jsonc` in use removed), the facts go and a fixed sentence says why. When only a log or file can't be read, the last facts stay on show. The terminal gets one line with an error code, never log text or a path.
+Claude Code's permission rules, `trace.exclude` and `trace.names` are followed. Since no file name or content is shown, `read.denyGlobs` changes nothing on screen except that names are not read from a folder or file it covers. `read.transcripts: "off"` makes `trace` refuse; `redacted` and `full` show the same facts. A log is not opened when its session ID is excluded, or when your own rules or your organization's deny it. Which project a session belongs to stands only in its log, so for `trace.exclude.projects` and a project's own rules the log is read first for the folders the session ran in, and nothing else of it is kept. That reading stops at the first excluded folder. For a project's own `Read` rule it can't stop early: such a log is read to its end before it is refused. To keep a log from being opened at all, exclude its session ID or put the rule in your own settings. A session is excluded when **any** folder it ran in is excluded, or can't be told.
+
+A log must be allowed, and its ID not excluded, under these names: the path it was given by, its path as named below Claude Code's folder, its real path, and the names that links directly in `projects/`, or directly in a folder there, give it. Not looked for: links deeper than that, links outside `projects/`, hard links, and names below a link to `projects/` itself or to a folder above it. A rule about one of those names, or an exclusion of one, applies only when you open the session by that path. The links are not looked at when every rule could be read, none is about reading and no session ID is excluded; otherwise a log with more than 64 names from links, or a `projects/` with more than 2,000 links to check, is not opened. While a session is read, rules loaded for one agent's files may be used for the next ones for up to 20 ms. The rules are checked again before every answer: when limits or names changed, the held facts are dropped before the session is read again. When the session may no longer be shown (excluded, blocked, settings unusable, `read.transcripts: "off"`, the `config.jsonc` in use removed), the facts go and a fixed sentence says why. When only a log or file can't be read, the last facts stay on show. The terminal gets one line with an error code, never log text or a path.
 
 ### Deny-read globs
 
@@ -66,7 +68,7 @@ A linked home folder or a linked Claude Code folder does not get round a rule: b
 
 ## What is stored and what is sent
 
-The pane also follows the permission rules of the running session, and keeps their deny and ask rules about files, and the added folders, in the data folder (`data/limits/`, mode 0600, see [data files](configuration.md#data-files)), so that New terminal and `trace` follow them too. If that file is there but damaged, the session is not shown until `/metamorph` in that session saves the rules again.
+The pane also follows the permission rules of the running session, and keeps their deny and ask rules about files, and the added folders, in the data folder (`data/limits/`, mode 0600, see [data files](configuration.md#data-files)), so that New terminal and `trace` follow them too. Files and folders that metamorph makes in the data folder are for your account only (mode 0600 and 0700). If that file is there but damaged, the session is not shown until `/metamorph` in that session saves the rules again.
 
 **Writes nothing else.** `trace` writes nothing to disk. Facts are held in memory and are gone when the command or pane closes.
 
@@ -93,6 +95,15 @@ The trace does not scrub text, because it shows none. metamorph scrubs secrets f
 - JWTs (always start with `eyJ`)
 - Vendor tokens (GitHub fine-grained, GitLab, Slack app and webhook, Stripe, npm, Hugging Face, Google OAuth, SendGrid, Linear, Supabase)
 - Private-key blocks (`-----BEGIN … PRIVATE KEY-----`), including blocks with no algorithm prefix and truncated blocks with no `END` line
+
+The error log also hides (`dist/hookErrors.js`):
+
+- the user and password in an address (`postgres://user:password@host`)
+- `Authorization` and `Cookie` headers to the end of the line, and `Basic` logins
+- the value after a name such as `password`, `token`, `x-api-key`, `aws_secret_access_key`, `AccountKey` or `sig` and a `=` or `:`
+- more token prefixes, such as those of Google (`ya29.`), PyPI, DigitalOcean, Doppler, Supabase (`sb_secret_`), Groq, xAI, Perplexity, Replicate, Shopify, Sentry, Vault, Notion, Databricks, Atlassian, Docker, Amazon Bedrock and GitLab runners, Slack refresh tokens, Telegram bot tokens and Azure client secrets
+
+It hides more than needed in rare cases, such as the word after `token:`. For a damaged file it records fixed text, never the parser's message, which can quote the file.
 
 Scrubbing is best-effort pattern matching, not a guarantee.
 

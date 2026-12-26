@@ -33,6 +33,8 @@ The file is `config.jsonc` in the data folder. It may contain comments when you 
 
 **`trace.exclude.agents`** takes an agent **type** (`reviewer`, `plugin:reviewer`, or the part after `:`) or a **logged ID**: the `<id>` of its log file `agent-<id>.jsonl`, with or without `agent-`. Excluding `plugin:reviewer` also hides an agent logged as just `reviewer`, because it may be that one. It does **not** take the numbers on screen (`custom agent 2`) or the `agent-N` in the page's data. While any agent is excluded, agents of unknown type, agents whose parent can't be found and agents that an excluded agent started are excluded too.
 
+**`trace.exclude.projects`** excludes a session when **any** folder it ran in is one of these, or below one, not only the first. While any project is excluded, a session with a folder that is unknown, or gone and not in a repo that still exists, is excluded too. The folders stand in the log, so it is read up to the first excluded one. **`trace.exclude.sessions`** needs no reading, and counts for every name of the log: its own, and those that links in `projects/` give it ([which links](privacy-model.md#your-rules)).
+
 Other keys from version 1 (`warmupSessions`, `flagThreshold`, `maxSuggestionsPerRun`, the rest of `read`, `style`, `trackers`, `improve`) still load, so an old file keeps working. Nothing uses them now.
 
 ## Data files
@@ -48,6 +50,8 @@ The data folder is `CLAUDE_PLUGIN_DATA`, for an installed Claude Code plugin typ
 | `data/patch-*.json` | Model-written patches |
 | `suggestions/` | Pending records and reviewed diffs |
 | `backups/` | Pre-edit file copies and `manifest.json` |
+
+New files and folders here are for your account only (mode 0600 and 0700). Of what older versions left, only `data/hook-errors.log` is changed to that, when it is next written; for the rest use `chmod -R go= <data folder>`.
 
 `dist/chip/session.js` writes the files in `data/limits/` (through `saveLiveRules` in `dist/trace/limits.js`). They let New terminal and `trace` follow rules that only the running session knows. You can delete them, but then rules set on the command line, and folders added during a session, are no longer known for that session: New terminal and `trace` may then show what they hid. Where your organization sets rules in a way metamorph can't read, such a session is hidden again. An open pane writes the file of its session again.
 

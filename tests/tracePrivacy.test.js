@@ -2,10 +2,12 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const { mkTemp, rmTemp } = require("./_setup.js");
 const f = require("./_traceFixture.js");
 const { loadPrivacy, present, presentTitle } = require("../dist/trace/privacy.js");
+const { isDeniedPath } = require("../dist/trace/privacySettings.js");
 const { buildTrace } = require("../dist/trace/trace.js");
 const { DEFAULTS } = require("../dist/config.js");
 
@@ -448,4 +450,20 @@ test("messages between a denied ! command and its output do not end the decision
     finally {
         rmTemp(root);
     }
+});
+
+test("a secret file, a denied path and what can't be read are denied, however the path is spelled", () => {
+    const home = os.homedir();
+    const privacy = { denyGlobs: ["/work/keys/**", "~/private/**", "agents/*.md"], claudeRoot: "/c/.claude" };
+    const starts = ["", "/", "/work/", "/c/.claude/", "/C/.CLAUDE/", "~/", "$HOME/", "/x/${HOME}/", `${home}/`, "C:\\work\\", "./", "/work//./"];
+    const under = (names) => starts.flatMap((start) => names.map((name) => start + name));
+    for (const file of [...under([".env", ".env.local/x", "secrets", "secrets.yaml", "x/credentials.json", ".ssh/id_rsa", "server.PEM", ".npmrc",
+        ".docker/config.json", ".zsh_history"]), "/proc/1/environ", "/work/keys/a", "C:\\work\\keys\\a", "/work/x/../keys/a", "~/private/a.md",
+    "$HOME/private/a.md", `${home}/private/a.md`, "/c/.claude/agents/me.md", "/c/.claude", "/", 7, {}])
+        assert.strictEqual(isDeniedPath(file, privacy), true, JSON.stringify(file));
+    for (const file of [...under(["secrets.ts", "sealed-secrets.yaml", "src/app.js", "skills/one"]), "/work/keys", "/work/private/a.md",
+        "/work/agents/me.md", undefined, null])
+        assert.strictEqual(isDeniedPath(file, privacy), false, JSON.stringify(file));
+    for (const broken of [{}, { denyGlobs: 7, claudeRoot: "/c" }, null])
+        assert.strictEqual(isDeniedPath("src/app.js", broken), true, JSON.stringify(broken));
 });

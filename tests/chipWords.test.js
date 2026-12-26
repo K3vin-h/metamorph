@@ -545,6 +545,15 @@ test("carry keeps the same things under their new numbers", () => {
     assert.strictEqual(carry(state, old, { ...fresh, overview: { ...fresh.overview, revision: 1 } }).state, state, "the same revision changes nothing");
 });
 
+test("a very long value in the older reading is worked out a fixed number of times, however many agents there are", (t) => {
+    const old = side(1, Array.from({ length: 300 }, (_, i) => [`agent-${i + 1}`, i]), [], []);
+    old.overview.agents[1].agentType = "y".repeat(10000);
+    const made = t.mock.method(JSON, "stringify");
+    assert.strictEqual(carry(was({ agent: "agent-1" }), old, side(2, [["agent-1", 0]], [], [])).isGone, true);
+    const long = made.mock.calls.filter((c) => c.result.length > 10000).length;
+    assert.ok(long > 0 && long <= 4, `${long} times`);
+});
+
 test("carry goes up a level and says so when a thing is gone", () => {
     const old = side(1, [["agent-1", 5000]], [step(1)], [seg("model", 0, 10)]);
     const other = side(2, [["agent-1", 5000]], [step(1, { tool: "Read" })], []);

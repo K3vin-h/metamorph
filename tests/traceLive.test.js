@@ -59,6 +59,19 @@ test("a grown log gives a new snapshot and revision; an unchanged one is not rea
         assert.deepEqual(world.made[0].numbers, world.made[1].numbers, "kept while nothing is dropped");
     }));
 
+test("a first build that finds the session changed is followed by a second; any other failure ends it", async () => {
+    const build = (reason) => (n) => {
+        if (n === 1)
+            throw new FactsError(reason);
+    };
+    await following(async ({ live, count, later }) => {
+        assert.deepEqual([live.snapshot(), live.check()], [null, { status: 409, error: CHANGED }]);
+        await later(2000);
+        assert.deepEqual([count.builds, live.snapshot().n, live.check()], [2, 2, null]);
+    }, { build: build("changed") });
+    await assert.rejects(following(() => {}, { build: build("excluded") }), { reason: "excluded" });
+});
+
 test("numbers are kept from a result that is used, and not from one that is thrown away", async () => {
     const given = [];
     // As buildSnapshot does: each build numbers one more file in the maps it is given.

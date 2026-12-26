@@ -2,7 +2,7 @@
 const fs = require("fs");
 const path = require("path");
 const { findSession, TraceError, usage } = require("./findSession.js");
-const { loadPrivacy } = require("./privacy.js");
+const { loadPrivacy } = require("./privacySettings.js");
 // Read through the module when used.
 const facts = require("./facts.js");
 const { followTrace } = require("./live.js");

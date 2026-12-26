@@ -242,7 +242,7 @@ function writeConfig(pluginRoot, config) {
     const json = JSON.stringify(config, null, 2);
     const cannotWrite = (err) => new Error(`Cannot write ${clean(configPath)} (${err.code}). Nothing was changed.`);
     try {
-        fs.mkdirSync(path.dirname(configPath), { recursive: true });
+        fs.mkdirSync(path.dirname(configPath), { recursive: true, mode: 0o700 });
     }
     catch (err) {
         throw cannotWrite(err);
@@ -252,7 +252,8 @@ function writeConfig(pluginRoot, config) {
         throw new Error("config.jsonc in the data folder is not a regular file. Nothing was changed.");
     }
     try {
-        (0, atomicWrite_js_1.atomicWrite)(configPath, json);
+        // A new one is private, since it can name excluded projects. One that is there keeps its mode.
+        (0, atomicWrite_js_1.atomicWrite)(configPath, json, stat ? {} : { mode: 0o600 });
     }
     catch (err) {
         throw cannotWrite(err);

@@ -31,9 +31,16 @@
     }
     // Whether something on the screen comes from those steps. An agent's own page needs them only for what comes next.
     const showsSteps = (s) => s.view === "steps" || (s.part !== "" && (s.view === "timeline" || s.part === "Tools"));
+    // The flame's box for a measure, made once for each snapshot: a click asks for it twice. Drawing only reads it.
+    const boxes = new WeakMap();
+    function boxOf({ flame, overview }, measure) {
+        if (!boxes.has(flame))
+            boxes.set(flame, {});
+        return boxes.get(flame)[measure] ??= flameApi.totalsOf(flame, overview, measure, { width: WEB.w });
+    }
     // Everything words.js and the views need. Boxes and lines are made from one snapshot only.
     const dataOf = (s, facts, trace) => ({ ...facts, trace: trace || null, most: page.MOST,
-        box: s.view === "flame" ? flameApi.totalsOf(facts.flame, facts.overview, s.measure, { width: WEB.w }) : null,
+        box: s.view === "flame" ? boxOf(facts, s.measure) : null,
         line: s.view === "timeline" ? page.lineOf(facts.flame, facts.overview) : null });
 
     const nav = byId("nav"), mark = el("span", "mark");

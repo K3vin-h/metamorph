@@ -44,7 +44,7 @@ buildSnapshot(mainFile, projectsRoot, options = {}) -> Promise<Snapshot>   // re
 buildFacts(...)      -> (await buildSnapshot(...)).overview
 buildFactsTrace(...) -> the trace of options.agent ("main" by default); FactsError("no-agent") when there is none
 stillAllowed(snapshot) -> "same" | "changed" | a FactsError reason         // synchronous, see 7
-newNumbers() -> { agents: Map, files: Map }                                // see "Numbers"
+newNumbers() -> { agents: Map, files: Map, logs: Map }                     // see "Numbers"; logs: section 7, "A rebuild opens"
 checkFacts(tree, names) -> tree                                            // see 4
 FactsError                                                                 // its reasons: see 7
 
@@ -56,12 +56,16 @@ Snapshot = { revision, overview, flame, traces: [Trace],     // one Trace per ro
 
 `options`: what `loadLimits` takes (`dataRoot`, `pluginRoot`, `live`, `isCurrent`, and overrides for tests), `now`, `revision` and `numbers` (from `newNumbers()`), which a running server passes, and `held` and `have`,
 which the pane's program passes (see 8). Without any of them `revision` is 1. `now` is read once per snapshot. **Each allowed log is opened and read once.** The earlier look at `cwd` values
-stays separate.
+stays separate. It stops at the first folder that `trace.exclude.projects` covers (`sessionFolders(file, isExcluded)`), and the build then ends with `excluded`, without
+asking again. Rules of a project are known only after it, so a log that only such a rule denies is read to its end before it is refused.
+
+**Which sessions are excluded.** Every folder of the session is asked about, in the build and in `stillAllowed`, and an unknown first folder (`undefined`, also when there is none at all) counts as one.
+The ID is asked about under every name of the log (below).
 
 **Every name.** A log or info file is opened only when the rules allow these names (`mayOpenByEveryName` in `findSession.js`): its real path; the path as named below the
 config folder, which is `projectsRoot` as written and may lie behind a link; every name that a link directly in `projects/`, or directly in a folder there (linked folders too), gives it or its
 session's main log; and the path it was given by, to `findSession`, for it or for its session's main log. A link to `projects/` or to a folder above it names what it leads to but is not listed. Not looked for: deeper
-links, names below a link to `projects/` or above it, links outside `projects/`, and hard links. The links are not looked at when no deny or ask rule about reading is in force and every rule
+links, names below a link to `projects/` or above it, links outside `projects/`, and hard links. The links are not looked at when no session ID is excluded, no deny or ask rule about reading is in force and every rule
 could be read (before the session's folders are read: the user's and the organization's rules). Otherwise a file is not opened when a name can't be worked out: it has more than 64 link names,
 one of them is not valid UTF-8, more than 2,000 links are found, a folder that can be entered can't be listed, or looking fails in another way. A build looks at the links once after reading the
 session's folders; `stillAllowed` looks again each time. A path below a session's `subagents` folder is not accepted as a session.
@@ -452,7 +456,7 @@ the task in the log; R* 4000. The queued rows make no moment and no step: model 
 
 ## 3. What a command did
 
-`dist/trace/commands.js`: `commandOf(text, hasFailed = false) -> { command, program }`, `COMMANDS` (Set of words), `PROGRAMS` (Set of names), `partsOf(text)`
+`dist/trace/commands.js`: `commandOf(text, hasFailed = false) -> { command, program }`, `bothOf(text)` (the two of them in a list: worked, failed), `COMMANDS` (Set of words), `PROGRAMS` (Set of names), `partsOf(text)`
 (the top-level parts; null when constructs don't pair up).
 `hasFailed`: the call ended in an error, or how it ended isn't known. Also `NOT_RUN`, "A command that didn't run", with `program` null: what
 the reader puts for a call the user refused, or one that failed without `Exit code N` or `Command timed out` at the start of its
@@ -932,6 +936,12 @@ subagent log is a reason to rebuild, not a change of limits. A change of setting
   build took. A slow build never ends the following.
 - **While a snapshot is `ticking`,** it is also rebuilt 10 seconds after the last build began, with the usual pauses, so running times go on when no file changes.
 
+**A rebuild opens only the logs that changed.** What was read from a log is kept in memory with the numbers (`numbers.logs`): never on disk, and dropped
+with them. In every build each log's limits are asked first, as if it were opened. What is kept then stands in for the read only when the file has the same
+device, inode, size, change time and modification time, and is read the same way (main or not, recent or not, the same names). Not kept: a log that changed in
+the 3 seconds before it was read or while it was read, one that can't be read, and one whose last line is damaged. After each build only the logs of that
+build stay. The main log is still read for its folders each time.
+
 **The page never mixes two revisions, and never shows an answer nobody asked for.**
 
 1. An answer counts only when its request is the newest of its kind, and its `revision` and agent are the ones wanted now.
@@ -1086,7 +1096,8 @@ buildSnapshot(file, projects, { ..., live, held, have }) -> Snapshot | { revisio
 
 **New terminal:** `dist/chip/terminal.js`, `runTerminal({ build, check, stdin, stdout, env })`. It keeps one snapshot in memory. Keys don't read the log
 again. It keeps one set of numbers (1) until `stillAllowed` of the last snapshot that used them says anything but `same`. The next `build` then starts
-new ones, and reads once more when that happens during a read: kept numbers would leave gaps that tell how many files a hidden agent used. While the session runs it calls `build` every 10 seconds, with `have` unless the snapshot is `ticking`, and puts the State through `carry`. Characters
+new ones, and reads once more when that happens during a read: kept numbers would leave gaps that tell how many files a hidden agent used. What it keeps of
+the logs also goes when a reading fails or `check` says anything but `same`. While the session runs it calls `build` every 10 seconds, with `have` unless the snapshot is `ticking`, and puts the State through `carry`. Characters
 only. It uses the other screen buffer and raw mode, draws again on `resize`, and on quit, error or signal restores raw mode, the cursor and the screen. Without a
 terminal on stdout it prints the first Agents view once, without keys. `check` is `stillAllowed` and is asked before every drawing; anything but `same`
 clears the screen first. In a terminal too short for a view, the lines above the chosen or opened row are left out until that row shows. A frame is never higher than the
@@ -1379,6 +1390,8 @@ Limits = {
   A relative path starts at the session's folders. `~name/…` makes the live rules unusable.
 - `isCurrent`: the traced session is the running one, so missing live rules hide file contents.
 - `folders[0]` must be a full path; otherwise contents are hidden.
+- **Git worktrees:** the `.git` file of a project can name any folder. Its `config` is read only when that folder has a `HEAD`, and neither
+  file may be a link; otherwise the main checkout counts as not found.
 - **When something can't be used:** a settings file, an organization source or a `Read` rule that can't be used closes
   every log (`mayOpenLog` is false), and so does a relative `CLAUDE_CONFIG_DIR`. So do saved rules of the session that are
   there and can't be used. No notice says so (`isSavedUnusable` is true): the session is refused with the reason `saved`, in the
@@ -1404,7 +1417,8 @@ Limits = {
 - `trace.exclude.agents` entries are compared, whatever the case, with the agent's type, the part of the type after `:`, its logged ID
   and `agent-<logged ID>`. A logged type without its plugin also matches an excluded `plugin:name`. While any agent is excluded, an agent of unknown type counts as excluded, and so does one started by an
   excluded agent or whose parent can't be found. The `agent-N` of the data is not a logged ID.
-- `trace.exclude.projects` holds full folder paths (`/…` or `~/…`, no `*`) and includes their worktrees. While any
+- `trace.exclude.projects` holds full folder paths (`/…` or `~/…`, no `*`) and includes their worktrees. `excludesSession`
+  answers for one folder; `facts.js` asks it for each folder of the session. While any
   project is excluded, a session whose folder is gone counts as excluded, unless the folder was in a repo that still
   exists. A home folder that is a repo does not count, and neither does a `.git` folder without `HEAD`. Under `trace` only `exclude` and `names` may stand; anything else stops the trace.
 - A `Limits` object answers from one moment: it remembers rules, links and answers. Make a new one on every refresh and

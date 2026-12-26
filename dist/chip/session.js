@@ -92,6 +92,9 @@ function pack(held) {
 function unpack(text) {
     if (text === null || text === undefined)
         return null;
+    // An object with a length would be read as that many bytes, which no time limit can stop.
+    if (typeof text !== "string")
+        return {};
     try {
         return JSON.parse(zlib.gunzipSync(Buffer.from(text, "base64"), { maxOutputLength: HELD_MOST })) ?? {};
     }
@@ -170,9 +173,9 @@ function carried(state, held, snapshot) {
     if (!isHeld(held) || held.policy !== policyOf(snapshot.policy) || held.overview.session?.id !== snapshot.overview.session.id)
         return { state: nothing, isGone };
     const traceOf = (side, id) => side.traces.find((t) => t.agent === (id || "main")) || null;
-    const old = { overview: held.overview, flame: held.flame, trace: traceOf(held, state.agent) };
     const fresh = { overview: snapshot.overview, flame: snapshot.flame, trace: null };
     try {
+        const old = { overview: held.overview, flame: held.flame, trace: traceOf(held, state.agent) };
         // The agent first: which trace holds the open step depends on its number now.
         const { agent } = words.carry({ ...state, step: 0 }, old, fresh).state;
         return words.carry(state, old, { ...fresh, trace: traceOf(snapshot, agent) });
@@ -247,8 +250,8 @@ async function answer(given, facts, stdin) {
         made.chip = { ...chip, ...(given.picture ? { png: png(drawn, { width, height }).toString("base64") }
             : { cells: packed(chipCells(drawn)) }) };
     }
-    // The pane has the kept one already.
-    const isNew = given.keep && !given.demo && !(isHeld(held) && held.revision === snapshot.revision);
+    // The pane has the kept one already when it was used: the reader then gives back its own parts.
+    const isNew = given.keep && !given.demo && snapshot.overview !== held?.overview;
     made.held = isNew ? pack({ revision: snapshot.revision, policy: policyOf(snapshot.policy), overview: snapshot.overview,
         flame: snapshot.flame, traces: snapshot.traces }) : null;
     // Last, right before it is printed, also for a kept snapshot.
@@ -275,6 +278,11 @@ function source(given, facts) {
         numbered = null;
         return true;
     };
+    // What is kept of the logs goes whenever the terminal takes the facts away.
+    const forget = () => {
+        if (numbers)
+            numbers.logs = new Map();
+    };
     // As `trace` does: a config that was in use and is gone would take its exclusions with it.
     const settings = require("../trace/cli.js").followedPrivacy(folders.dataRoot, folders.pluginRoot, configRoot());
     const isOff = () => {
@@ -283,6 +291,7 @@ function source(given, facts) {
             return false;
         }
         catch {
+            forget();
             return true;
         }
     };
@@ -299,18 +308,24 @@ function source(given, facts) {
             let used; // copies: a build that then fails must not use up a number
             // Again when the limits changed while it was read.
             do {
-                used = numbers && { agents: new Map(numbers.agents), files: new Map(numbers.files) };
+                used = numbers && { agents: new Map(numbers.agents), files: new Map(numbers.files), logs: numbers.logs };
+                forget(); // back only when this build is good
                 snapshot = await facts.buildSnapshot(file, projects, { ...folders, numbers: used, have });
             } while (isDropped());
             guard();
-            if (snapshot.same)
-                return snapshot;
-            const made = checked(facts, snapshot);
+            if (!snapshot.same) {
+                checked(facts, snapshot);
+                numbered = snapshot;
+            }
             numbers = used;
-            numbered = snapshot;
-            return made;
+            return snapshot;
         },
-        check: (snapshot) => isOff() ? "settings" : facts.stillAllowed(snapshot),
+        check: (snapshot) => {
+            const said = isOff() ? "settings" : facts.stillAllowed(snapshot);
+            if (said !== "same")
+                forget();
+            return said;
+        },
     };
 }
 

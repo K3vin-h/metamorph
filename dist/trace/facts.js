@@ -1,11 +1,12 @@
 "use strict";
 // A real session as facts only: numbers, times and metamorph's own words, plus the names of the user's own agents and
-// skills. The shapes are sections 1 to 4 of the trace contract. Limits first; an excluded or denied log is never opened.
+// skills. The shapes are sections 1 to 4 of the trace contract. Limits first: before all of them are known, a log is
+// read only for the folders the session ran in.
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { confinePath, sha256 } = require("../security.js");
-const { sessionFolders, mayOpenByEveryName, linkScan, RUNNING_MS, OPEN_CALL_MS } = require("./findSession.js");
+const { sessionFolders, everyName, mayOpenByEveryName, linkScan, RUNNING_MS, OPEN_CALL_MS } = require("./findSession.js");
 const { openSession } = require("./readSession.js");
 const { configRoot, loadLimits } = require("./limits.js");
 const { settingsDirs } = require("./limitSources.js");
@@ -21,6 +22,8 @@ const LOG_LIKE = /^agent-.*\.jsonl$/;
 const MAX_META = 1e6;
 // A meta file and its log are never written at the same instant.
 const META_SLACK_MS = 2000;
+// How old the rules may be when the next agent's files are opened. Before an answer they are always read again.
+const FRESH_MS = 20;
 // editsOnly is left out on purpose: it would drop the exclusions.
 const LIMIT_OPTIONS = ["dataRoot", "pluginRoot", "live", "isCurrent", "env", "home", "root", "managedDir",
     "profileDirs", "windowsDir"];
@@ -39,43 +42,70 @@ async function open(mainFile, projectsRoot, options) {
     let folders = [];
     // One look at the links for the whole build, taken after sessionFolders.
     let scan;
-    const limitsNow = (links = scan) => {
+    // Stands in for a folder while the session's own are not known, or not asked about.
+    const { root: top } = path.parse(file);
+    const limitsNow = (links = scan ?? linkScan(projectsRoot)) => {
         try {
             const limits = loadLimits({ ...given, folders, sessionId: id });
-            // Every question about a log or an info file is asked about both of its names.
-            // With no rule to refuse another name, the links are not looked at. Before the session's folders are read
-            // only the user's and the organization's rules can be known; after that, all of them must be.
-            const look = limits.noReadRules && (scan === undefined || limits.contents) ? () => [] : links;
-            return { ...limits, mayOpenLog: mayOpenByEveryName(limits.mayOpenLog, projectsRoot, look) };
+            // Every question about a log or an info file is asked about every name of it.
+            // With no rule and no excluded ID to refuse another name, the links are not looked at. Before the session's
+            // folders are read only the user's and the organization's rules can be known; after that, all of them must be.
+            const look = limits.noReadRules && !limits.excludesSession({ id: "", folder: top })
+                && (scan === undefined || limits.contents) ? () => [] : links;
+            // Excluded by an ID that any name of the log gives it, or by any folder the session ran in. When a name
+            // can't be worked out, mayOpenLog refuses the log.
+            const isExcluded = (where) => [file, ...everyName(projectsRoot, look)(file) ?? []]
+                .some((name) => limits.excludesSession({ id: path.basename(name, ".jsonl"), folder: top }))
+                || (where.length > 0 ? where : [undefined]).some((folder) => limits.excludesSession({ id, folder }));
+            return { ...limits, isExcluded, mayOpenLog: mayOpenByEveryName(limits.mayOpenLog, projectsRoot, look) };
         }
         catch {
             throw new FactsError("settings");
         }
     };
-    // An excluded session ID, and the user's and the organization's rules, are known without reading anything. The
-    // root folder stands in for the session's, which is not known yet.
-    if (limitsNow().excludesSession({ id, folder: path.parse(file).root }))
+    // An excluded session ID, and the user's and the organization's rules, are known without reading anything.
+    const early = limitsNow();
+    if (early.isExcluded([top]))
         throw new FactsError("excluded");
-    if (!limitsNow().mayOpenLog(file))
-        throw new FactsError(refusal(limitsNow()));
+    if (!early.mayOpenLog(file))
+        throw new FactsError(refusal(early));
+    let isStopped = false;
+    const scanned = stampOf(file);
     try {
-        folders = await sessionFolders(file);
+        folders = await sessionFolders(file, (folder) => isStopped = early.excludesSession({ id, folder }));
     }
     catch (err) {
         // Only TraceError's own fixed words are looked at.
-        throw new FactsError(/ over \d+ MB$/.test(err.message) ? "too-large" : "no-log");
+        throw new FactsError(err.reason ?? (/ over \d+ MB$/.test(err.message) ? "too-large" : "no-log"));
     }
-    scan = linkScan(projectsRoot);
-    const limits = limitsNow();
-    if (limits.excludesSession({ id, folder: folders[0] }))
+    // Not asked again below: the settings may have changed since, and the folders after this one were not read.
+    if (isStopped)
         throw new FactsError("excluded");
-    if (!limitsNow().mayOpenLog(file))
-        throw new FactsError(refusal(limitsNow()));
+    scan = linkScan(projectsRoot);
+    let readAt = performance.now();
+    const limits = limitsNow();
+    let last = limits;
+    // For one agent after another: rules read again for each took longer than the rest of a key press.
+    const limitsSoon = () => {
+        const at = performance.now();
+        if (at - readAt > FRESH_MS) {
+            readAt = at;
+            last = limitsNow();
+        }
+        return last;
+    };
+    // For after the read: may the log have named another folder since they were asked about?
+    const hasNewFolder = async () => stampOf(file) !== scanned
+        && (await sessionFolders(file)).some((folder) => !folders.includes(folder));
+    if (limits.isExcluded(folders))
+        throw new FactsError("excluded");
+    if (!limits.mayOpenLog(file))
+        throw new FactsError(refusal(limits));
     const now = options.now ?? Date.now();
     const changedWithin = (log, ms) => now - (fs.statSync(log, { throwIfNoEntry: false })?.mtimeMs ?? 0) < ms;
     const isRecent = (log) => changedWithin(log, RUNNING_MS);
     const root = options.root ?? configRoot(options.env ?? process.env, options.home ?? os.homedir());
-    return { file, id, folders, limits, limitsNow, now, changedWithin, isRecent, isCurrent: options.isCurrent === true, root };
+    return { file, id, folders, limits, limitsNow, limitsSoon, hasNewFolder, now, changedWithin, isRecent, isCurrent: options.isCurrent === true, root };
 }
 
 const isRealDir = (dir) => fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() === true;
@@ -207,7 +237,7 @@ async function describe(session, found) {
     for (const agent of found) {
         const metaFile = metaFileOf(agent.file);
         const stamp = stampOf(metaFile);
-        const meta = session.limitsNow().mayOpenLog(metaFile) ? await readMeta(metaFile) : {};
+        const meta = session.limitsSoon().mayOpenLog(metaFile) ? await readMeta(metaFile) : {};
         Object.assign(agent, { key: keyOf(agent.raw), ...placeOf(meta), stamp, stopped: meta.stoppedByUser === true,
             finished: meta.finished === true, metaAt: meta.at, model: modelLabel(meta.model), parent: null, call: null,
             log: null, access: null });
@@ -321,7 +351,7 @@ function groupBy(list, keyed) {
 // Reads the agents' logs that may be read. A parent is settled before a child is opened, because a child of an excluded
 // agent is excluded too. Each agent is looked at again only when its parent is settled or a new log says something about
 // it, so many agents take no longer each.
-async function subagents(session, main, agents, names, anyExcluded) {
+async function subagents(session, main, agents, names, anyExcluded, logs) {
     const byKey = new Map([main, ...agents].map((a) => [a.key, a]));
     const byCall = groupBy(agents, (a) => a.toolUseId);
     const byRun = groupBy(agents, (a) => a.run);
@@ -366,11 +396,11 @@ async function subagents(session, main, agents, names, anyExcluded) {
         lookAt(waiting.get(agent));
     };
     const visit = async (agent) => {
-        if (!session.limitsNow().mayOpenLog(agent.file)) {
+        if (!session.limitsSoon().mayOpenLog(agent.file)) {
             settle(agent, "denied");
             return;
         }
-        agent.log = await readLog(agent.file, { isRecent: session.isRecent(agent.file), names });
+        agent.log = await readLog(agent.file, { isRecent: session.isRecent(agent.file), names, logs });
         note(agent);
         settle(agent, "open");
     };
@@ -708,18 +738,12 @@ function numberFiles(rows, numbers) {
     numberAll(numbers, uses.map((use) => use[4]));
 }
 
-async function read(session, list, agents, names, revision, numbers) {
+async function read(session, list, agents, names, revision, numbers, logs) {
     const main = { raw: "main", key: keyOf("main"), file: session.file, access: "open", parent: null, stopped: false,
         finished: false, model: null,
-        log: await readLog(session.file, { isMain: true, isRecent: session.isRecent(session.file), names }) };
-    const byKey = await subagents(session, main, agents, names, isAnyExcluded(session.limits));
+        log: await readLog(session.file, { isMain: true, isRecent: session.isRecent(session.file), names, logs }) };
+    const byKey = await subagents(session, main, agents, names, isAnyExcluded(session.limits), logs);
     const opened = [main, ...agents.filter((a) => a.access === "open")];
-    for (const { log } of opened) {
-        if (!log)
-            continue;
-        log.ordered = log.steps.filter((s) => !s.isDropped).sort((a, b) => a.at === b.at ? 0 : a.at < b.at ? -1 : 1);
-        log.ordered.forEach((step, i) => step.n = i + 1);
-    }
     Object.assign(main, { id: "main", name: "main", agentType: null, shownParent: null, startedBy: null });
     const rows = arrange(main, agents, names, numbers.agents);
     // From the end: an agent comes after the one that started it.
@@ -737,7 +761,8 @@ async function read(session, list, agents, names, revision, numbers) {
     for (const agent of rows) {
         if (whole(agent.log)) {
             agent.times = timesOf(agent, session, spawned);
-            agent.log.isOver = agent.times === null;
+            // On a copy: the log may be kept for the next build, whose times can be within the budget.
+            agent.log = { ...agent.log, isOver: agent.times === null };
         }
     }
     for (const agent of rows) {
@@ -808,7 +833,7 @@ async function snapshot(mainFile, projectsRoot, options) {
         if (isDeleted(session.file))
             return "no-log";
         const limits = session.limitsNow(linkScan(projectsRoot));
-        if (limits.excludesSession({ id: session.id, folder: session.folders[0] }))
+        if (limits.isExcluded(session.folders))
             return "excluded";
         if (!limits.mayOpenLog(session.file))
             return refusal(limits);
@@ -834,7 +859,11 @@ async function snapshot(mainFile, projectsRoot, options) {
         return keep(parts);
     // Committed only once the whole snapshot is good.
     const numbers = { agents: new Map(options.numbers?.agents), files: new Map(options.numbers?.files) };
-    const made = await read(session, list, agents, names, options.revision ?? 1, numbers);
+    // Only the logs of this build are kept, so what was kept of one that is gone or may not be opened any more goes.
+    const logs = options.numbers && { before: options.numbers.logs, now: new Map() };
+    const made = await read(session, list, agents, names, options.revision ?? 1, numbers, logs);
+    if (await session.hasNewFolder())
+        throw new FactsError("changed");
     if (options.revision === undefined && stamps) {
         const bucket = isTicking(made.flame) ? Math.floor(session.now / 10000) : null;
         const revision = revisionOf(stamps, policy, bucket);
@@ -847,10 +876,13 @@ async function snapshot(mainFile, projectsRoot, options) {
         for (const [key, n] of options.numbers ? numbers[kind] : [])
             options.numbers[kind].set(key, n);
     }
+    if (logs)
+        options.numbers.logs = logs.now;
     return keep({ revision: made.overview.revision, ...made });
 }
 
-// One read of every log that may be read: the overview, the flame and one trace for each agent.
+// One read of every log that may be read: the overview, the flame and one trace for each agent. With numbers, a log
+// that was read before and has not changed is not read again.
 // Unexpected errors can quote a path or log text, so only fixed words leave.
 async function buildSnapshot(mainFile, projectsRoot, options = {}) {
     try {
@@ -881,8 +913,9 @@ function stillAllowed(kept) {
     }
 }
 
-// What a running server keeps, so that an agent and a file keep their number when others are added.
-const newNumbers = () => ({ agents: new Map(), files: new Map() });
+// What a running server keeps, so that an agent and a file keep their number when others are added. Also the facts of
+// each log it read, so that a log that didn't change is not read again: they go when the numbers go.
+const newNumbers = () => ({ agents: new Map(), files: new Map(), logs: new Map() });
 
 module.exports = { buildSnapshot, buildFacts, buildFactsTrace, stillAllowed, newNumbers,
     checkFacts, FactsError };

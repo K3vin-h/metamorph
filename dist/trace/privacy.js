@@ -1,19 +1,11 @@
 "use strict";
-const fs = require("fs");
-const path = require("path");
-const { DEFAULTS, stripJsoncComments } = require("../config.js");
-const { TraceError } = require("./findSession.js");
-const { isObject } = require("./requests.js");
 const { attachmentTexts, headerPath } = require("./classify.js");
-const { WITHHELD: UNSAFE, scrubStrict, hasTokenShape, scrubValueStrict, isDenied, deniedInCall, deniedInOutput }
+const { WITHHELD: UNSAFE, scrubStrict, hasTokenShape, scrubValueStrict, deniedInCall, deniedInOutput }
     = require("./sensitive.js");
+const { readConfig, loadPrivacy, isDeniedPath } = require("./privacySettings.js");
 const { holdsLogins } = require("./loginFiles.js");
 const { MIN_LINE, LINE_NUMBER, lineMatcher } = require("./pieces.js");
 
-const MODES = new Set(["full", "redacted", "off"]);
-// Same limits as config.js, which drops bad globs silently; here they stop the command.
-const MAX_GLOBS = 100;
-const MAX_GLOB_LENGTH = 256;
 const MAX_TEXT = 200000;
 const MAX_TITLE = 200;
 const WITHHELD = "[withheld: matches a deny rule]";
@@ -22,55 +14,6 @@ const NO_CALL = "[withheld: its tool call is not in the log]";
 const LINE_BUDGET = 2e7;
 // What each text may still compare for denied lines once the session's budget is spent.
 const LINE_MINIMUM = 5e3;
-
-const isGlob = (g) => typeof g === "string" && g.length > 0 && g.length <= MAX_GLOB_LENGTH;
-
-// null when the file does not exist; any other failure stops the command.
-function readConfig(file) {
-    let raw;
-    try {
-        raw = fs.readFileSync(file, "utf8");
-    }
-    catch (err) {
-        // A broken link is a config that got lost, not one that was never written.
-        if (err.code === "ENOENT" && !fs.lstatSync(file, { throwIfNoEntry: false }))
-            return null;
-        throw new TraceError(`Can't read privacy config ${file} (${err.code})`);
-    }
-    try {
-        return { file, config: JSON.parse(stripJsoncComments(raw)) };
-    }
-    catch {
-        throw new TraceError(`Invalid JSON in privacy config ${file}`);
-    }
-}
-
-function readSettings({ file, config }) {
-    const bad = (what) => new TraceError(`Invalid privacy config ${file}: ${what}`);
-    if (!isObject(config))
-        throw bad("not an object");
-    const read = config.read === undefined ? {} : config.read;
-    if (!isObject(read))
-        throw bad("read must be an object");
-    const transcripts = read.transcripts === undefined ? DEFAULTS.read.transcripts : read.transcripts;
-    if (!MODES.has(transcripts))
-        throw bad('read.transcripts must be "full", "redacted" or "off"');
-    const denyGlobs = read.denyGlobs === undefined ? DEFAULTS.read.denyGlobs : read.denyGlobs;
-    if (!Array.isArray(denyGlobs) || denyGlobs.length > MAX_GLOBS || !denyGlobs.every(isGlob))
-        throw bad(`read.denyGlobs must be at most ${MAX_GLOBS} strings of 1 to ${MAX_GLOB_LENGTH} characters`);
-    if (transcripts === "off")
-        throw new TraceError(`Transcript reading is off. Set read.transcripts to "redacted" in ${file} to use trace.`);
-    return { denyGlobs };
-}
-
-function loadPrivacy(dataRoot, pluginRoot, claudeRoot) {
-    const found = readConfig(path.join(dataRoot, "config.jsonc")) ?? readConfig(path.join(pluginRoot, "config.jsonc"));
-    const settings = found ? readSettings(found) : { denyGlobs: DEFAULTS.read.denyGlobs };
-    return { ...settings, claudeRoot };
-}
-
-const isDeniedPath = (file, privacy) => file !== undefined && file !== null
-    && (typeof file !== "string" || isDenied(file, privacy));
 
 // text -> does it carry a line of a denied attachment?
 function deniedLines(rows, privacy) {

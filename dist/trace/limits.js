@@ -6,7 +6,7 @@ const { atomicWrite } = require("../atomicWrite.js");
 const { SESSION_ID, excludeProblem } = require("./excludeConfig.js");
 const { TraceError } = require("./findSession.js");
 const { isObject } = require("./requests.js");
-const { isDeniedPath, loadPrivacy, readConfig } = require("./privacy.js");
+const { isDeniedPath, loadPrivacy, readConfig } = require("./privacySettings.js");
 const { compileList, foldedNames, linkReader, linksIn, newBudget, parseRule, placesOf, readPath, startsWith, withReal } = require("./rules.js");
 const { configRoot, isAbsent, isFolderText, managedFiles, readJson, readSettings, settingsDirs } = require("./limitSources.js");
 

@@ -59,7 +59,7 @@ async function followTrace(file, build, { stillAllowed = (snapshot) => facts.sti
         return new Map([file, ...watching].map((one) => [one, watched(one, wall)]));
     }
 
-    // Held facts go first, and the numbers with them.
+    // Held facts go first, and the numbers with them, and what is kept of the logs with those.
     function refuse(status, error) {
         if (!held && refused?.status === status && refused.error === error)
             return;
@@ -197,7 +197,15 @@ async function followTrace(file, build, { stillAllowed = (snapshot) => facts.sti
     }
 
     seen = look();
-    await rebuild(seen);
+    try {
+        await rebuild(seen);
+    }
+    catch (err) {
+        // The log named a new folder while it was read: the next build asks about it.
+        if (err?.reason !== "changed")
+            throw err;
+        fail(err);
+    }
 
     return { snapshot: () => held, check, poll, revision: () => revision, idle: () => building };
 }

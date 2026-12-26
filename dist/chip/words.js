@@ -1001,10 +1001,11 @@
         if (!mine)
             return null;
         const likeness = (e) => JSON.stringify(e.slice(1));
-        const same = fresh.filter((e) => likeness(e) === likeness(mine)).map((e) => e[0]);
+        const like = likeness(mine);
+        const same = fresh.filter((e) => likeness(e) === like).map((e) => e[0]);
         if (mine[1] === null)
             return same.includes(number) ? number : null;
-        const equals = old.filter((e) => likeness(e) === likeness(mine)).map((e) => e[0]);
+        const equals = old.filter((e) => likeness(e) === like).map((e) => e[0]);
         if (same.length !== equals.length && same.includes(number))
             return number;
         const found = same[equals.indexOf(number)];

@@ -43,8 +43,8 @@ function isAbsent(file) {
 }
 
 // Opened without waiting: a named pipe would block forever.
-function readText(file, max = MAX_FILE) {
-    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+function readText(file, max = MAX_FILE, flags = 0) {
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | flags);
     try {
         const stat = fs.fstatSync(fd);
         if (!stat.isFile() || stat.size > max)
@@ -109,6 +109,9 @@ function managedFiles(dir, root) {
 
 // ---------------------------------------------------------------- the folders of a session
 
+// A project can hold these files, and no rule is asked about them, so none may be a link to a file elsewhere.
+const readGit = (file, max) => readText(file, max, fs.constants.O_NOFOLLOW ?? 0);
+
 // core.worktree and core.bare from a git folder's own config.
 function gitCore(gitDir) {
     const core = {};
@@ -116,7 +119,7 @@ function gitCore(gitDir) {
         if (!exists(path.join(gitDir, name)))
             continue;
         let section = "";
-        for (const line of readText(path.join(gitDir, name)).split("\n").map((l) => l.trim())) {
+        for (const line of readGit(path.join(gitDir, name)).split("\n").map((l) => l.trim())) {
             if (line.startsWith("["))
                 section = line.toLowerCase();
             const at = line.indexOf("=");
@@ -140,7 +143,7 @@ function mainCheckout(top) {
     if (isFolder(git))
         return undefined;
     try {
-        const text = readText(git, MAX_LINK_FILE).trim();
+        const text = readGit(git, MAX_LINK_FILE).trim();
         if (!text.startsWith("gitdir:"))
             return null;
         const gitDir = gitPath(top, text.slice("gitdir:".length).trim());
@@ -150,6 +153,9 @@ function mainCheckout(top) {
             return undefined;
         let main = path.dirname(common);
         if (path.basename(common) !== ".git") {
+            // A .git file can name any folder: only a git folder's config is read, never ~/.aws/config.
+            if (!exists(path.join(common, "HEAD")))
+                return null;
             const core = gitCore(common);
             if (core.worktree === undefined)
                 return /^(?:true|yes|on|1)$/i.test(core.bare) ? undefined : null;

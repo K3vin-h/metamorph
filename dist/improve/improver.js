@@ -164,7 +164,7 @@ function readRecord(pluginRoot, id) {
     }
     for (const [key, value] of Object.entries(rec)) {
         if (typeof value === "string" && CONTROL_CHARS.test(value)) {
-            throw new Error(`Suggestion record field ${key} contains control characters; ${utils_js_1.NO_NEW}`);
+            throw new Error(`Suggestion record field ${visible(key)} contains control characters; ${utils_js_1.NO_NEW}`);
         }
     }
     for (const key of ["suggestionId", "target", "targetPath", "baseHash"]) {
@@ -353,7 +353,7 @@ function loadApplied(pluginRoot, claudeRoot, id) {
         throw new Error(`Suggestion target no longer resolves: ${visible(resolved.error)}; ${utils_js_1.NO_NEW}`);
     const confinedTarget = (0, security_js_1.confinePath)(resolved.absolutePath, allowedRootsFor(root));
     if (!confinedTarget) {
-        throw new Error(`Target path is outside allowed directories (${resolved.host} host): ${visible(resolved.absolutePath)} (${permissions_js_1.LINKED_OUT})`);
+        throw new Error(`Target path is outside allowed directories (${visible(String(resolved.host))} host): ${visible(resolved.absolutePath)} (${permissions_js_1.LINKED_OUT})`);
     }
     if (confinedTarget !== rec.targetPath) {
         throw new Error(`Suggestion record does not match its target; ${utils_js_1.NO_NEW}`);
@@ -426,7 +426,7 @@ async function reviewImprovement(pluginRoot, claudeRoot, id) {
     if (l.applied.noop)
         return { noop: true, message: NOTHING_TO_APPLY };
     const diff = diffTextFor(l);
-    fs.mkdirSync(suggestionsDir(pluginRoot), { recursive: true });
+    fs.mkdirSync(suggestionsDir(pluginRoot), { recursive: true, mode: 0o700 });
     (0, atomicWrite_js_1.atomicWrite)(path.join(suggestionsDir(pluginRoot), `${id}.diff`), diff, { mode: 0o600 });
     (0, atomicWrite_js_1.atomicWrite)(recordPathFor(pluginRoot, id), JSON.stringify({ ...l.rec, proposedHash: l.proposedHash, reviewedAt: new Date().toISOString() }), { mode: 0o600 });
     return { noop: false, diff, proposedHash: l.proposedHash, baseHash: l.rec.baseHash };

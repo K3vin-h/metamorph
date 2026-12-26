@@ -564,10 +564,10 @@ test("a report that was handed in finishes the reply; one that was refused does 
 
 test("a command's words are chosen when its outcome is known", () => world(async (w) => {
     const commands = require("../dist/trace/commands.js");
-    const real = commands.commandOf;
+    const real = commands.bothOf;
     const NOT_RUN = "A command that didn't run";
     assert.ok(commands.COMMANDS.has(NOT_RUN));
-    commands.commandOf = (text, hasFailed) => ({ command: hasFailed ? "Ran a command" : "Ran the tests", program: "npm" });
+    commands.bothOf = () => ["Ran the tests", "Ran a command"].map((command) => ({ command, program: "npm" }));
     try {
         const r = rows(w);
         const bash = (id) => [id, "Bash", { command: "npm test" }];
@@ -595,7 +595,7 @@ test("a command's words are chosen when its outcome is known", () => world(async
         assert.ok(stepsOf(s).filter((x) => x.command === "Ran a command" && x.outcome === "failed").every((x) => x.checks.length === 1));
     }
     finally {
-        commands.commandOf = real;
+        commands.bothOf = real;
     }
 }));
 

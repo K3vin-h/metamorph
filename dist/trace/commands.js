@@ -413,8 +413,9 @@ function read(text) {
     return end?.word === "\u0002" && !end.quoted && !end.dynamic ? tokens : null;
 }
 
-// Every part with what it did, whether it is a helper, and whether it surely ran.
-function readParts(tokens, hasFailed) {
+// Gives a function: for a command that failed or not, every part with what it did, whether it is a helper, and whether
+// it surely ran.
+function readParts(tokens) {
     let hasLeft = false; // an "exit" or "return" may have ended the command before this part
     let isGone = false; // one that surely ran did
     let isStrict = false; // "set -e" stands before
@@ -473,14 +474,16 @@ function readParts(tokens, hasFailed) {
         background.add(last.list);
     const lastOther = parts.findLastIndex((p) => p.sep !== "&&"); // only "&&" follows from here on
     const isQuiet = QUIET.has(lastName);
-    const isDoubted = hasFailed || isQuiet; // an earlier part may have failed
-    return parts.map((part) => ({
-        ...part,
-        isSure: !part.hasLeft && !part.isAfterOr && !background.has(part.list) && !(isDoubted && part.isRisky)
-            && (!part.isGuarded || (!isDoubted && part.list === last.list && !(orAt.get(part.list) > part.at))),
-        // Worked for sure: the command did, and only "&&" follows. A quiet end hides a failure before it.
-        isDone: !hasFailed && !(isQuiet && part !== last) && part.at >= lastOther,
-    }));
+    return (hasFailed) => {
+        const isDoubted = hasFailed || isQuiet; // an earlier part may have failed
+        return parts.map((part) => ({
+            ...part,
+            isSure: !part.hasLeft && !part.isAfterOr && !background.has(part.list) && !(isDoubted && part.isRisky)
+                && (!part.isGuarded || (!isDoubted && part.list === last.list && !(orAt.get(part.list) > part.at))),
+            // Worked for sure: the command did, and only "&&" follows. A quiet end hides a failure before it.
+            isDone: !hasFailed && !(isQuiet && part !== last) && part.at >= lastOther,
+        }));
+    };
 }
 
 // The top-level parts; null when constructs don't pair up, undefined when the text can't be read.
@@ -489,17 +492,19 @@ function partsOf(text) {
     return tokens ? splitParts(tokens) : undefined;
 }
 
+const NONE = { command: NO_MATCH, program: null };
+
+// The words for a command that worked, and for one that failed or whose end nobody knows.
+function bothOf(text) {
+    const tokens = typeof text !== "string" || text.length > MAX_COMMAND || ODD_HEREDOC.test(text) ? null : read(text);
+    const partsFor = tokens && readParts(tokens);
+    return [false, true].map((hasFailed) => partsFor ? wordsFor(partsFor(hasFailed)) : { ...NONE });
+}
+
 // hasFailed: the call ended in an error, so what came after "&&" may never have run.
-function commandOf(text, hasFailed = false) {
-    const none = { command: NO_MATCH, program: null };
-    if (typeof text !== "string" || text.length > MAX_COMMAND || ODD_HEREDOC.test(text))
-        return none;
-    const tokens = read(text);
-    if (!tokens)
-        return none;
-    const parts = readParts(tokens, hasFailed);
-    if (!parts)
-        return none;
+const commandOf = (text, hasFailed = false) => bothOf(text)[hasFailed ? 1 : 0];
+
+function wordsFor(parts) {
     // A pipe is described by its first part.
     const told = parts.filter((p) => !p.isPiped && p.did && !p.isGone
         && (p.hasLeft ? LOOKS.has(p.did.command) : p.isSure || !CLAIMS.has(p.did.command)));
@@ -510,11 +515,11 @@ function commandOf(text, hasFailed = false) {
             best = part;
     }
     if (!best)
-        return none;
+        return { ...NONE };
     const { command, program } = best.did;
     const hasMore = parts.some((p) => p.isMore || (p !== best && !p.isHelper && p.did?.command !== command));
     const words = best.isDone ? command : DONE.get(command) ?? command;
     return { command: hasMore ? words + MORE : words, program };
 }
 
-module.exports = { commandOf, partsOf, COMMANDS, PROGRAMS, NO_MATCH, NOT_RUN };
+module.exports = { commandOf, bothOf, partsOf, COMMANDS, PROGRAMS, NO_MATCH, NOT_RUN };

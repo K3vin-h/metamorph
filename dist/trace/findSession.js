@@ -275,10 +275,10 @@ function linkedNames(file, root, links) {
     });
 }
 
-// May a log be opened? Rules must allow its real path, the name Claude Code gives it, under projectsRoot as written,
-// which may lie behind a link, the names links in projects/ give it, and the paths it was given by. A log whose name
-// can't be worked out may not. `scan` is shared by the checks that may see the links as they were at one moment.
-function mayOpenByEveryName(mayOpenLog, projectsRoot, scan = linkScan(projectsRoot)) {
+// Every name of a log: its real path, the name Claude Code gives it, under projectsRoot as written, which may lie behind
+// a link, the names links in projects/ give it, and the paths it was given by. null when one can't be worked out.
+// `scan` is shared by the checks that may see the links as they were at one moment.
+function everyName(projectsRoot, scan = linkScan(projectsRoot)) {
     let real = null;
     try {
         real = fs.realpathSync(projectsRoot);
@@ -289,31 +289,54 @@ function mayOpenByEveryName(mayOpenLog, projectsRoot, scan = linkScan(projectsRo
     return (file) => {
         const inside = real === null ? ".." : path.relative(real, file);
         if (inside.split(path.sep)[0] === "..")
-            return false;
+            return null;
         let linked;
         try {
             linked = linkedNames(file, real, scan());
         }
         catch {
-            return false;
+            return null;
         }
         const names = [inside, ...linked].flatMap((name) => [path.join(real, name), path.join(projectsRoot, name)]);
-        return [...new Set([...names, ...givenNames(file)])].every((name) => mayOpenLog(name));
+        return [...new Set([...names, ...givenNames(file)])];
     };
 }
 
-// The folders a session ran in, the first one first (undefined when it can't be told).The only read before the limits are known, because these
-// folders decide which rules apply; nothing else is kept.
-async function sessionFolders(mainFile) {
+// May a log be opened? Rules must allow every name of it.
+function mayOpenByEveryName(mayOpenLog, projectsRoot, scan) {
+    const namesOf = everyName(projectsRoot, scan);
+    return (file) => namesOf(file)?.every((name) => mayOpenLog(name)) ?? false;
+}
+
+const CWD_KEY = '"cwd"';
+// Can this line name no folder but the known ones, each kept as :"<folder>"? Then it need not be parsed. Without a \u
+// the key can only be written as it is, and a text right after it that is a known folder's is the whole value.
+function addsNoFolder(line, known) {
+    if (line.includes("\\u"))
+        return false;
+    for (let at = line.indexOf(CWD_KEY); at !== -1; at = line.indexOf(CWD_KEY, at + 1)) {
+        const from = at + CWD_KEY.length;
+        if (!known.has(line.slice(from, line.indexOf('"', from + 2) + 1)))
+            return false;
+    }
+    return true;
+}
+
+// The folders a session ran in, the first one first (undefined when it can't be told). The only read before the limits
+// are known, because these folders decide which rules apply; nothing else is kept. isExcluded is asked once about each
+// folder, and nothing is read past the first one it says yes to.
+async function sessionFolders(mainFile, isExcluded = () => false) {
     // Required here: readSession.js requires this file.
     const { openSession, linesOf } = require("./readSession.js");
     const found = new Set();
+    const known = new Set();
     // A damaged or odd row before the first folder may have named another one.
     let isFirstUnknown = false;
     const handle = await openSession(mainFile);
     try {
         for await (const line of linesOf(handle)) {
-            if (!line.trim())
+            // Once there is a folder, a line only counts for another one.
+            if (!line.trim() || (found.size > 0 && addsNoFolder(line, known)))
                 continue;
             let row;
             try {
@@ -325,11 +348,21 @@ async function sessionFolders(mainFile) {
             const isRow = typeof row === "object" && row !== null && !Array.isArray(row);
             const cwd = isRow ? row.cwd : undefined;
             if (typeof cwd === "string" && path.isAbsolute(cwd)) {
-                if (found.size < MAX_FOLDERS)
+                if (!found.has(cwd)) {
+                    // One that is not asked about could be excluded, or have rules of its own.
+                    if (found.size === MAX_FOLDERS)
+                        throw Object.assign(new TraceError("The session ran in too many folders"), { reason: "blocked" });
                     found.add(cwd);
+                    known.add(`:${JSON.stringify(cwd)}`);
+                    if (isExcluded(cwd))
+                        break;
+                }
             }
-            else
-                isFirstUnknown ||= found.size === 0 && (!isRow || cwd !== undefined);
+            else if (!isFirstUnknown && found.size === 0 && (!isRow || cwd !== undefined)) {
+                isFirstUnknown = true;
+                if (isExcluded(undefined))
+                    break;
+            }
         }
     }
     finally {
@@ -338,4 +371,4 @@ async function sessionFolders(mainFile) {
     return isFirstUnknown ? [undefined, ...found] : [...found];
 }
 
-module.exports = { findSession, sessionFolders, mayOpenByEveryName, linkScan, RUNNING_MS, OPEN_CALL_MS, TraceError, usage };
+module.exports = { findSession, sessionFolders, everyName, mayOpenByEveryName, linkScan, RUNNING_MS, OPEN_CALL_MS, TraceError, usage };

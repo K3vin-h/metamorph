@@ -56,7 +56,7 @@ function breakStale(lockPath, staleMs) {
     const breakPath = lockPath + ".break";
     let fd;
     try {
-        fd = fs.openSync(breakPath, "wx");
+        fd = fs.openSync(breakPath, "wx", 0o600);
     }
     catch (err) {
         if (err.code === "EEXIST") {
@@ -86,12 +86,12 @@ function breakStale(lockPath, staleMs) {
     }
 }
 function acquire(lockPath, timeoutMs, staleMs) {
-    fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+    fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
     const deadline = Date.now() + timeoutMs;
     const nonce = crypto.randomBytes(12).toString("hex");
     for (;;) {
         try {
-            const fd = fs.openSync(lockPath, "wx");
+            const fd = fs.openSync(lockPath, "wx", 0o600);
             try {
                 fs.writeSync(fd, JSON.stringify({ pid: process.pid, ts: Date.now(), nonce }));
             }

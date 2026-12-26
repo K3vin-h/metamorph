@@ -95,6 +95,33 @@ test("M3: a worktree whose main checkout can't be found hides contents and says 
     assert.equal(w.load({ folders: [w.at("a")] }).contents, false, "two that point at each other");
 }));
 
+test("a project's .git can't make metamorph open a file outside git folders", (t) => world((w) => {
+    const login = w.at("home/.aws/config");
+    w.write("home/.aws/config", "[core]\nworktree = /made-up\n");
+    const [open, read] = ["openSync", "readFileSync"].map((name) => t.mock.method(fs, name));
+    const leadsTo = (file) => fs.existsSync(file) ? fs.realpathSync(file) : null;
+    // What was opened, not what was refused.
+    const opened = () => [open, read].flatMap(({ mock }) => mock.calls.filter((c) => !c.error).map((c) => c.arguments[0]))
+        .filter((file) => typeof file === "string" && leadsTo(file) === leadsTo(login));
+    const steer = {
+        "a gitdir in its folder": (dir) => w.write(`${dir}/.git`, `gitdir: ${w.at("home/.aws/worktrees/x")}\n`),
+        "a .git that is a link to it": (dir) => fs.symlinkSync(login, w.at(dir, ".git")),
+        "a git folder whose config is a link to it": (dir) => {
+            w.write("store/HEAD", "ref: refs/heads/main\n");
+            fs.symlinkSync(login, w.at("store/config"));
+            w.write(`${dir}/.git`, `gitdir: ${w.at("store/worktrees/x")}\n`);
+        },
+    };
+    for (const [i, [what, plant]] of Object.entries(steer).entries()) {
+        fs.mkdirSync(w.at(`p${i}`));
+        plant(`p${i}`);
+        const limits = w.load({ folders: [w.at(`p${i}`)] });
+        assert.deepEqual(opened(), [], what);
+        assert.equal(limits.contents, false, what);
+        assert.match(limits.notices[0], /main checkout can't be found/, what);
+    }
+}));
+
 test("M4: a session in a subfolder of a worktree follows that subfolder in the main checkout", () => world((w) => {
     w.write("repo/pkg/.claude/settings.local.json", NOTES);
     w.write("tree/.git", "gitdir: ../repo/.git/worktrees/tree\r\n");

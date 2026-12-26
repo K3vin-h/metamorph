@@ -25,8 +25,12 @@ A security review is warranted because metamorph (1) reads logs that may contain
 | Hostile log content in the trace page | No log text is sent: every string must be a fixed word or a name from disk, and every number whole. CSP allows only the page's own files; `no-store`, `nosniff` | `trace/factsCheck.js`, `trace/server.js` |
 | `trace` opening a file that is not a session log | `confinePath` limited to `projects` in Claude Code's folder; `.jsonl` regular files only | `trace/findSession.js` |
 | Secrets shown by `trace` | No text is shown; a command becomes fixed words and a program name from a fixed table | `trace/facts.js`, `trace/commands.js`, `trace/factsCheck.js` |
-| Showing what you hid | Excluded and denied logs are not opened; limits and names are checked again before every answer, and held facts are dropped when they change | `trace/limits.js`, `trace/facts.js#stillAllowed`, `trace/live.js` |
+| Showing what you hid | A log with an excluded ID, or that your own or your organization's rules deny, is not opened; one of an excluded project is read only up to the folder that excludes it, one that a project's own rule denies only for its folders ([privacy-model.md](privacy-model.md#your-rules)); limits and names are checked again before every answer, and held facts are dropped when they change | `trace/limits.js`, `trace/facts.js#stillAllowed`, `trace/live.js` |
 | A name taken from a log | Names come from file and folder names on disk; a log's value only selects one | `trace/names.js` |
+| A project's `.git` file that leads to a file with logins, such as `~/.aws/config` | A `config` is read only from a folder with a `HEAD`, and links are not followed | `trace/limitSources.js#mainCheckout` |
+| The code that handles log text being loaded again by a later change | A test runs the pane, New terminal and `trace` and checks that none of the parked files is loaded | `tests/traceLoaded.test.js` |
+| Another account reading the error log, settings or backups | New files are made with mode 0600 and folders with 0700; an existing error log is changed when it is written | `hookErrors.js`, `runtime.js`, `writer.js`, `config.js` |
+| A password in the error log | Best-effort scrubbing of what a command was given; a damaged file is reported in fixed text | `hookErrors.js`, `security.js#scrubSecrets` |
 | Oversized or damaged logs | Files over 200 MB or lines over 50 MB refused; bad rows skipped and counted | `trace/readSession.js` |
 
 The organizing principle is **defense-in-depth**: a write passes not one check but several — path safety **and** permission **and** content validity, in that order. If any check fails, the write is refused.
@@ -95,9 +99,9 @@ The strongest protection isn't a single check — it's the shape of the whole sy
 - A suggestion is only a *proposal* in a folder. Your real files aren't touched.
 - `improve-approve` is the **only** path to a write. Rejecting deletes the proposal.
 - Every approved write makes a **backup first**, so `rollback-file` can undo it. If the file is not exactly what metamorph wrote (you edited or deleted it since, or the record has no checksum), the restore is refused, the backup is kept, its full path is printed and the command exits non-zero. A file already equal to its backup only has its record removed. An approved write, too, is refused if the file changes before it is replaced. In both, a save made in the very instant of replacing the file can still be lost.
-- If the backup index (`backups/manifest.json`) fails validation, metamorph logs a clear error to `data/hook-errors.log`, refuses to write, and moves the bad file aside as `manifest.json.corrupt-*` instead of silently losing your rollback history. A manifest that merely cannot be read (I/O error) is not moved.
+- If the backup index (`backups/manifest.json`) fails validation, metamorph logs an error in fixed text to `data/hook-errors.log`, refuses to write, and moves the bad file aside as `manifest.json.corrupt-*` instead of silently losing your rollback history. A manifest that merely cannot be read (I/O error) is not moved.
 - **Improve approval is hash-bound.** `improve-review` applies the model's patch in memory and builds the diff itself; the model's text is never shown as the diff. The record stores `baseHash` (the target's bytes when the suggestion was made) and `proposedHash` (the reviewed result). Approval re-reads the target and the patch, and refuses if either hash differs, if the regenerated diff differs from the stored one, or if the suggestion was never reviewed. The write itself repeats the base-hash check. See [proposal-contract.md](proposal-contract.md).
-- **Hidden text.** A patch may not introduce bidi controls, zero-width, tag, variation-selector, or other control characters that the replaced text did not already contain. Any such character in a diff is shown as a visible escape (for example `\u{202E}`).
+- **Hidden text.** A patch may not introduce bidi controls, zero-width, tag, variation-selector, or other control characters that the replaced text did not already contain. Any such character in a diff, or in a record's key or a host that a message names, is shown as a visible escape (for example `\u{202E}`).
 - **Improve targets are limited** to agent (`.md`) and skill (`SKILL.md`) files under `~/.claude`. CLAUDE.md is never one.
 
 ## Contributor checklist
@@ -135,6 +139,8 @@ These are deliberate or accepted gaps. Do not rely on metamorph beyond them.
 - A forged backup record with a correct checksum is believed.
 - A forged `analysis.json` can still choose which allowed editable file is targeted. The diff header always shows the real file, and the write checks still apply.
 - A hidden agent still shows as a number, as the step in its parent that started it, and as the parent's wait ([privacy-model.md](privacy-model.md#hidden-agents)).
+- The info file of an excluded agent (`agent-<id>.meta.json`) is read for its type and place; a `Read` rule on it stops that ([privacy-model.md](privacy-model.md#hidden-agents)).
+- A log that only a project's own rule denies is read to its end for the session's folders, which is where that rule is found.
 - `hook-errors.log` rotation is best-effort; concurrent runs can interleave or lose a trim.
 - The trace shows numbers and times as they are, so a log written to hide something in its token counts or times could do so.
 - A name of your own agent or skill can show a client or project. Turn names off (`trace.names`) or exclude the agent.

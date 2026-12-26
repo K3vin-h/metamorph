@@ -94,7 +94,8 @@ test("one answer holds what is drawn, a picture only when asked, and the snapsho
 });
 
 test("a snapshot handed back is used for the question and not sent again", async () => {
-    const { facts, seen } = stand();
+    // As the reader does: what it used comes back as its own parts.
+    const { facts, seen } = stand({ built: ({ held: h }) => snapshot({ overview: h.overview }) });
     const held = heldOf(snapshot());
     const out = await ask(["--keep", "--agent", "main"], { facts, stdin: { live: null, held } });
     assert.strictEqual(seen.options[0].held.revision, held.revision);
@@ -155,6 +156,39 @@ test("a snapshot that unpacks past 50 MB, or not at all, is thrown away", async 
         assert.strictEqual(seen.options[0].held, undefined);
         assert.match(out.gone, /no longer in the session/);
     }
+});
+
+test("a kept snapshot that is not text is never unpacked", async (t) => {
+    // { length: 2e9 } would keep Buffer.from busy for minutes, before the time limit can fire.
+    const from = t.mock.method(Buffer, "from");
+    for (const held of [{ length: 5 }, [1, 2], 7, true]) {
+        const { facts, seen } = stand();
+        let out = "";
+        await main(["--json", "--log", LOG, "--view", "agents", ...SIZE, "--agent", "main"],
+            { facts, stdin: () => JSON.stringify({ live: null, held }), stdout: { write: (text) => { out += text; } } });
+        assert.strictEqual(seen.options[0].held, undefined);
+        assert.match(JSON.parse(out).gone, /no longer in the session/);
+    }
+    assert.deepStrictEqual(from.mock.calls.map((c) => c.arguments).filter(([, encoding]) => encoding === "base64"), []);
+});
+
+test("a kept snapshot with a null trace is thrown away", async () => {
+    const { facts } = stand({ built: () => revised(snapshot(), 9) });
+    const held = heldOf(snapshot(), { traces: [null] });
+    for (const view of ["agents", "flame", "timeline", "steps"]) {
+        const args = ["--json", "--log", LOG, "--view", view, ...SIZE];
+        const plain = JSON.parse(await run(args, { facts, stdin: { held } }));
+        assert.deepStrictEqual([plain.reason, plain.gone], [undefined, ""], view);
+        const open = JSON.parse(await run([...args, "--agent", "agent-1"], { facts, stdin: { held } }));
+        assert.strictEqual(open.state.agent, null);
+        assert.match(open.gone, /no longer in the session/);
+    }
+});
+
+// Else every key press would read the logs again until the log changes.
+test("a kept snapshot of the same revision that was not used is replaced", async () => {
+    const held = heldOf(snapshot(), { policy: 1 });
+    assert.ok(unpack((await ask(["--keep"], { facts: stand().facts, stdin: { held } })).held).traces.length > 0);
 });
 
 // Which config.jsonc would be read: 0 the data folder's, 1 the plugin's copy, 2 none. The pane keeps the number, so

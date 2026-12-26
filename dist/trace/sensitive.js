@@ -5,7 +5,7 @@
 // values that read as code (password = abc.def, token: newToken, password: $NAME) stay.
 const os = require("os");
 const path = require("path");
-const { LOGIN_GLOBS, LOGIN_HINT, LOGIN_SAMPLES, printsLogins, loginPointers, holdsLogins } = require("./loginFiles.js");
+const { LOGIN_SAMPLES, printsLogins, loginPointers, holdsLogins } = require("./loginFiles.js");
 const { scrubSecrets, scrubTokenShapes } = require("../security.js");
 const { isSensitiveName, looksKey } = require("./secretNames.js");
 const { MARK, CUT, NARROW, WIDE, at, isHarmless, readValue, sweep, literalAt, ASSIGN, findAssignment, FLAG, findFlag,
@@ -19,7 +19,7 @@ const { sweepShapes, findBuilt } = require("./secretShapes4.js");
 const { sweepStated } = require("./secretBelow.js");
 const { sweepWindow, mayName } = require("./secretWindow.js");
 const { sweepForms, maskShape, namesSecret, NAME_KEY, VALUE_KEY } = require("./secretForms.js");
-const { denyPlaces, compileGlobs: compile } = require("../permissions.js");
+const { absolute, compiled, isDenied, slashes } = require("./privacySettings.js");
 
 // What a caller gets instead of the raw text when scrubbing itself fails.
 const WITHHELD = "[withheld: could not be redacted]";
@@ -323,88 +323,10 @@ function scrubValueStrict(value) {
 
 // ---------------------------------------------------------------- denied paths
 
-// Source files (secrets.ts, credentialsProvider.ts) stay readable; bare and data files do not.
-const DATA = ["json", "yaml", "yml", "toml", "ini", "env", "txt", "csv", "xml", "properties", "bak", "enc", "gpg", "db"];
-const DENY_ALWAYS = Object.freeze([
-    "**/.env*/**", "**/*.env*", "**/*credentials", "**/*credentials*/**", "**/secrets", "**/secrets/**",
-    ...DATA.flatMap((ext) => [`**/*credentials*.${ext}`, `**/secrets.${ext}`, `**/secrets-*.${ext}`, `**/secrets_*.${ext}`]),
-    // the folders themselves too, so "grep -r . ~/.ssh" is caught
-    "**/.ssh", "**/.ssh/**", "**/.aws", "**/.aws/**", "**/.gnupg", "**/.gnupg/**", "**/.kube", "**/.kube/**",
-    "**/.netrc", "**/.pgpass", "**/*.pem", "**/*.key",
-    "**/id_rsa*", "**/id_ed25519*", "**/id_ecdsa*", "**/service-account*.json", "**/.config/gh/hosts.yml",
-    "proc/*/environ", "**/.*_history", ...LOGIN_GLOBS,
-]);
-// Every built-in glob needs one of these in the path: a cheap test before the big regex.
-const BUILTIN_HINT = /\.env|environ|credentials|(?<!(?:sealed|external)[-_.]|workflows\/[\w-]{1,40})secrets|\.ssh|\.aws|\.gnupg|netrc|pgpass|\.pem|\.key|id_(?:rsa|ed25519|ecdsa)|service-account|hosts\.yml|_history/i;
-
-const BUILTIN = compile(DENY_ALWAYS, false);
-
 const MAX_PATH = 1024;
-const UNTIDY = /\/(?:\.{1,2}(?:\/|$)|\/|$)/;
 const SAMPLES = [".env", ".env.local", ".npmrc", ".netrc", ".pgpass", "prod.env", "server.pem", "server.key", "id_rsa", "id_ed25519", "credentials", "secrets",
     ...LOGIN_SAMPLES.names];
 const DATA_SAMPLES = ["secrets.yml", "secrets.yaml", "secrets.json", "credentials.json", ...LOGIN_SAMPLES.data];
-
-// One compiled deny check per privacy object, shared by isDenied and the scanners.
-const cache = new WeakMap();
-
-function compiled(privacy) {
-    let entry = cache.get(privacy);
-    if (!entry) {
-        const globs = privacy.denyGlobs ?? [];
-        const places = denyPlaces(globs, privacy.claudeRoot, true);
-        // all of them: "/?x" also reads as an optional "/"
-        const reads = (user) => (rel) => ((BUILTIN_HINT.test(rel) || LOGIN_HINT.test(rel)) && BUILTIN.test(rel)) || (user !== null && user.test(rel));
-        // the base matched none of these as places, so the old "?" reading is not added to them
-        const placed = compile(places.rooted, true, true, true, false);
-        const relative = reads(compile(globs));
-        // The Claude folder as written too: with a backslash or a drive letter it is not the same folder
-        const root = path.posix.resolve("/", privacy.claudeRoot);
-        const under = (abs) => (abs.startsWith(root + "/") ? abs.slice(root.length + 1) : abs.slice(1));
-        // no "?" as any one character, no "/" or "~/" place, no link: it only ever takes a denial away
-        const plain = reads(compile(globs, true, true, false));
-        const literal = (abs) => plain(under(abs));
-        const hit = (abs) => {
-            const spelled = places.spell(abs);
-            return (root !== places.roots[0] && relative(under(abs))) || spelled.relative.some(relative)
-                || (placed !== null && spelled.rooted.some((p) => placed.test(p)));
-        };
-        // A log also writes the home folder as ~ or $HOME: read that way too, a link or not.
-        const tilde = /^(?:.*?\/)?(?:~|\$HOME|\$\{HOME\})(?=\/|$)/;
-        const homeHit = (file, base) => {
-            if (!file.includes("~") && !file.includes("HOME") && !base.includes("~"))
-                return false;
-            const piece = slashes(file);
-            // a "~" that starts the file is the one that is home, not one in the folder before it
-            const joined = piece.startsWith("/") ? piece : /^(?:~|\$HOME|\$\{HOME\})(?:\/|$)/.test(piece) ? `/${piece}` : `${base}/${piece}`;
-            return tilde.test(joined) && hit(absolute(joined.replace(tilde, () => slashes(os.homedir())), "/"));
-        };
-        cache.set(privacy, entry = { root, roots: places.roots, literal, hit, homeHit });
-    }
-    return entry;
-}
-
-// The one reading of a path: forward slashes, no drive letter, absolute. ".." inside a name stays as it is.
-const slashes = (file) => file.replace(/\\/g, "/").replace(/^[A-Za-z]:/, "");
-
-function absolute(file, base) {
-    const piece = slashes(file);
-    const abs = piece.startsWith("/") ? piece : `${base}/${piece}`;
-    // resolve only what needs it: it is the slow part on large output
-    return abs[0] !== "/" || UNTIDY.test(abs) ? path.posix.resolve("/", abs) : abs;
-}
-
-// Is this one path denied? Fails closed on the roots and on anything unreadable, and folds case everywhere.
-function isDenied(file, privacy) {
-    try {
-        const { root, roots, hit, homeHit } = compiled(privacy);
-        const abs = absolute(file, "/");
-        return abs === "/" || abs === root || roots.includes(abs) || hit(abs) || homeHit(file, "/");
-    }
-    catch {
-        return true;
-    }
-}
 
 // A backslash is a separator in a Windows working folder, and part of a name in a POSIX one.
 const workingFolder = (cwd) => (cwd.startsWith("/") ? cwd : slashes(cwd));

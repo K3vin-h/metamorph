@@ -134,6 +134,26 @@ test("old text matching multiple times is rejected", async () => {
   } finally { fx.cleanup(); }
 });
 
+test("a refused record or host prints its hidden characters as visible escapes", async () => {
+  const fx = fixture("alpha\n", { absPath: "/elsewhere/SKILL.md", host: "x\u001b[31m\u202e" });
+  try {
+    const { id, recordPath } = prepare(fx);
+    const refused = async (wanted) => {
+      for (const run of [improver.reviewImprovement, improver.approveImprovement])
+        await assert.rejects(run(fx.pluginRoot, fx.claudeRoot, id), (err) => {
+          assert.ok(!/[\u001b\u202e]/.test(err.message), JSON.stringify(err.message));
+          return err.message.includes(wanted);
+        });
+    };
+    await refused("(x\\x1b[31m\\u{202E} host)");
+    const record = JSON.parse(fs.readFileSync(recordPath, "utf8"));
+    fs.writeFileSync(recordPath, JSON.stringify({ ...record, "k\u001b[2K\u202e": "a\u001bb" }));
+    await refused("field k\\x1b[2K\\u{202E} contains control characters");
+  } finally {
+    fx.cleanup();
+  }
+});
+
 test("overlapping edits and too many edits are rejected", async () => {
   const fx = fixture(`${FM}abcdef\n`);
   try {

@@ -35,6 +35,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.scrubSecrets = scrubSecrets;
 exports.scrubTokenShapes = scrubTokenShapes;
+exports.scrubWhole = scrubWhole;
 exports.confinePath = confinePath;
 exports.wrapUntrusted = wrapUntrusted;
 exports.stripDirectives = stripDirectives;
@@ -104,6 +105,11 @@ const SECRET_PATTERNS = [
 // Only what a token looks like by itself: no rule that goes by the word before a value.
 const SHAPE_PATTERNS = [new RegExp(`\\b${SK_PK}[\\w\\-]{16,}`, "gi"),
     ...SECRET_PATTERNS.filter((p) => p !== KEYWORD_KEY && p !== ENV_LINE && p !== BEARER)];
+// Key blocks and JWTs: what is unknown once another rule has taken their start.
+const WHOLE_PATTERNS = [...SECRET_PATTERNS.slice(0, 2), JWT];
+function scrubWhole(text) {
+    return replaceAll(text, WHOLE_PATTERNS);
+}
 function scrubTokenShapes(text) {
     return replaceAll(text, SHAPE_PATTERNS);
 }
@@ -195,7 +201,8 @@ function stripDirectives(text) {
     return result;
 }
 function sha256(content) {
-    return crypto.createHash("sha256").update(content, "utf8").digest("hex");
+    // The same digest without a hash object; Node 18 doesn't have it.
+    return crypto.hash ? crypto.hash("sha256", content) : crypto.createHash("sha256").update(content, "utf8").digest("hex");
 }
 // For the tests, so none of these is left without a planted secret.
 exports.SECRET_PATTERNS = SECRET_PATTERNS;

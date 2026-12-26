@@ -1,6 +1,7 @@
 "use strict";
 // One log folded into numbers, row by row. No log text outlives its row: paths, commands and IDs that must be told apart
 // are kept as hashes. A skill keeps a name only when it is one from the name list.
+const fs = require("fs");
 const path = require("path");
 const { sha256 } = require("../security.js");
 const { openSession, linesOf, isUsable, isTooDeep, KNOWN_TYPES } = require("./readSession.js");
@@ -120,17 +121,23 @@ function checksOf(command) {
         ops.pop();
         words.pop();
     }
+    const found = words.map((w) => {
+        const whole = w.join(" ").trim();
+        const prefix = whole.match(PREFIX)?.[0] ?? "";
+        const text = whole.slice(prefix.length);
+        return { prefix, text, kinds: CHECKS.filter(([, pattern]) => pattern.test(text)).map(([kind]) => kind) };
+    });
+    // Most commands hold no check, and the rest of the work is only for those that do.
+    if (found.every(({ kinds }) => kinds.length === 0))
+        return [];
     // Bash runs nothing of a text whose constructs don't pair up.
     // Read once more only when it can matter: a long list of commands takes long to read.
     const parts = command.length <= MAX_COMMAND && CONSTRUCT_OR_EXIT.test(command) ? commands.partsOf(command) : undefined;
     if (parts === null)
         return [];
-    const segments = words.map((w) => {
-        const whole = w.join(" ").trim();
-        const prefix = whole.match(PREFIX)?.[0] ?? "";
-        const text = whole.slice(prefix.length);
+    const segments = found.map(({ prefix, text, kinds }) => {
         const variables = prefix.replace(/timeout \d+ +/g, "").split(" ").filter(Boolean);
-        return { text, isTimed: /(?:^| )timeout \d/.test(prefix),
+        return { text, kinds, isTimed: /(?:^| )timeout \d/.test(prefix),
             isKnown: variables.every((v) => PLAIN_VARIABLE.test(v)) && isKnownForm(text) };
     });
     // A command cut here may go on with a pipe or "||", so its result says nothing.
@@ -140,7 +147,7 @@ function checksOf(command) {
     // Found once: asked for every segment, a long chain of commands would take quadratic time.
     const other = ops.findIndex((op) => op !== "&&" && op !== ";" && op !== "\n");
     const lastLoose = ops.findLastIndex((op) => op !== "&&");
-    return segments.slice(0, reached(segments, ops, parts)).flatMap((segment, i) => CHECKS.filter(([, pattern]) => pattern.test(segment.text)).map(([kind]) => ({
+    return segments.slice(0, reached(segments, ops, parts)).flatMap((segment, i) => segment.kinds.map((kind) => ({
         kind,
         passes: isWhole && isAllKnown && segment.isKnown && (other === -1 || other >= i) && lastLoose < i,
         // Only alone: a "cd", a redirect or a time limit can fail without the check having run.
@@ -317,7 +324,7 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
         if (name === "Bash") {
             // The words for a command that worked, and for one that failed or whose end nobody knows. The second holds
             // until a result says which it is.
-            call.words = [commands.commandOf(input.command, false), commands.commandOf(input.command, true)];
+            call.words = commands.bothOf(input.command);
             Object.assign(call, call.words[1]);
             // Hashed once for the call: once for each check of a long command would take quadratic time.
             const text = typeof input.command === "string" ? input.command.trim() : "";
@@ -571,15 +578,42 @@ function dropEarlier(log) {
     }
 }
 
+// Younger than this, one more change could leave a file's times as they are.
+const SETTLED_MS = 3000;
+// The file and state a log was read in, and how it was read: with all of it the same, reading it again gives the same.
+const stampOf = ({ dev, ino, size, mtimeNs, ctimeNs }, how) => [dev, ino, size, mtimeNs, ctimeNs, how].join(":");
+
+// What was kept of the log a path leads to now. The file is not opened: the stamp is that of the file that was read.
+function keptOf(file, how, { before }) {
+    const kept = before.get(file);
+    try {
+        return kept?.stamp === stampOf(fs.lstatSync(file, { bigint: true }), how) ? kept : undefined;
+    }
+    catch {
+        // The read says what is wrong.
+        return undefined;
+    }
+}
+
 // null when the log can't be read; broken counts its damaged lines. isRecent: it may still be being written.
-async function readLog(file, { isMain = false, isRecent = false, names } = {}) {
+// logs: { before, now }, what the last build kept and what this one keeps. The caller has asked whether the log may be
+// opened, also when it is then not opened; nobody may change a log that was given.
+async function readLog(file, { isMain = false, isRecent = false, names, logs } = {}) {
+    const how = logs && JSON.stringify([isMain, isRecent, [...names.agents], [...names.skills]]);
+    const kept = logs && keptOf(file, how, logs);
+    if (kept) {
+        logs.now.set(file, kept);
+        return kept.log;
+    }
+    let stamp = null; // of a log that can be kept
     const { log, onRow } = folder(isMain, names);
     let broken = 0;
     let isLastBroken = false;
     try {
         const handle = await openSession(file);
         try {
-            const { size } = await handle.stat();
+            const began = Date.now();
+            const stat = await handle.stat({ bigint: true });
             for await (const line of linesOf(handle)) {
                 isLastBroken = false;
                 if (!line.trim())
@@ -597,8 +631,11 @@ async function readLog(file, { isMain = false, isRecent = false, names } = {}) {
                 }
                 broken += isLastBroken ? 1 : 0;
             }
-            if ((await handle.stat()).size < size)
+            const after = await handle.stat({ bigint: true });
+            if (after.size < stat.size)
                 return null;
+            if (!isLastBroken && began - Number(stat.ctimeMs) > SETTLED_MS && stampOf(after, how) === stampOf(stat, how))
+                stamp = stampOf(stat, how);
         }
         finally {
             await handle.close();
@@ -610,6 +647,10 @@ async function readLog(file, { isMain = false, isRecent = false, names } = {}) {
     dropEarlier(log);
     // A last line without its end is still being written. After a line's end comes one more, empty, which resets this.
     log.broken = broken - (isRecent && isLastBroken ? 1 : 0);
+    log.ordered = log.steps.filter((s) => !s.isDropped).sort((a, b) => a.at === b.at ? 0 : a.at < b.at ? -1 : 1);
+    log.ordered.forEach((step, i) => step.n = i + 1);
+    if (logs && stamp)
+        logs.now.set(file, { stamp, log });
     return log;
 }
 

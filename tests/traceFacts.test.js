@@ -107,6 +107,65 @@ test("counts a hand-made session", () => world(async (w) => {
     assert.deepStrictEqual([b.requests, c.requests, c.tokens, c.context], [1, 0, null, null]);
 }));
 
+// Counts how often the user's settings are opened while run() builds, with a clock that moves on by step at each look.
+async function settingsReads(w, step, run) {
+    const { openSync } = fs;
+    let reads = 0;
+    let clock = 0;
+    fs.openSync = (file, ...rest) => {
+        reads += file === w.at("home/.claude/settings.json") ? 1 : 0;
+        return openSync(file, ...rest);
+    };
+    // An assignment is refused on Node 18.
+    const was = Object.getOwnPropertyDescriptor(performance, "now");
+    Object.defineProperty(performance, "now", { configurable: true, value: () => clock += step });
+    try {
+        await run();
+    }
+    finally {
+        fs.openSync = openSync;
+        delete performance.now;
+        if (was)
+            Object.defineProperty(performance, "now", was);
+    }
+    return reads;
+}
+
+test("the rules are read again for the next agent only when a moment has passed", () => world(async (w) => {
+    handSession(w);
+    w.settings({ permissions: { deny: ["Read(/srv/x)"] } });
+    for (let i = 0; i < 30; i++)
+        w.log(w.agent(`x${i}`), agentRows(w.at("repo")));
+    const quick = await settingsReads(w, 0, () => w.snapshot());
+    assert.ok(quick < 10, `${quick} reads`);
+    // Two looks at 33 agents each: the info file and the log.
+    const slow = await settingsReads(w, 21, () => w.snapshot());
+    assert.ok(slow >= 60, `${slow} reads`);
+}));
+
+test("a rule that comes while the logs are read closes the next ones, and the build is not answered from", () => world(async (w) => {
+    handSession(w);
+    const opened = new Set();
+    const { open } = fs.promises;
+    fs.promises.open = async (file, ...rest) => {
+        const name = path.basename(String(file));
+        opened.add(name);
+        if (name === "agent-aaa.jsonl") {
+            w.settings({ permissions: { deny: ["Read(~/.claude/projects/**)"] } });
+            await new Promise((resolve) => setTimeout(resolve, 40));
+        }
+        return open(file, ...rest);
+    };
+    try {
+        const kept = await w.snapshot();
+        assert.deepStrictEqual([opened.has("agent-aaa.jsonl"), opened.has("agent-bbb.jsonl")], [true, false]);
+        assert.strictEqual(stillAllowed(kept), "blocked");
+    }
+    finally {
+        fs.promises.open = open;
+    }
+}));
+
 test("skills that are not yours are counted, never named", () => world(async (w) => {
     const body = (name) => `Base directory for this skill: /skills/${name}\n\ntext`;
     w.log(w.main, [f.assistant([f.toolUse("s1", "Skill", { skill: "plugin:one" })]), f.toolResult("s1", "ok"),
@@ -209,7 +268,123 @@ test("an excluded project's session is read for its folders only", () => world(a
     await refused(w, "excluded", [MAIN]);
 }));
 
-test("with reading off or unusable settings nothing is opened", () => world(async (w) => {
+test("the log of an excluded project is not read past the row that names it", () => world(async (w) => {
+    w.log(w.main, [f.user("a", { cwd: w.at("repo") }), ...Array(8).fill({ type: "mode", x: "z".repeat(1e6) })]);
+    w.config({ trace: { exclude: { projects: [w.at("repo")] } } });
+    const handle = await fs.promises.open(__filename);
+    const proto = Object.getPrototypeOf(handle);
+    await handle.close();
+    const real = proto.read;
+    let bytes = 0;
+    proto.read = async function read(...args) {
+        const result = await real.apply(this, args);
+        bytes += result.bytesRead;
+        return result;
+    };
+    try {
+        await refused(w, "excluded", [MAIN]);
+    }
+    finally {
+        proto.read = real;
+    }
+    assert.ok(bytes > 0 && bytes < 4e6, `${bytes} bytes in two builds`);
+}));
+
+test("a session that also ran in an excluded project is excluded", () => world(async (w) => {
+    const [repo, client] = [w.at("repo"), w.at("client")];
+    fs.mkdirSync(path.join(client, ".git/HEAD"), { recursive: true });
+    w.log(w.main, [f.user("a", { cwd: repo }), f.user("b", { cwd: client }), f.user("c", { cwd: repo })]);
+    const kept = await w.snapshot();
+    assert.strictEqual(stillAllowed(kept), "same");
+    w.config({ trace: { exclude: { projects: [client] } } });
+    assert.strictEqual(stillAllowed(kept), "excluded");
+    await refused(w, "excluded", [MAIN]);
+    w.config({ trace: { exclude: { projects: [w.at("other")] } } });
+    assert.strictEqual((await w.build()).agents.length, 1);
+    // No folder at all is an unknown one.
+    w.log(w.main, [f.user("a")]);
+    await refused(w, "excluded", [MAIN]);
+}));
+
+test("a folder added after the folders were read is asked about before anything is shown", () => world(async (w) => {
+    const [repo, client] = [w.at("repo"), w.at("client")];
+    fs.mkdirSync(path.join(client, ".git/HEAD"), { recursive: true });
+    w.log(w.main, [f.user("a", { cwd: repo })]);
+    w.config({ trace: { exclude: { projects: [client] } } });
+    const { open } = fs.promises;
+    const add = (row) => {
+        let opens = 0;
+        fs.promises.open = (file, ...rest) => {
+            if (file === w.main && ++opens === 2)
+                fs.appendFileSync(w.main, `${JSON.stringify(row)}\n`);
+            return open(file, ...rest);
+        };
+    };
+    try {
+        add(f.user("b", { cwd: repo }));
+        assert.strictEqual((await w.snapshot()).overview.agents.length, 1);
+        add(f.user("c", { cwd: client }));
+        await assert.rejects(w.snapshot(), { reason: "changed" });
+        await assert.rejects(w.snapshot(), { reason: "excluded" });
+    }
+    finally {
+        fs.promises.open = open;
+    }
+}));
+
+test("a session with more folders than can be asked about is not shown", () => world(async (w) => {
+    const [repo, client] = [w.at("repo"), w.at("client")];
+    fs.mkdirSync(path.join(client, ".git/HEAD"), { recursive: true });
+    // One folder in many spellings, which count as one once they are resolved.
+    w.log(w.main, [...Array.from({ length: 501 }, (_, i) => f.user("a", { cwd: repo + "/".repeat(i) })), f.user("b", { cwd: client })]);
+    w.config({ trace: { exclude: { projects: [client] } } });
+    await assert.rejects(w.snapshot(), { reason: "blocked" });
+}));
+
+test("settings that change while the folders are read never leave a list of some of them in use", () => world(async (w) => {
+    const repo = w.at("repo");
+    w.log(w.main, [f.user("a", { cwd: repo }), f.user("b", { cwd: w.at("repo/src") })]);
+    w.config({ trace: { exclude: { projects: [repo] } } });
+    const { open } = fs.promises;
+    fs.promises.open = (...args) => {
+        w.config({});
+        return open(...args);
+    };
+    try {
+        await assert.rejects(w.snapshot(), (err) => err instanceof FactsError && err.reason === "excluded");
+    }
+    finally {
+        fs.promises.open = open;
+    }
+}));
+
+const OTHER = "99999999-2222-4333-8444-555555555555";
+
+test("an excluded session ID counts under every name of the log", () => world(async (w) => {
+    // The log has another ID now, and a link stands under the excluded one.
+    const real = path.join(path.dirname(w.main), `${OTHER}.jsonl`);
+    w.log(real, [f.user("a", { cwd: w.at("repo") })]);
+    fs.symlinkSync(real, w.main);
+    const { snapshot } = w;
+    const build = () => buildSnapshot(findSession(OTHER, w.projects), w.projects, w.options);
+    const kept = await build();
+    w.config({ trace: { exclude: { sessions: [ID] } } });
+    assert.strictEqual(stillAllowed(kept), "excluded");
+    // By the ID of the file itself, then by the excluded one.
+    await refused({ ...w, build, trace: snapshot }, "excluded", []);
+    assert.strictEqual(findSession(ID, w.projects), fs.realpathSync(real));
+    await refused({ ...w, build, trace: snapshot }, "excluded", []);
+    w.config({ trace: { exclude: { sessions: ["77777777"] } } });
+    assert.strictEqual((await build()).overview.agents.length, 1);
+    // More names than can be asked about: closed, but nobody excluded this session.
+    for (let i = 0; i < 64; i++)
+        fs.symlinkSync(real, path.join(path.dirname(w.main), `link${i}`));
+    await assert.rejects(build(), (err) => err.reason === "blocked");
+    w.config({});
+    assert.strictEqual((await build()).overview.agents.length, 1);
+}));
+
+test("with reading off or unusable settings nothing is opened",() => world(async (w) => {
     handSession(w);
     w.config({ read: { transcripts: false } });
     await refused(w, "settings", []);

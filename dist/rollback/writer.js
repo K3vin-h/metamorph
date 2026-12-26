@@ -178,7 +178,8 @@ function loadManifest(pluginRoot) {
     }
     catch (err) {
         // Corrupt manifest = lost rollback history; surface it instead of failing silently
-        (0, hookErrors_js_1.logHookError)(pluginRoot, "read-manifest", `manifest.json corrupted — rollback history unavailable: ${err instanceof Error ? err.message : err}`);
+        // Fixed text for a parse failure: the parser's message can quote the file
+        (0, hookErrors_js_1.logHookError)(pluginRoot, "read-manifest", `manifest.json corrupted — rollback history unavailable: ${err instanceof SyntaxError ? "not valid JSON" : err.message}`);
         return { manifest: { entries: {} }, corrupt: true };
     }
 }
@@ -200,7 +201,7 @@ function quarantineManifest(pluginRoot) {
 }
 function writeManifest(pluginRoot, manifest) {
     const p = manifestPath(pluginRoot);
-    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.mkdirSync(path.dirname(p), { recursive: true, mode: 0o700 });
     (0, atomicWrite_js_1.atomicWrite)(p, JSON.stringify(manifest, null, 2), { mode: 0o600 });
 }
 // Backups must live under <pluginRoot>/backups and end in .metamorph-bak
@@ -342,7 +343,7 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
     let backupPath = null;
     if (existed) {
         const backupDir = path.join(pluginRoot, "backups", path.dirname(relPath));
-        fs.mkdirSync(backupDir, { recursive: true });
+        fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
         // Unique per write: a retry or a quarantined manifest can never lose an older backup
         backupPath = path.join(pluginRoot, "backups", `${relPath}.${Date.now()}-${crypto.randomBytes(4).toString("hex")}.metamorph-bak`);
         try {

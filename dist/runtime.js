@@ -43,12 +43,14 @@ const os = require("os");
 const { atomicWrite } = require("./atomicWrite.js");
 const { withLock } = require("./fileLock.js");
 const crypto = require("crypto");
+// What metamorph makes in the data folder is for the user alone, whatever the umask and the plugin's own files say.
+const makeFolder = (dir) => fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 function copyPathIfMissing(src, dest, skip) {
     if (src === skip || !fs.existsSync(src))
         return;
     const stat = fs.statSync(src);
     if (stat.isDirectory()) {
-        fs.mkdirSync(dest, { recursive: true });
+        makeFolder(dest);
         for (const entry of fs.readdirSync(src)) {
             copyPathIfMissing(path.join(src, entry), path.join(dest, entry), skip);
         }
@@ -57,12 +59,12 @@ function copyPathIfMissing(src, dest, skip) {
     // lstat: existsSync is false for a dangling link, and copying would write through it
     if (fs.lstatSync(dest, { throwIfNoEntry: false }))
         return;
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    makeFolder(path.dirname(dest));
     // Whole or not at all, so that an interrupted copy is not taken for the file at the next run; and never over
     // a file that appeared meanwhile
     const taken = new Error("already there");
     try {
-        atomicWrite(dest, fs.readFileSync(src), { mode: stat.mode & 0o7777, beforeRename: () => {
+        atomicWrite(dest, fs.readFileSync(src), { mode: stat.mode & 0o700, beforeRename: () => {
                 if (fs.lstatSync(dest, { throwIfNoEntry: false }))
                     throw taken;
             } });
@@ -262,7 +264,7 @@ function rebaseEntry(entry, oldBackups, newBackups) {
         if (fs.existsSync(moved) && fs.readFileSync(moved).equals(src))
             return { ...entry, backupPath: moved };
         const unique = path.join(newBackups, `${rel.replace(/\.metamorph-bak$/, "")}.${Date.now()}-${crypto.randomBytes(4).toString("hex")}.metamorph-bak`);
-        fs.mkdirSync(path.dirname(unique), { recursive: true });
+        makeFolder(path.dirname(unique));
         fs.copyFileSync(entry.backupPath, unique, fs.constants.COPYFILE_EXCL);
         fs.chmodSync(unique, 0o600);
         return { ...entry, backupPath: unique };
@@ -293,7 +295,7 @@ function keepCopy(bytes, backups) {
     if (!bytes)
         return null;
     try {
-        fs.mkdirSync(backups, { recursive: true });
+        makeFolder(backups);
         const prefix = "manifest.json.corrupt-";
         const same = fs.readdirSync(backups).find((n) => n.startsWith(prefix) && fs.readFileSync(path.join(backups, n)).equals(bytes));
         if (same)
@@ -331,7 +333,7 @@ function mergeLists(dataRoot, pluginRoot) {
 }
 // Returns the damaged backup lists, for the caller to name
 function ensurePersistentData(pluginRoot, dataRoot) {
-    fs.mkdirSync(dataRoot, { recursive: true });
+    makeFolder(dataRoot);
     if (path.resolve(pluginRoot) === path.resolve(dataRoot))
         return [];
     // One-time copy from the plugin's own folder, never from a neighbouring one; the marker stops
@@ -352,7 +354,7 @@ function ensurePersistentData(pluginRoot, dataRoot) {
     // Nothing is written without a list to bring in, so there is nothing to lock
     const { held, report } = fs.existsSync(shipped) ? withLock(lock, merge, { timeoutMs: 10000, staleMs: 30000 }) : merge();
     // The merge waits for a repair; the copy is done, so that what the user deletes stays deleted
-    atomicWrite(held ? copied : marker, new Date().toISOString());
+    atomicWrite(held ? copied : marker, new Date().toISOString(), { mode: 0o600 });
     return report;
 }
 //# sourceMappingURL=runtime.js.map
