@@ -4,7 +4,7 @@ See where your Claude Code agents spent their time and tokens, and what failed.
 
 **Version 2 is in development and not published yet.** Version 1 stays on `main`.
 
-You need Node.js 18 or newer. There are no dependencies to install and nothing to build. macOS and Linux are supported; Windows is not. It reads Claude Code sessions only. The `/metamorph` pane needs Claude Code 2.1.337 or newer.
+You need Node.js 18.2 or newer. There are no dependencies to install and nothing to build. macOS and Linux are supported; Windows is not. It reads Claude Code sessions only. The `/metamorph` pane needs Claude Code 2.1.337 or newer.
 
 ## See what happened in a session
 

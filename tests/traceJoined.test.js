@@ -153,7 +153,14 @@ function home() {
     };
     const addSteps = () => fs.appendFileSync(file("nest"), [s.use(90000, "late", ["late1", "Bash", { command: secret() }]),
         s.result(91000, "late1"), s.end(92000, "late2")].map((row) => `${JSON.stringify(row)}\n`).join(""));
-    return { top, main, env, config, write, addAgent, addSteps,
+    // Claude Code replaces the info file once, when the agent has ended.
+    const finish = () => {
+        const info = file("own").replace(/jsonl$/, "meta.json");
+        write(`${info}.tmp`, { ...JSON.parse(fs.readFileSync(info, "utf8")), finished: true });
+        fs.renameSync(`${info}.tmp`, info);
+    };
+    const unfinished = () => meta(file("own"), { agentType: "my-reviewer", toolUseId: ids[0], finished: undefined });
+    return { top, main, env, config, write, addAgent, addSteps, finish, unfinished,
         program: (name) => at("plugin/dist", ...name.split("/")) };
 }
 
@@ -333,6 +340,29 @@ test("a running server: new steps of a subagent, numbers that stay, and an exclu
         }
     });
 
+test("an info file replaced when its agent ends does not make the session read as changed", { timeout: 60000 },
+    async () => {
+        const box = home();
+        try {
+            box.unfinished();
+            await serve(box, {}, async ({ get, until }) => {
+                const { revision } = (await get("/api/overview")).data;
+                box.finish();
+                for (const url of ["/api/overview", "/api/flame", "/api/agents/agent-1/trace"])
+                    assert.strictEqual((await get(url)).status, 200, url);
+                const seen = [];
+                await until("/api/overview", (a) => {
+                    seen[seen.length] = a.status;
+                    return a.status === 200 && a.data.revision > revision;
+                });
+                assert.deepStrictEqual([...new Set(seen)], [200]);
+            });
+        }
+        finally {
+            rmTemp(box.top);
+        }
+    });
+
 test("METAMORPH_UNFINISHED_TRACE and the old routes change nothing", { timeout: 60000 }, async () => {
     const box = home();
     try {
@@ -346,6 +376,79 @@ test("METAMORPH_UNFINISHED_TRACE and the old routes change nothing", { timeout: 
             });
         }
         assert.deepStrictEqual(seen[1], seen[0]);
+    }
+    finally {
+        rmTemp(box.top);
+    }
+});
+
+const NO_LOG = "There is no session log that can be read.";
+
+// What New terminal reads and checks with, taken from the pane's program as --show hands it over.
+async function newTerminal(box, run) {
+    const before = Object.fromEntries(Object.keys(box.env).map((name) => [name, process.env[name]]));
+    Object.assign(process.env, box.env);
+    try {
+        let source;
+        await require(box.program("chip/session.js")).main(["--show", "--log", box.main],
+            { terminal: async (given) => { source = given; } });
+        await run(source);
+    }
+    finally {
+        for (const [name, value] of Object.entries(before)) {
+            if (value === undefined)
+                delete process.env[name];
+            else
+                process.env[name] = value;
+        }
+    }
+}
+
+test("a main log that was deleted is gone everywhere; one that can't be opened keeps the last facts",
+    { timeout: 60000 }, async () => {
+        const box = home();
+        try {
+            await serve(box, {}, async ({ get, until }) => newTerminal(box, async ({ build, check }) => {
+                const snapshot = await build({ have: 0 });
+                assert.strictEqual(check(snapshot), "same");
+                if (process.getuid?.() !== 0) {
+                    fs.chmodSync(box.main, 0);
+                    for (let i = 0; i < 12; i++) {
+                        await get("/api/ping");
+                        assert.strictEqual((await get("/api/overview")).status, 200);
+                        await new Promise((resolve) => setTimeout(resolve, 250));
+                    }
+                    assert.strictEqual(check(snapshot), "same");
+                    fs.chmodSync(box.main, 0o600);
+                }
+                const first = pane(box, ["--view", "agents", "--keep"]);
+                fs.renameSync(box.main, `${box.main}.away`);
+                const gone = await get("/api/overview");
+                assert.deepStrictEqual([gone.status, gone.error], [403, NO_LOG]);
+                assert.strictEqual(check(snapshot), "no-log");
+                assert.deepStrictEqual(pane(box, ["--view", "agents", "--keep"], first.held), { reason: "no-log" });
+                for (let i = 0; i < 3; i++)
+                    assert.strictEqual((await get("/api/ping")).data.reason, NO_LOG.slice(0, -1));
+                assert.strictEqual((await get("/api/overview")).error, NO_LOG);
+                fs.renameSync(`${box.main}.away`, box.main);
+                await until("/api/overview", (a) => a.status === 200);
+            }));
+        }
+        finally {
+            rmTemp(box.top);
+        }
+    });
+
+test("New terminal shows nothing once the config it was started with is gone", { timeout: 60000 }, async () => {
+    const box = home();
+    try {
+        await newTerminal(box, async ({ build, check }) => {
+            const snapshot = await build({ have: 0 });
+            assert.strictEqual(check(snapshot), "same");
+            fs.rmSync(box.config);
+            assert.strictEqual(check(snapshot), "settings");
+            await assert.rejects(build({ have: 0 }), { reason: "settings" });
+        });
     }
     finally {
         rmTemp(box.top);

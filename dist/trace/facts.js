@@ -747,6 +747,17 @@ async function read(session, list, agents, names, revision, numbers) {
     return { overview, flame, traces };
 }
 
+// Gone, not merely unreadable: a log that can't be read for another reason keeps what was read from it.
+function isDeleted(file) {
+    try {
+        fs.lstatSync(file);
+        return false;
+    }
+    catch (err) {
+        return err.code === "ENOENT";
+    }
+}
+
 async function snapshot(mainFile, projectsRoot, options) {
     const session = await open(mainFile, projectsRoot, options);
     const namesOf = (limits) => loadNames({ configRoot: session.root, projects: projectsOf(session.folders[0]), limits });
@@ -760,6 +771,8 @@ async function snapshot(mainFile, projectsRoot, options) {
     const watch = watchList(session, list, options);
     // Asked again before an answer: the same limits, folders, types and names as when this was built.
     const again = () => {
+        if (isDeleted(session.file))
+            return "no-log";
         const limits = session.limitsNow();
         if (limits.excludesSession({ id: session.id, folder: session.folders[0] }))
             return "excluded";

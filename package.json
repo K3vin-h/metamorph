@@ -4,7 +4,7 @@
   "description": "See where your Claude Code agents spent their time and tokens, and what failed",
   "main": "dist/index.js",
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=18.2.0"
   },
   "scripts": {
     "lint": "node scripts/check-syntax.mjs",

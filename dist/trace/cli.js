@@ -6,7 +6,7 @@ const { loadPrivacy } = require("./privacy.js");
 // Read through the module when used.
 const facts = require("./facts.js");
 const { followTrace } = require("./live.js");
-const { startServer } = require("./server.js");
+const { startServer, checkPort } = require("./server.js");
 
 const DEFAULT_PORT = 4870;
 const SHORT_ID = /^[0-9a-f][0-9a-f-]{0,6}$/i;
@@ -92,13 +92,21 @@ async function runTrace(args, { dataRoot, pluginRoot, claudeRoot }) {
     settings();
     const projects = path.join(claudeRoot, "projects");
     const file = findSession(session, projects);
+    await checkPort(port);
     // Facts only: nothing here builds the text of a log. The settings are read again for each rebuild, so a new
     // exclusion applies to a session being followed; settings() before and after refuses a config that went away.
     // The log is confined again too: a folder on the way to it may since have become a link out of projects.
     const live = await followTrace(file, async ({ revision, numbers }) => {
         settings();
-        const snapshot = await facts.buildSnapshot(findSession(file, projects), projects,
-            { dataRoot, pluginRoot, revision, numbers });
+        let log;
+        try {
+            log = findSession(file, projects);
+        }
+        catch {
+            // The same sentence as the check before an answer gives.
+            throw new facts.FactsError("no-log");
+        }
+        const snapshot = await facts.buildSnapshot(log, projects, { dataRoot, pluginRoot, revision, numbers });
         settings();
         return snapshot;
     });

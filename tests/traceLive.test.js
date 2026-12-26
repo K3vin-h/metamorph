@@ -136,7 +136,7 @@ test("a failed rebuild keeps the last snapshot and is not repeated before the pa
             throw new Error("/secret/path");
     } }));
 
-test("a missing log keeps the last snapshot, and is followed again once it is back", () =>
+test("a log that can't be looked at, while the check still says same, keeps the last snapshot until it is back", () =>
     following(async ({ live, file, later }) => {
         fs.renameSync(file, `${file}.away`);
         const state = await later();
@@ -173,20 +173,23 @@ test("after a failure the rebuild runs again, log unchanged, with a pause that g
     } });
 });
 
-test("one slow build is still followed; two in a row are not", () => {
+const STOPPED = "trace: this log is too large to follow. Run the command again to update.";
+
+test("the first build does not count; then one slow build is still followed, two in a row are not", () => {
     let slow;
-    const took = [5000, 10, 5000, 5000];
-    return following(async ({ file, count, later }) => {
-        for (let n = 2; n <= 4; n++) {
+    const took = [9000, 5000, 10, 5000, 5000];
+    return following(async ({ file, count, later, logged }) => {
+        for (let n = 2; n <= 5; n++) {
             append(file, f.prompt(`row ${n}`));
             const state = await later();
             assert.equal(count.builds, n);
-            assert.equal(state.reason, n < 4 ? null : "this log is too large to follow");
+            assert.equal(state.reason, n < 5 ? null : "this log is too large to follow");
             assert.equal(state.retrying, false);
         }
         append(file, f.prompt("more"));
         await later();
-        assert.equal(count.builds, 4);
+        assert.equal(count.builds, 5);
+        assert.deepEqual(logged, [STOPPED], "said once");
     }, { build: (n) => { slow(took[n - 1]); }, clock: (wait) => { slow = wait; } });
 });
 
@@ -216,12 +219,47 @@ test("builds are timed by a clock that a change of the system time does not move
     }
 });
 
-test("running: the log changed in the last 5 minutes", () =>
-    following(async ({ live, wait }) => {
-        assert.equal(live.poll().running, true);
-        wait(5 * 60 * 1000 + 5000);
-        assert.equal(live.poll().running, false);
-    }));
+test("what the ping says in each state: following, reading again, refused, stopped, log gone", () => {
+    let slow;
+    let took = 0;
+    let error = null;
+    return following(async ({ live, file, wait, later, world }) => {
+        const says = () => {
+            const { reason, retrying, ...rest } = live.poll();
+            assert.deepEqual(Object.keys(rest), ["revision"]);
+            return [reason, retrying];
+        };
+        assert.deepEqual(says(), [null, false], "following");
+        world.said = (s) => s.n === 1 ? "changed" : "same";
+        assert.deepEqual(says(), [null, true], "reading again");
+        await live.idle();
+        assert.deepEqual(says(), [null, false]);
+        // The first ping after an exclusion.
+        world.said = () => "excluded";
+        error = new FactsError("excluded");
+        assert.deepEqual(says(), ["You exclude this session", true], "refused, and watched");
+        await live.idle();
+        assert.deepEqual(says(), ["You exclude this session", true]);
+        world.said = () => "same";
+        error = null;
+        await later();
+        fs.renameSync(file, `${file}.away`);
+        wait(60000);
+        assert.deepEqual(says(), ["the log can't be read", true], "log gone");
+        fs.renameSync(`${file}.away`, file);
+        await later();
+        took = 5000;
+        for (const row of ["two", "three"]) {
+            append(file, f.prompt(row));
+            await later();
+        }
+        assert.deepEqual(says(), ["this log is too large to follow", false], "stopped");
+    }, { build: () => {
+        slow(took);
+        if (error)
+            throw error;
+    }, clock: (wait) => { slow = wait; } });
+});
 
 test("a watched file that grows, and a watched file going quiet, each rebuild once", () => {
     let other;
@@ -279,7 +317,7 @@ test("facts that may not be shown: dropped, with the sentence, also from the pin
             world.said = () => reason;
             const state = live.poll();
             assert.deepEqual([live.snapshot(), state.revision, state.reason, state.retrying],
-                [null, 2, REASONS[reason].slice(0, -1), false]);
+                [null, 2, REASONS[reason].slice(0, -1), true]);
             assert.deepEqual(live.check(), { status: 403, error: REASONS[reason] });
             await live.idle();
             await later();
@@ -411,15 +449,70 @@ test("following stopped because the log is slow: changed limits still take the f
     let slow;
     let fast = false;
     return following(async ({ live, file, later, world, count }) => {
-        append(file, f.prompt("two"));
-        assert.equal((await later()).reason, "this log is too large to follow");
-        world.said = (s) => s.n < 3 ? "excluded" : "same";
-        fast = false;
+        for (const row of ["two", "three"]) {
+            append(file, f.prompt(row));
+            await later();
+        }
+        assert.equal(live.poll().reason, "this log is too large to follow");
+        world.said = (s) => s.n < 4 ? "excluded" : "same";
+        fast = true;
         assert.equal(live.check().error, REASONS.excluded);
         assert.equal(live.snapshot(), null);
         await live.idle();
-        assert.deepEqual([count.builds, live.snapshot().n], [3, 3]);
+        assert.deepEqual([count.builds, live.snapshot().n], [4, 4]);
     }, { build: () => { slow(fast ? 0 : 5000); }, clock: (wait) => { slow = wait; } });
+});
+
+test("with nothing held it is tried again, also after following has stopped", () => {
+    let slow;
+    let error = null;
+    return following(async ({ live, file, later, world, count }) => {
+        for (const row of ["two", "three"]) {
+            append(file, f.prompt(row));
+            await later();
+        }
+        error = new FactsError("failed");
+        world.said = () => "changed";
+        live.check();
+        await live.idle();
+        world.said = () => "same";
+        error = null;
+        await later();
+        assert.deepEqual([count.builds, live.snapshot()?.n], [5, 5]);
+    }, { build: () => {
+        slow(error ? 0 : 5000);
+        if (error)
+            throw error;
+    }, clock: (wait) => { slow = wait; } });
+});
+
+test("a build from before a drop that fails is not reported", () => {
+    let break_;
+    return following(async ({ live, file, wait, later, logged, world, count }) => {
+        append(file, f.prompt("two"));
+        wait(60000);
+        live.poll();
+        const old = live.idle();
+        world.said = () => "changed";
+        live.check();
+        world.said = () => "same";
+        break_(new Error("/secret/path"));
+        await old;
+        assert.deepEqual([live.check(), live.revision(), logged], [{ status: 409, error: CHANGED }, 2, []]);
+        await later(2100);
+        assert.deepEqual([count.builds, live.snapshot().n], [3, 3]);
+    }, { build: (n) => n === 2 ? new Promise((_, reject) => { break_ = reject; }) : undefined });
+});
+
+test("a watched file that can't be looked at after a build leaves the last snapshot whole", () => {
+    let loop;
+    return following(async ({ live, file, root, later }) => {
+        loop = path.join(root, "loop");
+        fs.symlinkSync(loop, loop);
+        append(file, f.prompt("two"));
+        const state = await later();
+        assert.deepEqual([state.revision, live.snapshot().n, state.retrying], [1, 1, true]);
+    }, { watch: () => loop ? [loop] : [] });
 });
 
 test("a log that grew too large to read: changed limits still take the facts away", () => {

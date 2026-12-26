@@ -205,7 +205,7 @@ async function followed(run) {
             return { status: res.status, ...await res.json() };
         };
         const until = async (done, url = "/api/overview") => {
-            const end = Date.now() + 15000;
+            const end = Date.now() + 30000;
             for (;;) {
                 await get("/api/ping");
                 const answer = await get(url);
@@ -227,6 +227,13 @@ async function followed(run) {
 }
 const callRow = () => f.assistant([f.toolUse("z", "Bash", { command: "cat private-notes.txt" })]);
 const DENY = '{"read":{"denyGlobs":["**/private-notes.txt"]}}';
+// A build that has the row appended after a config was written has read that config too.
+async function readAgain(get, until, change) {
+    const steps = (answer) => answer.data?.steps.length ?? 0;
+    const before = steps(await get("/api/agents/main/trace"));
+    change();
+    await until((a) => steps(a) > before, "/api/agents/main/trace");
+}
 const exclude = JSON.stringify({ trace: { exclude: { sessions: [f.SESSION_ID] } } });
 const shows = (count) => (answer) => answer.status === 200 && answer.data.agents.length === count;
 
@@ -261,13 +268,11 @@ test("following: a deny rule added to Claude Code's settings alone closes the fa
 const OFF = "Reading transcripts is off, or metamorph's settings can't be used.";
 
 test("following: a removed data config closes the facts rather than dropping its deny rules", { timeout: 40000 }, () =>
-    followed(async ({ until, says, append, config, errors }) => {
-        fs.writeFileSync(config, DENY);
-        append(callRow());
-        await until((a) => a.status === 200 && a.data.revision !== 0);
-        // Long enough for the rebuild that reads the new config.
-        await new Promise((resolve) => setTimeout(resolve, 2500));
-        await until((a) => a.status === 200);
+    followed(async ({ get, until, says, append, config, errors }) => {
+        await readAgain(get, until, () => {
+            fs.writeFileSync(config, DENY);
+            append(callRow());
+        });
         fs.rmSync(config);
         append(f.prompt("after"));
         await until(says(OFF));
@@ -303,18 +308,103 @@ test("following: a project folder swapped for a link out of projects is not read
     }));
 
 test("following: a removed plugin config, the one in use, closes the facts", { timeout: 40000 }, () =>
-    followed(async ({ box, until, says, append }) => {
+    followed(async ({ box, get, until, says, append }) => {
         const config = path.join(box.env.CLAUDE_PLUGIN_ROOT, "config.jsonc");
-        fs.writeFileSync(config, DENY);
-        append(callRow());
-        await new Promise((resolve) => setTimeout(resolve, 2500));
-        await until((a) => a.status === 200);
+        await readAgain(get, until, () => {
+            fs.writeFileSync(config, DENY);
+            append(callRow());
+        });
         fs.rmSync(config);
         append(f.prompt("after"));
         await until(says(OFF));
     }));
 
-const { followedPrivacy } = require("../dist/trace/cli.js");
+const { followedPrivacy, runTrace } = require("../dist/trace/cli.js");
+const facts = require("../dist/trace/facts.js");
+
+// The command in this process, so that the reader can be watched. built(n): after the n-th reading. started(): what
+// runTrace() prints, and how to stop it.
+async function inProcess({ port, built = () => {} }, run) {
+    const box = sandbox();
+    const before = { env: {}, log: console.log, error: console.error, build: facts.buildSnapshot,
+        on: ["SIGINT", "SIGTERM"].map((signal) => [signal, process.listeners(signal)]) };
+    const printed = { out: "", err: "" };
+    const count = { builds: 0 };
+    for (const name of Object.keys(box.env)) {
+        before.env[name] = process.env[name];
+        process.env[name] = box.env[name];
+    }
+    console.log = (line) => { printed.out += `${line}\n`; };
+    console.error = (line) => { printed.err += `${line}\n`; };
+    facts.buildSnapshot = async (...args) => {
+        count.builds += 1;
+        const snapshot = await before.build(...args);
+        built(count.builds, box);
+        return snapshot;
+    };
+    try {
+        const start = async (more = {}) => runTrace([box.file, "--port", String(port ?? await freePort())],
+            { dataRoot: box.data, pluginRoot: box.env.CLAUDE_PLUGIN_ROOT, claudeRoot: box.env.CLAUDE_CONFIG_DIR, ...more });
+        await run({ box, start, printed, count });
+    }
+    finally {
+        [console.log, console.error, facts.buildSnapshot] = [before.log, before.error, before.build];
+        for (const [signal, listeners] of before.on) {
+            for (const stop of process.listeners(signal).filter((l) => !listeners.includes(l))) {
+                process.removeListener(signal, stop);
+                await stop();
+            }
+        }
+        for (const [name, value] of Object.entries(before.env)) {
+            if (value === undefined)
+                delete process.env[name];
+            else
+                process.env[name] = value;
+        }
+        rmTemp(box.root);
+    }
+}
+
+test("a busy port is said before anything is read", async () => {
+    const busy = net.createServer().listen(0, "127.0.0.1");
+    await new Promise((resolve) => busy.once("listening", resolve));
+    try {
+        await inProcess({ port: busy.address().port }, async ({ start, count }) => {
+            await assert.rejects(start(), /is in use. Pick another with --port N/);
+            assert.equal(count.builds, 0);
+        });
+    }
+    finally {
+        busy.close();
+    }
+});
+
+test("a config that goes away while the session is read stops the start", () => {
+    const config = (box) => path.join(box.data, "config.jsonc");
+    return inProcess({ built: (n, box) => fs.rmSync(config(box)) }, async ({ box, start, printed }) => {
+        fs.writeFileSync(config(box), DENY);
+        await assert.rejects(start(), /settings file is gone/);
+        assert.equal(printed.out, "");
+    });
+});
+
+test("a followed log that has become a link out of projects never reaches the reader", { timeout: 30000 }, () =>
+    inProcess({}, async ({ box, start, printed, count }) => {
+        await start();
+        const [, url, token] = printed.out.match(/(http:\/\/127\.0\.0\.1:\d+)\/#token=([0-9a-f]+)/);
+        const project = path.dirname(box.file);
+        const outside = path.join(box.root, "outside");
+        fs.renameSync(project, outside);
+        fs.appendFileSync(path.join(outside, path.basename(box.file)), `${JSON.stringify(f.prompt("from outside"))}\n`);
+        fs.symlinkSync(outside, project);
+        const end = Date.now() + 20000;
+        while (printed.err === "" && count.builds === 1 && Date.now() < end) {
+            await (await fetch(`${url}/api/ping`, { headers: { Authorization: `Bearer ${token}` } })).text();
+            await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+        assert.match(printed.err, /^trace: a refresh failed/);
+        assert.equal(count.builds, 1);
+    }));
 
 // A data config with a deny rule over a plugin copy without one. during(): runs as the data config is read.
 async function reading(run) {

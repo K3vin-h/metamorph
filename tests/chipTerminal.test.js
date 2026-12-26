@@ -100,6 +100,19 @@ test("limits that changed clear the screen before anything else is drawn", async
     await w.done;
 });
 
+test("facts that may not be shown are dropped, not only cleared from the screen", async () => {
+    let allowed = "same";
+    const w = world({ check: () => allowed });
+    await settle();
+    allowed = "no-log";
+    await w.press("f");
+    assert.doesNotMatch(w.screen(), /agents/);
+    allowed = "same";
+    w.stdout.emit("resize");
+    assert.doesNotMatch(w.screen(), /8 agents/, "only a new reading may be shown");
+    await w.press("q");
+});
+
 test("a running session is read again with --have, a ticking one in full, and what was open is kept", async () => {
     const running = () => demo({ revision: 3 }, (t) => t.replaceAll('"running":false', '"running":true'));
     let next = running;

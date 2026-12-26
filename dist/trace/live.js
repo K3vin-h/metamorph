@@ -11,6 +11,7 @@ const MAX_RETRY_MS = 60000;
 // Well under the page's 15 second limit, so following never looks like a lost connection.
 const MAX_BUILD_MS = 4000;
 const RUNNING_MS = 5 * 60 * 1000;
+const STOPPED = "trace: this log is too large to follow. Run the command again to update.";
 // Running times go on when no file changes.
 const TICK_MS = 10000;
 // File times come from a coarser clock, which can be some milliseconds behind.
@@ -45,7 +46,6 @@ async function followTrace(file, build, { stillAllowed = (snapshot) => facts.sti
     let drops = 0;
     let watching = [];
     let seen = new Map();
-    let mtime = 0;
     let reason = null;
     let building = null;
     let started = 0;
@@ -53,11 +53,13 @@ async function followTrace(file, build, { stillAllowed = (snapshot) => facts.sti
     let pause = 0;
     let failures = 0;
     let slow = 0; // Builds in a row over the limit; two end the following.
+    let isCold = true; // The first build reads from a cold disk and is not counted.
+    let isStopSaid = false;
 
     // Throws when the log itself is gone.
     function look() {
-        const { mtimeMs } = fs.lstatSync(file);
-        return { mtimeMs, stamps: new Map([file, ...watching].map((one) => [one, watched(one, wall)])) };
+        fs.lstatSync(file);
+        return new Map([file, ...watching].map((one) => [one, watched(one, wall)]));
     }
 
     // Held facts go first, and the numbers with them.
@@ -95,6 +97,8 @@ async function followTrace(file, build, { stillAllowed = (snapshot) => facts.sti
     async function rebuild(found) {
         const from = drops;
         const began = wall();
+        const counts = !isCold;
+        isCold = false;
         started = now();
         const snapshot = await build({ revision: revision + 1, numbers });
         const took = now() - started;
@@ -105,19 +109,25 @@ async function followTrace(file, build, { stillAllowed = (snapshot) => facts.sti
                 refuse(409, REASONS.changed);
             return;
         }
+        // Worked out before anything is set, so that a file that can't be looked at leaves nothing half done.
+        const files = watch(snapshot);
+        // As looked at before the read. A file that is new in the list and was written during it counts as changed.
+        const looked = new Map([file, ...files].map((one) => [one, found?.get(one)
+            ?? (fs.statSync(one, { throwIfNoEntry: false })?.mtimeMs >= began - CLOCK_MARGIN_MS ? "new" : watched(one, wall))]));
         held = snapshot;
         refused = null;
         revision += 1;
-        watching = watch(snapshot);
-        // As looked at before the read. A file that is new in the list and was written during it counts as changed.
-        seen = new Map([file, ...watching].map((one) => [one, found?.stamps.get(one)
-            ?? (fs.statSync(one, { throwIfNoEntry: false })?.mtimeMs >= began - CLOCK_MARGIN_MS ? "new" : watched(one, wall))]));
-        mtime = found?.mtimeMs ?? mtime;
+        watching = files;
+        seen = looked;
         pause = pauseAfter(took);
         next = now() + pause;
         failures = 0;
-        slow = took > MAX_BUILD_MS ? slow + 1 : 0;
+        slow = counts && took > MAX_BUILD_MS ? slow + 1 : 0;
         reason = slow < 2 ? null : "this log is too large to follow";
+        if (slow >= 2 && !isStopSaid) {
+            isStopSaid = true;
+            log(STOPPED);
+        }
     }
 
     function start(found) {
@@ -177,18 +187,18 @@ async function followTrace(file, build, { stillAllowed = (snapshot) => facts.sti
             if (gone && held)
                 fail(gone, "the log can't be read");
             // After a failure the log may be unchanged: the settings may be what was fixed.
-            else if (!held || failures > 0 || [...found.stamps].some(([one, stamp]) => seen.get(one) !== stamp)
+            else if (!held || failures > 0 || [...found].some(([one, stamp]) => seen.get(one) !== stamp)
                 || (held.ticking && now() - started >= TICK_MS))
                 start(found);
         }
-        return { revision, reason: held ? reason : refused.error.slice(0, -1), running: wall() - mtime < RUNNING_MS,
-            retrying: failures > 0 };
+        if (held)
+            return { revision, reason, retrying: failures > 0 && slow < 2 };
+        // Nothing held is always tried again. A change is only being read again, so there is nothing to say.
+        return { revision, reason: refused.status === 409 ? null : refused.error.slice(0, -1), retrying: true };
     }
 
-    const first = look();
-    mtime = first.mtimeMs;
-    seen = first.stamps;
-    await rebuild(first);
+    seen = look();
+    await rebuild(seen);
 
     return { snapshot: () => held, check, poll, revision: () => revision, idle: () => building };
 }
