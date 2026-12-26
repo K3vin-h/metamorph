@@ -150,6 +150,14 @@ Commands:
   paths`;
 const COMMANDS = ["trace", "improve-list", "improve-review", "improve-approve", "improve-reject", "rollback-list",
     "rollback-file", "rollback-run", "config-set", "config-write", "paths"];
+function damagedNote({ file, left, held, copy }) {
+    const list = `the backup list ${(0, runtime_js_1.clean)(file)}`;
+    const kept = copy ? ` A copy of the whole list is kept as backups/${copy} in the data folder.` : "";
+    if (left > 0)
+        return `metamorph: ${left} damaged record(s) in ${list} were left out.${kept}`;
+    const wait = held ? ", and older records are not brought in until it is repaired" : "";
+    return `metamorph: ${list} is damaged or unreadable. It was left as it is${wait}.${kept}`;
+}
 async function main(damaged) {
     const [, , command, ...args] = process.argv;
     try {
@@ -237,15 +245,15 @@ if (require.main === module) {
         damaged = (0, runtime_js_1.ensurePersistentData)(PLUGIN_ROOT, DATA_ROOT);
     }
     catch (err) {
-        if (!err.code || !/^(config|rollback)-/.test(process.argv[2]))
+        if (!err.code || !/^(config|rollback|improve)-/.test(process.argv[2]))
             throw err;
-        console.error(`metamorph: could not set up ${(0, runtime_js_1.clean)(err.dest ?? err.path ?? DATA_ROOT)} (${err.code}), so ${process.argv[2]} did not run. No setting was changed and no file was restored.`);
+        console.error(`metamorph: could not set up ${(0, runtime_js_1.clean)(err.dest ?? err.path ?? DATA_ROOT)} (${err.code}), so ${process.argv[2]} did not run. None of your settings or files were changed.`);
         process.exitCode = 1;
         return;
     }
-    if (damaged)
-        console.error(`metamorph: the backup list ${(0, runtime_js_1.clean)(damaged)} is damaged or unreadable. It was left as it is, and older records are not brought in until it is repaired.`);
-    main(damaged).catch((err) => {
+    for (const list of damaged)
+        console.error(damagedNote(list));
+    main(damaged.length > 0).catch((err) => {
         logError("main", err);
         process.exit(1);
     });

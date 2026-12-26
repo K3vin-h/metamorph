@@ -41,6 +41,7 @@ const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const os = require("os");
 const { atomicWrite } = require("./atomicWrite.js");
+const { withLock } = require("./fileLock.js");
 const crypto = require("crypto");
 function copyPathIfMissing(src, dest, skip) {
     if (src === skip || !fs.existsSync(src))
@@ -57,7 +58,19 @@ function copyPathIfMissing(src, dest, skip) {
     if (fs.lstatSync(dest, { throwIfNoEntry: false }))
         return;
     fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.copyFileSync(src, dest);
+    // Whole or not at all, so that an interrupted copy is not taken for the file at the next run; and never over
+    // a file that appeared meanwhile
+    const taken = new Error("already there");
+    try {
+        atomicWrite(dest, fs.readFileSync(src), { mode: stat.mode & 0o7777, beforeRename: () => {
+                if (fs.lstatSync(dest, { throwIfNoEntry: false }))
+                    throw taken;
+            } });
+    }
+    catch (err) {
+        if (err !== taken)
+            throw Object.assign(err, { dest });
+    }
 }
 // A project's settings can set environment variables, so folders named there are checked before use.
 const OWN_ROOT = path.dirname(__dirname);
@@ -234,15 +247,6 @@ function missingSettingsNote(pluginRoot, dataRoot) {
 }
 const isValidEntry = (e) => e && typeof e === "object" && typeof e.originalPath === "string" && typeof e.runId === "string" &&
     (typeof e.backupPath === "string" || e.backupPath === null);
-const readEntries = (file) => {
-    try {
-        const m = JSON.parse(fs.readFileSync(file, "utf8"));
-        return m && typeof m.entries === "object" && !Array.isArray(m.entries) ? m.entries ?? {} : {};
-    }
-    catch {
-        return {};
-    }
-};
 // Repoint a backup path from the old version dir to the copy in the data root (only when that copy exists).
 function rebaseEntry(entry, oldBackups, newBackups) {
     if (typeof entry.backupPath !== "string")
@@ -267,57 +271,88 @@ function rebaseEntry(entry, oldBackups, newBackups) {
         return entry; // source unreadable or copy failed: fail closed
     }
 }
-// Adds the plugin folder's manifest entries to the data folder's; an existing data-root entry wins.
-function mergeManifest(dataRoot, existing, pluginRoot) {
-    const oldBackups = path.join(pluginRoot, "backups");
-    const newBackups = path.join(dataRoot, "backups");
-    const merged = { ...existing };
-    for (const [key, e] of Object.entries(readEntries(path.join(oldBackups, "manifest.json")))) {
-        if (isValidEntry(e) && !Object.hasOwn(existing, key))
-            merged[key] = rebaseEntry(e, oldBackups, newBackups);
-    }
-    if (Object.keys(merged).length > 0)
-        atomicWrite(path.join(newBackups, "manifest.json"), JSON.stringify({ entries: merged }, null, 2), { mode: 0o600 });
-}
-// A list that is there but can't be read is the user's history: it is never merged over
-function isDamagedList(file) {
+// The records of a list. `unreadable`: there is a file, but no records can be taken from it.
+function readList(file) {
+    let bytes;
+    let entries;
     try {
-        const m = JSON.parse(fs.readFileSync(file, "utf8"));
-        return !(m && m.entries && typeof m.entries === "object" && !Array.isArray(m.entries)
-            && Object.values(m.entries).every(isValidEntry));
+        bytes = fs.readFileSync(file);
+        entries = JSON.parse(bytes.toString("utf8"))?.entries;
     }
     catch (err) {
-        return err.code !== "ENOENT";
+        return { file, bytes, valid: {}, left: 0, unreadable: err.code !== "ENOENT" };
+    }
+    if (!entries || typeof entries !== "object" || Array.isArray(entries))
+        return { file, bytes, valid: {}, left: 0, unreadable: true };
+    const valid = Object.fromEntries(Object.entries(entries).filter(([, e]) => isValidEntry(e)));
+    return { file, bytes, valid, left: Object.keys(entries).length - Object.keys(valid).length, unreadable: false };
+}
+// Puts a damaged list's bytes in the data folder, once per content. Returns the copy's name, or null.
+function keepCopy(bytes, backups) {
+    // A list that could not be read leaves nothing to copy
+    if (!bytes)
+        return null;
+    try {
+        fs.mkdirSync(backups, { recursive: true });
+        const prefix = "manifest.json.corrupt-";
+        const same = fs.readdirSync(backups).find((n) => n.startsWith(prefix) && fs.readFileSync(path.join(backups, n)).equals(bytes));
+        if (same)
+            return same;
+        const name = `${prefix}${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
+        atomicWrite(path.join(backups, name), bytes, { mode: 0o600 });
+        return name;
+    }
+    catch {
+        return null;
     }
 }
-// Returns the damaged backup list that held the merge back, if one did
+// Adds the plugin folder's records to the data folder's list; an existing data-root record wins. Each list is
+// read once, here, so that under the lock nothing another process wrote is lost. `held`: try again next run.
+function mergeLists(dataRoot, pluginRoot) {
+    const newBackups = path.join(dataRoot, "backups");
+    const oldBackups = path.join(pluginRoot, "backups");
+    const [data, plugin] = [newBackups, oldBackups].map((dir) => readList(path.join(dir, "manifest.json")));
+    const damaged = [data, plugin].filter((l) => l.unreadable || l.left)
+        .map((l) => ({ ...l, copy: keepCopy(l.bytes, newBackups) }));
+    // A list with damaged records is rewritten only once its bytes are safe
+    const held = damaged.some((l) => l.unreadable || !l.copy);
+    const added = held ? [] : Object.entries(plugin.valid).filter(([key]) => !Object.hasOwn(data.valid, key));
+    if (added.length > 0) {
+        const entries = { ...data.valid };
+        for (const [key, e] of added)
+            entries[key] = rebaseEntry(e, oldBackups, newBackups);
+        atomicWrite(data.file, JSON.stringify({ entries }, null, 2), { mode: 0o600 });
+    }
+    // `left` counts records left out of the list now in use: none when that list was not written
+    const report = damaged.map(({ file, left, copy }) => ({
+        file, copy, held, left: !held && (file === plugin.file || added.length > 0) ? left : 0,
+    }));
+    return { held, report };
+}
+// Returns the damaged backup lists, for the caller to name
 function ensurePersistentData(pluginRoot, dataRoot) {
     fs.mkdirSync(dataRoot, { recursive: true });
     if (path.resolve(pluginRoot) === path.resolve(dataRoot))
-        return null;
+        return [];
     // One-time copy from the plugin's own folder, never from a neighbouring one; the marker stops
     // deleted files resurrecting.
     const marker = path.join(dataRoot, ".migrated");
     if (fs.existsSync(marker))
-        return null;
-    const existingEntries = readEntries(path.join(dataRoot, "backups", "manifest.json"));
+        return [];
+    const shipped = path.join(pluginRoot, "backups", "manifest.json");
     // report.md is always generated from analysis.json — never copy a stale bundle copy
     const copied = path.join(dataRoot, ".copied");
     if (!fs.existsSync(copied)) {
-        // A damaged list is not copied: the copy would still be damaged after the original is repaired
-        const shipped = path.join(pluginRoot, "backups", "manifest.json");
-        const skip = isDamagedList(shipped) ? shipped : undefined;
+        // The list is not copied but merged: a copy would point into the plugin folder
         for (const name of ["config.jsonc", "data", "suggestions", "backups"])
-            copyPathIfMissing(path.join(pluginRoot, name), path.join(dataRoot, name), skip);
+            copyPathIfMissing(path.join(pluginRoot, name), path.join(dataRoot, name), shipped);
     }
-    const damaged = [dataRoot, pluginRoot].map((root) => path.join(root, "backups", "manifest.json")).find(isDamagedList);
-    if (damaged) {
-        // The merge waits for a repair; the copy is done, so that what the user deletes stays deleted
-        fs.writeFileSync(copied, new Date().toISOString(), "utf8");
-        return damaged;
-    }
-    mergeManifest(dataRoot, existingEntries, pluginRoot);
-    fs.writeFileSync(marker, new Date().toISOString(), "utf8");
-    return null;
+    const merge = () => mergeLists(dataRoot, pluginRoot);
+    const lock = path.join(dataRoot, "backups", ".manifest.lock");
+    // Nothing is written without a list to bring in, so there is nothing to lock
+    const { held, report } = fs.existsSync(shipped) ? withLock(lock, merge, { timeoutMs: 10000, staleMs: 30000 }) : merge();
+    // The merge waits for a repair; the copy is done, so that what the user deletes stays deleted
+    atomicWrite(held ? copied : marker, new Date().toISOString());
+    return report;
 }
 //# sourceMappingURL=runtime.js.map
