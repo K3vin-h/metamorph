@@ -148,7 +148,8 @@ function sweepShapes(text, scrub) {
         out = sweep(out, PHRASE, (m) => m.indices[1]);
     }
     if (mayName(out) && COMPOUND.hint.test(out) && COMPOUND.maySay(out))
-        out = sweep(out, PARTS, (m) => m[2].includes(MARK) ? null : m.indices[2]);
+        // ":" before the "\r" of a CRLF line is no value: the value may be on the line below, and needs the colon
+        out = sweep(out, PARTS, (m) => m[2].includes(MARK) || m[2] === ":\r" ? null : m.indices[2]);
     return out;
 }
 
