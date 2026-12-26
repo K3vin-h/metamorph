@@ -42,7 +42,6 @@ read; a notice says so when one holds a log. Links and irregular files are skipp
 // dist/trace/facts.js
 buildSnapshot(mainFile, projectsRoot, options = {}) -> Promise<Snapshot>   // rejects only with FactsError
 buildFacts(...)      -> (await buildSnapshot(...)).overview
-buildFlame(...)      -> (await buildSnapshot(...)).flame
 buildFactsTrace(...) -> the trace of options.agent ("main" by default); FactsError("no-agent") when there is none
 stillAllowed(snapshot) -> "same" | "changed" | a FactsError reason         // synchronous, see 7
 newNumbers() -> { agents: Map, files: Map }                                // see "Numbers"
@@ -115,7 +114,7 @@ Row = { id, parentId, depth, startedBy, name, agentType, model, status, start,
 | `skills` | by `first` | One entry per different skill. `skill`: a name from the list, else `"name not shown"` (then several entries can read the same) |
 | `errors` | by `n` | Failed calls and API errors. `tool`: label; null is an API error. Denied calls are not here |
 | `checks` | by `n`, then by place in the command | Denied calls are left out. `kind`: `test`, `build`, `lint`. `same`: see 3. `ok`: true, false, or null for "result unknown" |
-| `notices` | sentences | The sentences of `NOTICE` in `limits.js` and the fixed ones of `factsCheck.js`. One of them is `Names are not shown, because file contents are withheld.` It is there when `limits.contents` is false and `trace.names` is true. Shown behind the "i" |
+| `notices` | sentences | The sentences of `NOTICE` in `limits.js` and the fixed ones of `factsCheck.js`. One of them is `Your agent and skill names are not shown, because this session's rules can't all be read.` It is there when `limits.contents` is false and `trace.names` is true. Shown behind the "i" |
 
 **A log that can't be read in full** (read error, shrunk, over 200 MB, a line over 50 MB, a damaged line; a cut last line is excused while the log is recent; a main log over a size limit is refused as `too-large`): that row has null for `start`, `steps`, `requests`, `time`, `tokens`,
 `context`, `contexts`, `tools`, `files`, `skills`, `errors`, `checks`; its flame entry has `segments` null; its trace has

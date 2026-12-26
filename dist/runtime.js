@@ -230,7 +230,7 @@ function resolveDataRoot(pluginRoot) {
 function missingSettingsNote(pluginRoot, dataRoot) {
     if (!process.env.CLAUDE_PLUGIN_DATA || isSameDir(dataRoot, defaultDataRoot(pluginRoot)) || statOrNull(path.join(dataRoot, "config.jsonc")))
         return null;
-    return `metamorph: no config.jsonc in ${shown(dataRoot)} (CLAUDE_PLUGIN_DATA): no settings of yours were found there, so the defaults apply, deny rules included`;
+    return `metamorph: no config.jsonc in ${shown(dataRoot)} (CLAUDE_PLUGIN_DATA): no settings of yours were found there, so the defaults apply`;
 }
 const isValidEntry = (e) => e && typeof e === "object" && typeof e.originalPath === "string" && typeof e.runId === "string" &&
     (typeof e.backupPath === "string" || e.backupPath === null);

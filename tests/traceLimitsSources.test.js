@@ -29,7 +29,7 @@ test("H2: a part that can't be read does not drop the rules that can", { skip: i
     assert.equal(limits.mayOpenLog(w.at(LOG)), false);
     assert.equal(limits.contents, false);
     assert.equal(limits.evidence, false);
-    assert.match(limits.notices[0], /organization's settings could not be read, so logs and file contents are hidden/);
+    assert.match(limits.notices[0], /organization's settings could not be read, so logs are hidden and your agent and skill names are not shown/);
 }));
 
 test("H2: an unreadable .git in one folder keeps the rules of the others", { skip: isRoot }, () => world((w) => {

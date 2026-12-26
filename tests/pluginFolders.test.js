@@ -501,7 +501,7 @@ test("a link in the project to the plugin, as plugin root or data folder, leaves
 
 
 const READ_COMMANDS = ["paths", "rollback-list", "improve-list", "trace"];
-const NO_SETTINGS = /^metamorph: no config\.jsonc in "[^\n]*" \(CLAUDE_PLUGIN_DATA\)[^\n]*defaults apply, deny rules included$/m;
+const NO_SETTINGS = /^metamorph: no config\.jsonc in "[^\n]*" \(CLAUDE_PLUGIN_DATA\)[^\n]*defaults apply$/m;
 
 test("a named data folder without settings is said on stderr by the commands that only read", (t) => {
   const box = sandbox(t);
