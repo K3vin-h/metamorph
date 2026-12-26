@@ -4,7 +4,7 @@ All notable changes to this project are documented here, following [Keep a Chang
 
 ## [Unreleased]
 
-Version 2, in development. Its one feature so far is Session Trace (facts only for now, see below), and it keeps enough of version 1 to restore or finish what it left behind. There are no session hooks. The only slash command is `/metamorph`, from the plugin module (`hooks/register.tsx`): it opens a pane with the running session's facts only (no text from the log); `/metamorph demo` shows made-up data.
+Version 2, in development. Its one feature so far is the session trace, and it keeps enough of version 1 to restore or finish what it left behind. There are no session hooks. The only slash command is `/metamorph`, from the plugin module (`hooks/register.tsx`).
 
 ### Upgrading from 1.x
 
@@ -18,9 +18,11 @@ Going back to version 1 after deleting these files loses its history.
 
 ### Added
 
-- Session Trace, facts only: `node dist/index.js trace <session-id | path> [--port N]` opens one Claude Code session in a local web page, with the agents, their counts and the main agent's steps. No text from the log is shown: no prompts, replies, file paths, commands or skill names. It follows a running session, your Claude Code permission rules and `trace.exclude`, refuses under `read.transcripts: "off"`, and stores nothing. The `main` branch has the trace with step details and context. See [docs/privacy-model.md](docs/privacy-model.md#session-trace).
-- Session Trace "What to improve": what is always loaded, and suggestions with the steps behind them. It only suggests. On the `main` branch only: the facts-only trace does not show it.
-- A filter for log text (`dist/trace/safeText.js`), for screens with text. It has not passed its attack test, so it is not used on real logs. See [docs/contracts.md](docs/contracts.md#known-limits-of-the-filter).
+- Session trace with four views (Agents, Flame graph, Timeline, Steps) in the `/metamorph` pane, a separate terminal and a local web page (`node dist/index.js trace <session-id | path> [--port N]`). `/metamorph demo` shows made-up data.
+- Facts only: no text from a log is shown. Your Claude Code permission rules and `trace.exclude` are followed; `trace` stores nothing. See [docs/privacy-model.md](docs/privacy-model.md#session-trace).
+- Every subagent has its own steps, and commands are described in fixed words.
+- The names of your own agents and skills are shown; `trace.names: false` turns them off.
+- A filter for log text (`dist/trace/safeText.js`), parked: it has not passed its attack test, and nothing uses it. See [docs/contracts.md](docs/contracts.md#known-limits-of-the-filter).
 
 ### Changed
 

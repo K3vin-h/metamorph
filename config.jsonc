@@ -49,7 +49,7 @@
     "minScore": 30,
     "minInvocations": 1
   },
-  // What to hide from the trace (not applied by the page yet): agent types or IDs, project folders, session IDs (8 or more characters)
+  // What to hide from the trace: agent types or logged IDs, project folders, session IDs (8 or more characters)
   // names: false leaves the names of your own agents and skills out
   "trace": {
     "exclude": {
