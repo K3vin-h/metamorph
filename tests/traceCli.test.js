@@ -285,7 +285,7 @@ test("following: a removed data config closes the facts rather than dropping its
 test("following: reading turned off closes the facts and says so", { timeout: 30000 }, () =>
     followed(async ({ until, says, config, errors }) => {
         fs.writeFileSync(config, '{"read":{"transcripts":"off"}}');
-        await until(says(OFF));
+        await until((a) => says(OFF)(a) && errors() !== ""); // the terminal's line comes by another way
         assert.equal(errors(), "trace: a refresh failed (READING_OFF); nothing is shown\n");
     }));
 
