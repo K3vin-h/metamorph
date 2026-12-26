@@ -2,9 +2,20 @@
 
 See where your Claude Code agents spent their time and tokens, and what failed.
 
-**Version 2 is in development and not published yet.** Version 1 stays on `main`.
+Version 2.0.0. It replaces version 1: read [what changed and what is gone](CHANGELOG.md#200) before you update.
 
 You need Node.js 18.2 or newer. There are no dependencies to install and nothing to build. macOS and Linux are supported; Windows is not. It reads Claude Code sessions only. The `/metamorph` pane needs Claude Code 2.1.337 or newer.
+
+## Install
+
+In Claude Code:
+
+```text
+/plugin marketplace add K3vin-h/metamorph
+/plugin install metamorph
+```
+
+To update, also from version 1, run `/plugin marketplace update` and `/plugin update metamorph`, then restart Claude Code. Your settings and backups are kept.
 
 ## See what happened in a session
 
@@ -19,19 +30,10 @@ When more than one agent edited the same file, a link under the list of agents s
 
 In Claude Code, type `/metamorph` to open it for the running session. `/metamorph demo` shows a made-up session.
 
-Until version 2 is published, load it from your clone. If version 1 is installed, turn it off first, or it answers `/metamorph`:
+For the web page, run `trace` from a clone:
 
 ```bash
-claude plugin disable metamorph@<marketplace>
-claude --plugin-dir /path/to/metamorph
-```
-
-Loaded this way, the pane may use another data folder than version 1 did, so your saved `config.jsonc` (deny rules and `trace.names` too) may not reach it. When that folder has no settings, the pane's "i" says so. Then copy your `config.jsonc` into it: open the pane once, and look under `~/.claude/plugins/data/` for the folder it made.
-
-For the web page, run `trace`. Version 2 is not published yet, so this `git clone` will not work until it is:
-
-```bash
-git clone -b v2 https://github.com/K3vin-h/metamorph.git && cd metamorph
+git clone https://github.com/K3vin-h/metamorph.git && cd metamorph
 node dist/index.js trace <session-id | path> [<other session>] [--port N]
 ```
 
@@ -47,11 +49,13 @@ The command starts a server on `127.0.0.1` (port 4870 by default) and prints a `
 
 **From a laptop over SSH:** the command also prints `ssh -L 4870:127.0.0.1:4870 <this-machine>`. Run that on the laptop, with your SSH name for the machine, leave it open, and open the URL there.
 
-**Your settings.** A clone reads its own `config.jsonc`. If you have saved settings from version 1, point the command at them, or your own rules will not apply:
+**Your settings.** A clone reads its own `config.jsonc`. If you have saved settings, point the command at them, or your own rules will not apply:
 
 ```bash
 CLAUDE_PLUGIN_DATA=~/.claude/plugins/data/metamorph-metamorph node dist/index.js trace <session-id>
 ```
+
+To try the pane from a clone, turn the installed plugin off (`claude plugin disable metamorph@metamorph`) and start `claude --plugin-dir /path/to/metamorph`. It then may use another data folder, so your saved `config.jsonc` may not reach it; when that folder has no settings, the pane's "i" says so.
 
 ## Facts only
 
@@ -65,7 +69,7 @@ node dist/index.js config-set trace.names false
 
 With a clone, put the same `CLAUDE_PLUGIN_DATA=…` in front as above.
 
-**To hide agents, projects or sessions**, list them under `trace.exclude` in `config.jsonc` ([how](docs/configuration.md#settings)). Their logs are not opened. The page still says how many agents are hidden. Your Claude Code deny rules are followed too.
+**To hide agents, projects or sessions**, list them under `trace.exclude` in `config.jsonc` ([how](docs/configuration.md#settings)). Their logs are not opened; only to tell which project a session belongs to, its log is read up to the folder you excluded. The page still says how many agents are hidden. Your Claude Code deny rules are followed too.
 
 A wait for your permission counts inside the tool's time. Background time isn't counted.
 

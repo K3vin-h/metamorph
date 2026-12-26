@@ -2,9 +2,9 @@
 
 All notable changes to this project are documented here, following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [2.0.0]
 
-Version 2, in development. Its one feature so far is the session trace, and it keeps enough of version 1 to restore or finish what it left behind. The SessionStart and SessionEnd hooks of version 1 are gone; the pane only notices when a session ends, to show the next one. The only slash command is `/metamorph`, from the plugin module (`hooks/register.tsx`).
+Version 2. Its one feature so far is the session trace, and it keeps enough of version 1 to restore or finish what it left behind. The SessionStart and SessionEnd hooks of version 1 are gone; the pane only notices when a session ends, to show the next one. The only slash command is `/metamorph`, from the plugin module (`hooks/register.tsx`).
 
 ### Upgrading from 1.x
 
@@ -23,10 +23,14 @@ Going back to version 1 after deleting these files loses its history.
 - Files edited by more than one agent are listed, as "file 12" with the agents that edited it. Edits made by commands aren't seen.
 - The web page can compare two sessions: agents, time, tokens and errors side by side, without a winner. Each session follows its own rules and exclusions.
 - A large running session is still followed; it updates less often. Changed rules still take its facts away at once.
+- The pane answers a key press sooner, most of all in a long session: it no longer loads the parked text filter, and it reads the session's folders without parsing every line.
+- Opening a large session takes less time. While a session is followed, only the logs that changed are read again; what was read from the others stays in memory and is dropped as soon as rules, names or settings change.
 - Every subagent has its own steps, and commands are described in fixed words. A command that only looks, such as `git stash list` or `git add -n`, is not said to have changed anything.
 - "failed" counts failed tool calls; API errors are counted and named on their own.
 - An agent that waits for a long command still shows as running.
 - A log must be allowed under every name: as given, as named below the Claude folder, its real path, and the names that links in `projects/` give it, also when a session is opened by its ID. A subagent's log can't be opened as a session of its own. A session with damaged saved rules is not shown until `/metamorph` in it saves them again, and excluding `plugin:reviewer` also hides an agent logged as `reviewer`.
+- A session is excluded when any folder it ran in is in `trace.exclude.projects`, not only the first, and its log is read no further than that folder. An excluded session ID also counts for a log that a link in `projects/` gives that ID.
+- A project's `.git` file can no longer make metamorph open a file such as `~/.aws/config`: only a real git folder's settings are read, and no links to them.
 - After `/clear` or `/resume` the pane shows the new session. When Claude Code gives no path to the log, facts that can't be checked again leave the pane: at once after "Read again", else after a short time. Long names are cut in front of their number.
 - The names of your own agents and skills are shown; `trace.names: false` turns them off.
 - A filter for log text (`dist/trace/safeText.js`), parked: it has not passed its attack test, and nothing uses it. See [docs/contracts.md](docs/contracts.md#known-limits-of-the-filter).
@@ -54,6 +58,10 @@ Going back to version 1 after deleting these files loses its history.
 
 ### Fixed
 
+- The error log hides more kinds of passwords and keys, such as the password in `postgres://user:password@host`, `Authorization: Basic`, `aws_secret_access_key` and newer token forms. A damaged list of backups no longer puts a piece of its text there.
+- The error log, settings, suggestions and backups that metamorph creates can be read by your account only. An error log that is already there is changed when it is next written.
+- `improve-review` and `improve-approve` show control characters in a damaged record as visible text instead of sending them to the terminal.
+- A damaged kept reading no longer makes the pane show an error or keep the program busy.
 - A `read.denyGlobs` rule that starts with `/` (or `//`) or `~/` now works: it used to match no file, with no warning. A linked home folder or `~/.claude` no longer lets Session Trace show a file that a rule covers. A `?` in a deny-read rule is now any one character or itself, and a rule with many wildcards now rarely stalls the trace.
 - `rollback-list` exits 1 when the list of backups is damaged or unreadable. A damaged list is never merged over: a warning names it. Its valid records are still brought in from an old plugin folder, the number left out is shown, and a copy of the list is kept.
 - An interrupted first run no longer leaves a half-copied settings file, or backup records that point into the plugin folder.

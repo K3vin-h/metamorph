@@ -1,6 +1,6 @@
 # Architecture
 
-How metamorph is structured. Version 2 is in development: the parts below are the ones that exist today.
+How metamorph is structured. This is version 2.
 
 ## Session trace (zero tokens)
 
@@ -25,8 +25,9 @@ snapshot -> chip/session.js, scene.js -> hooks/register.tsx (pane) or chip/termi
 | `limits.js`, `limitSources.js`, `rules.js`, `excludeConfig.js` | Claude Code's deny and ask rules, and `trace.exclude` |
 | `live.js` | Follows a growing session, and drops the facts when limits or names change |
 | `server.js`, `public/` | The loopback server and the web page |
-| `readSession.js`, `steps.js`, `requests.js`, `shellFiles.js`, `classify.js`, `privacy.js`, `sensitive.js` | Reading rows, shell commands, privacy settings and secret-file names |
-| `trace.js`, `findings.js`, `skills.js`, `history.js`, `safeText.js` and the other filter files | Parked: the step details and text filter. No command or page calls them |
+| `privacySettings.js`, `loginFiles.js` | metamorph's own `read` settings, and the secret-file names that are always denied |
+| `readSession.js`, `steps.js`, `requests.js`, `shellFiles.js` | Reading rows and shell commands |
+| `trace.js`, `findings.js`, `skills.js`, `history.js`, `classify.js`, `privacy.js`, `sensitive.js`, `safeText.js` and the other filter files | Parked: the step details and text filter. No command or page calls them, and `trace` and the pane do not load them (`tests/traceLoaded.test.js`) |
 
 | File in `dist/chip/` | Purpose |
 |------|---------|
