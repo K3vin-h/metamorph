@@ -942,8 +942,8 @@ subagent log is a reason to rebuild, not a change of limits. A change of setting
 bookkeeping (what is held, the refused revision, what is loading). `/api/other/overview` is asked for only while the first session is held: when `other.revision` differs from the
 revision held, or, with nothing held, from the revision refused. One ping starts both sessions' requests side by side, and neither waits for the other. On 403 or 409 for the second
 session its overview is cleared and Compare shows only that sentence; the other views stay. Rule 5 clears the second session too. Whatever clears it also cancels its request, and an
-answer asked for before is thrown away. Under its table, Compare says for each session why it isn't followed, also when its revision did not change, and its notices, each after that
-session's head.
+answer asked for before is thrown away. Until its first overview is there, Compare says `The second session is being read.` and shows no table. Under the table it says for each session why it
+isn't followed, also when its revision did not change, and its notices, each after `Session 1:` or `Session 2:`.
 
 **A second session** (`trace <session> [<other session>]`) has a `live` of its own: its own log, limits, exclusions, names, numbers and revisions, made from its own folders.
 The two share only the check of metamorph's settings. The same log twice is refused (`Pass two different sessions.`). `other.check()` runs before each of its answers, and they pass
