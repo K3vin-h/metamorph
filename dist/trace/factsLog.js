@@ -22,6 +22,8 @@ const MAX_STEPS = 200000;
 const MAX_ROWS = 500000;
 // How a command that ran and failed says so; 124 and up are a time limit, a command that can't run, or a signal.
 const EXIT_CODE = /^Exit code (?:[1-9]\d?|1[01]\d|12[0-3])(?!\d)/;
+// The start of an error from a command the shell did run, whatever ended it
+const COMMAND_RAN = /^(?:Exit code \d|Command timed out)/;
 const SILENT = "(?: -s| --silent)*";
 // Silent options again after "run" only: two repeated groups side by side would take quadratic time.
 const PACKAGE = `(?:npm|pnpm|yarn|bun)${SILENT}(?: run${SILENT})?`;
@@ -299,8 +301,11 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
         const isUnfinished = toBackground || Boolean(row.toolUseResult?.interrupted);
         call.background = !denied && !failed && (call.background || toBackground);
         call.outcome = denied ? "denied" : failed ? "failed" : call.background || isUnfinished ? "unknown" : "ok";
-        if (call.words)
-            Object.assign(call, call.words[call.outcome === "failed" || call.outcome === "unknown" ? 1 : 0]);
+        if (call.words) {
+            // Refused, blocked by a hook or broken off before the shell started: it did nothing.
+            const didRun = !denied && (!failed || isUnfinished || COMMAND_RAN.test(textOf(block.content)));
+            Object.assign(call, didRun ? call.words[call.outcome === "ok" ? 0 : 1] : { command: commands.NOT_RUN, program: null });
+        }
         // A cancelled, refused or hook-blocked call is an error too, but no command ran.
         const hasExitCode = block.is_error === true && EXIT_CODE.test(textOf(block.content));
         for (const check of call.checks)

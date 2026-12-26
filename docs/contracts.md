@@ -439,12 +439,14 @@ the task in the log; R* 4000. The queued rows make no moment and no step: model 
 ## 3. What a command did
 
 `dist/trace/commands.js`: `commandOf(text, hasFailed = false) -> { command, program }`, `COMMANDS` (Set of words), `PROGRAMS` (Set of names).
-`hasFailed`: the call ended in an error.
+`hasFailed`: the call ended in an error, or how it ended isn't known. Also `NOT_RUN`, "A command that didn't run", with `program` null: what
+the reader puts for a call the user refused, or one that failed without `Exit code N` or `Command timed out` at the start of its
+result and was not interrupted. A hook that blocks a call is such a failure.
 `factsCheck.js` imports both sets. Only for the `Bash` tool. No match: `{ command: "Ran a command", program: null }`.
 
 **Parts.** A command is split at the top level into simple parts, by `;`, newline, `|`, `|&`, `&&`, `||` and `&`. A loop, `if`, `case`,
 function, `{ }` or `( )` group, `[[ ]]`, `((`, and a command with a heredoc are not looked into: each is one unknown part. `$(...)`
-and backticks are not looked into either; a command keeps its description when they are its arguments, and a setting that runs
+and backticks are not looked into either; a quote, group or heredoc that is never closed, or `<<''`, is no match for the whole command; a command keeps its description when they are its arguments, and a setting that runs
 one (`X=$(ls)`) is an unknown part. Text over 10,000 characters, or a heredoc delimiter the tokenizer would read wrongly (`<<"E F"`,
 `<<E"O"F`): no match for the whole command.
 
@@ -469,10 +471,11 @@ are no match.
 
 **The telling part.** `cd`, `echo`, `printf`, `export`, `set`, `true`, `sleep`, a setting alone, and after a pipe `head`, `tail`, `grep`, `sort`, `wc`,
 `sed -n`, `awk`, `cut`, `tr`, `uniq`, `jq`, `cat`, `less` and `xargs` with none or one of these (or `echo`) are helpers: they count only when no other
-part has a description. A pipe is described by its first part. Of the described parts the most telling one gives words and program,
+part has a description. A helper that runs `$( )` or backticks, writes to a file, or is a `sed` with a `w` command adds ` and more`.
+A pipe is described by its first part. Of the described parts the most telling one gives words and program,
 in this order, the first of equals: tests; build; lint; types; installed or removed packages; sent the work; saved the work; other git
 changes; started the app, processes or containers; changed files; ran a script; checked changes; searched; read or listed files; the
-rest. When another part that is no helper is unknown or has other words, the words end in `, and more`. No described part: `Ran a command`.
+rest. When another part that is no helper is unknown or has other words, the words end in ` and more`. No described part: `Ran a command`.
 
 **Only what surely ran is claimed.** A part with claiming words is not the telling one when:
 
@@ -481,7 +484,15 @@ rest. When another part that is no helper is unknown or has other words, the wor
   list, or a later `||` follows: the command can then end well without it;
 - an `exit`, `return` or `exec` stands before it, anywhere.
 
-After `set -e`, `;` and newline join like `&&`.
+After `set -e`, a part with an earlier part that can fail before it, on any line, is not the telling one when `hasFailed` is true:
+the command may have stopped there. Each line is still its own list, because a failed `a && b` does not stop it.
+
+Claude Code reports no error for exit code 1 when the last command is `grep`, `rg`, `find`, `diff` or `test` (`[`). When one ends the
+command, it counts as `hasFailed` for what follows `&&` or `set -e`.
+
+**Words that say it worked** (`Saved the work`, `Sent the work`, `Installed packages`, `Removed packages`) stand only when `hasFailed` is
+false, nothing but `&&` follows the part, and no such quiet command ends a command it is not alone in. Else they are `Tried to save the
+work`, `Tried to send the work`, `Tried to install packages`, `Tried to remove packages`.
 
 **After `run`** only `test`, `build`, `lint`, `typecheck`, `start` and `dev` count: any other word is the name of somebody's script (`npm run install`).
 **`npm` without `run`** has no `build`, `lint`, `typecheck` or `dev`.

@@ -47,7 +47,9 @@ const COMMANDS = ["Ran a command", "Ran the tests", "Ran the build", "Ran lint",
     "Joined changes", "Set changes aside or undid them", "Used GitHub", "Searched text", "Searched for files",
     "Listed files", "Read a file", "Worked on text", "Compared files", "Made a folder", "Made a file", "Removed files",
     "Moved files", "Copied files", "Changed permissions", "Asked a web address", "Packed or unpacked files",
-    "Printed text", "Waited", "Worked with processes"];
+    "Printed text", "Waited", "Worked with processes", "Tried to save the work", "Tried to send the work",
+    "Tried to install packages", "Tried to remove packages"].flatMap((words) => words === "Ran a command" ? [words] : [words, `${words} and more`])
+    .concat("A command that didn't run");
 const PROGRAMS = ("npm pnpm yarn bun npx jest vitest mocha pytest ctest eslint ruff flake8 tsc mypy node python python3 "
     + "ruby deno tsx bash sh zsh pip pip3 brew apt apt-get cargo go make cmake docker git gh grep rg find fd ls tree "
     + "cat head tail less sed awk sort uniq cut jq wc diff mkdir touch rm rmdir mv cp chmod curl wget tar zip unzip "
