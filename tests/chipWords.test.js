@@ -132,7 +132,7 @@ test("sentence 9: a check with an unknown result", () => {
     says(s, [step(1, check(null))], 1);
     never(s, [step(1, check(true))], 1);
     says(s, [step(1, check(null, { ms: null, start: null, end: null }))], 1);
-    for (const o of [{ end: "running" }, { background: true }, { end: "guessed" }, { ms: null, end: null }])
+    for (const o of [{ end: "running" }, { background: true }, { end: "guessed", outcome: "unknown" }, { ms: null, end: null, outcome: "unknown" }])
         never(s, [step(1, check(null, o))], 1);
     never(s, [step(1, { checks: [{ kind: "test", same: 1, ok: null }, { kind: "lint", same: 2, ok: null }] })], 1);
 });
@@ -375,8 +375,8 @@ test("flame: a box", () => {
 
     const group = open({ view: "flame", part: "group:agent-1" });
     assert.strictEqual(group.sub, "3 agents of the same type.");
-    assert.deepStrictEqual(cells(group), ["model | 6 min, 38%", "Explore 1 | 1 min, 6%", "Explore 2 | 2 min, 13%", "Explore 3 | 3 min, 19%"]);
-    assert.deepStrictEqual([group.rows[1].go.view, group.rows[1].go.agent], ["agents", "agent-1"]);
+    assert.deepStrictEqual(cells(group), ["model | 6 min, 38%", "Explore 3 | 3 min, 19%", "Explore 2 | 2 min, 13%", "Explore 1 | 1 min, 6%"]);
+    assert.deepStrictEqual([group.rows[1].go.view, group.rows[1].go.agent], ["agents", "agent-3"]);
 
     const several = open({ view: "flame", part: "all/model" });
     assert.ok(several.rows.every((r) => /^(main|Explore \d), step \d$/.test(r.label)), cells(several).join());
@@ -861,7 +861,7 @@ test("the fixed command words read well with the status behind them", () => {
     const did = (command, outcome) => didOf(step(1, { command, outcome }), overview, "main");
     for (const command of ["Ran the tests and more", "Searched text and more", "Tried to save the work", "Tried to send the work",
         "Tried to install packages", "Tried to remove packages", "A command that didn't run"]) {
-        assert.strictEqual(did(command, "failed"), `${command}, failed`);
+        assert.strictEqual(did(command, "failed"), command === "A command that didn't run" ? command : `${command}, failed`);
         assert.strictEqual(did(command, "denied"), `${command}, not allowed`);
         assert.strictEqual(did(command, "unknown"), command);
     }
@@ -871,4 +871,113 @@ test("an open step stays open when its command words change with its result", ()
     const old = side(1, [["agent-1", 5000]], [step(1, { command: "Saved the work", outcome: "unknown" })], []);
     const fresh = side(2, [["agent-1", 5000]], [step(1, { command: "Tried to save the work", outcome: "failed" })], []);
     assert.deepStrictEqual(carry(was({ agent: "agent-1", step: 1 }), old, fresh), { state: was({ agent: "agent-1", step: 1 }), isGone: false });
+});
+
+test("a command that didn't run is not said to have failed", () => {
+    const notRun = (n, o = {}) => step(n, { command: "A command that didn't run", outcome: "failed", checks: [], ...o });
+    const did = (s) => didOf(s, overviewOf([row("main")]), "main");
+    assert.strictEqual(did(notRun(1)), "A command that didn't run");
+    assert.strictEqual(did(notRun(1, { outcome: "denied" })), "A command that didn't run, not allowed");
+    assert.strictEqual(meant([notRun(1)], 1)[0], "It didn't run.");
+    assert.deepStrictEqual(meant([notRun(1), step(2, { outcome: "ok" })], 1), ["It didn't run.", "The next Bash call was step 2. It worked."]);
+    assert.ok(meant([step(1, { outcome: "failed", checks: [] }), notRun(2)], 1).includes("The next Bash call was step 2. It didn't run."));
+    assert.ok(!meant([notRun(1, { outcome: "denied" })], 1).includes("It didn't run."));
+    // It holds no check, so it may have been the next try of one that failed.
+    const failed = step(1, { outcome: "failed", checks: [{ kind: "test", same: 1, ok: false }] });
+    assert.ok(!meant([failed, notRun(2)], 1).includes("It did not try again."));
+});
+
+test("no failed calls is said plainly only when every outcome of the child is known", () => {
+    const start = step(1, { type: "subagent", tool: "Agent", command: null, agent: "agent-1", ms: 0 });
+    const said = (tools) => meaning({ agent: "main", steps: [start], requests: [] }, 1, overviewOf([row("main"),
+        row("agent-1", { name: "Explore 2", time: { work: 3000, about: true, missing: false }, tools })]))[0];
+    const known = "Explore 2 worked for about 3 s, with no failed calls";
+    const read = (unknown) => ({ tool: "Read", calls: 2, failed: 0, missing: false, unknown });
+    assert.strictEqual(said([]), `${known}.`);
+    assert.strictEqual(said([read(0), read(0)]), `${known}.`);
+    assert.strictEqual(said([read(0), read(1)]), `${known} that are known.`);
+});
+
+test("0 failed says how many are unknown, wherever it stands large", () => {
+    const data = session();
+    const [main] = data.overview.agents;
+    Object.assign(main, { tools: [{ tool: "Bash", calls: 3, failed: 0, denied: 0, own: 300000, missing: false, unknown: 2 }], errors: [] });
+    data.box = totalsOf(data.flame, data.overview, "time");
+    const failed = (state) => nums(open(state, data)).filter((n) => / failed/.test(n) || /of all calls/.test(n));
+    for (const state of [{}, { agent: "main" }, { agent: "main", part: "Tools" }, { agent: "main", part: "Errors" },
+        { view: "flame", part: "main" }, { view: "flame", part: "main/Bash" }])
+        assert.deepStrictEqual(failed(state), ["0 failed, 2 unknown"], JSON.stringify(state));
+    assert.deepStrictEqual(failed({ view: "flame", part: "main/model" }), ["0 failed"], "a reply can't fail unseen");
+    main.errors = [{ n: 3, tool: "Bash", start: 0 }];
+    main.tools[0].failed = 1;
+    assert.deepStrictEqual(failed({ agent: "main" }), ["1 failed"]);
+    assert.deepStrictEqual(failed({ agent: "main", part: "Errors" }), ["1 failed", "33% of all calls"]);
+});
+
+test("a check's unknown result is said also when only its length is a guess", () => {
+    const s = "The result of this check is unknown.";
+    says(s, [step(1, check(null, { end: "guessed" }))], 1);
+    says(s, [step(1, check(null, { ms: null, own: null, end: null }))], 1);
+    never(s, [step(1, check(null, { end: "guessed", outcome: "unknown" }))], 1);
+    never(s, [step(1, check(null, { ms: null, own: null, end: null, outcome: "unknown" }))], 1);
+});
+
+test("the Timeline sentence says how long nobody worked", () => {
+    const sub = (o = {}, segments, width = 400) => {
+        const data = session({ hidden: 0, time: { work: 1, clock: 120000, waitingForYou: 0, unknown: 0, about: false, missing: false }, ...o });
+        data.flame.agents = [{ id: "main", segments: segments || [seg("model", 0, 60000), seg("waiting for agents", 60000, 2400000), seg("model", 2460000, 60000)] }];
+        data.overview.agents = [data.overview.agents[0]];
+        data.flame.waitingForYou = [];
+        data.line = inOrder(data.flame, data.overview, { width, smallest: 2, gap: 20 });
+        return open({ view: "timeline" }, data).sub;
+    };
+    assert.strictEqual(sub(), "Agents worked for 2 min. Nobody worked for 40 min.");
+    assert.strictEqual(sub({ hidden: 1 }), "Agents worked for 2 min. No agent was seen at work for 40 min.");
+    assert.strictEqual(sub({}, [seg("model", 0, 60000), seg("unknown", 60000, 120000), seg("model", 180000, 60000)]), "Agents worked for 2 min.", "unknown is not idle");
+    assert.strictEqual(sub({}, [seg("model", 0, 60000), seg("model", 90000, 60000)]), "Agents worked for 2 min.", "no gap over a minute");
+    const lost = session({ hidden: 0 });
+    lost.flame.agents[1] = { id: "agent-1", segments: null };
+    lost.overview.agents[1].time = null;
+    lost.flame.waitingForYou = [];
+    lost.line = inOrder(lost.flame, lost.overview, { width: 400, smallest: 2, gap: 20 });
+    assert.match(open({ view: "timeline" }, lost).sub, /No agent was seen at work for /);
+});
+
+test("agents in a Flame list stand longest first, unknown last; the Agents view keeps the tree's order", () => {
+    const data = session();
+    const [, ...subs] = data.overview.agents;
+    subs.forEach((a, i) => { a.name = `w${i}`; });
+    data.flame.agents[0].segments = [seg("model", 0, 1000, { n: 1 })];
+    data.flame.agents[1].segments = null;
+    subs[0].time = null;
+    data.box = totalsOf(data.flame, data.overview, "time");
+    assert.deepStrictEqual(open({ view: "flame" }, data).rows.slice(0, 4).map((r) => r.label), ["w2", "w1", "main", "w0"]);
+    assert.deepStrictEqual(open({}, data).rows.map((r) => r.label), ["main", "w0", "w1", "w2"]);
+    // under a parent
+    subs.forEach((a) => { a.parentId = "agent-1"; a.depth = 2; });
+    subs[0].parentId = "main";
+    subs[0].depth = 1;
+    data.box = totalsOf(data.flame, data.overview, "time");
+    assert.deepStrictEqual(open({ view: "flame", part: "agent-1" }, data).rows.map((r) => r.label), ["w2", "w1"]);
+});
+
+test("the members of a group and of \"N small\" stand longest first", () => {
+    const data = session();
+    data.flame.agents[1].segments = [seg("model", 0, 500000, { n: 1 })];
+    data.box = totalsOf(data.flame, data.overview, "time");
+    assert.deepStrictEqual(open({ view: "flame", part: "group:agent-1" }, data).rows.map((r) => r.label), ["model", "Explore 1", "Explore 3", "Explore 2"]);
+    const small = session();
+    small.overview.agents = [row("main"), ...[100, 300, 200].map((ms, i) => row(`agent-${i + 1}`, { name: `w${i}` }))];
+    small.flame.agents = [{ id: "main", segments: [seg("model", 0, 1000000)] }, ...[100, 300, 200].map((ms, i) => ({ id: `agent-${i + 1}`, segments: [seg("model", 0, ms)] }))];
+    small.box = totalsOf(small.flame, small.overview, "time", { width: 400 });
+    assert.deepStrictEqual(open({ view: "flame", part: "all/small" }, small).rows.map((r) => r.label), ["w1", "w2", "w0"]);
+});
+
+test("tokens have no note about work and clock time", () => {
+    const data = session();
+    data.box = totalsOf(data.flame, data.overview, "tokens");
+    for (const part of ["", "main"]) {
+        const { note } = open({ view: "flame", measure: "tokens", part }, data);
+        assert.ok(!note.includes("clock time") && note.includes("Without 2 hidden agents."), note);
+    }
 });

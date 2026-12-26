@@ -193,24 +193,31 @@ test("a busy port is reported with the --port hint; binds 127.0.0.1 only", () =>
         await assert.rejects(startServer(still(), { port: server.port }), /--port/);
     }));
 
-test("a connection that never finishes its headers is closed after 5 seconds", { timeout: 20000 }, async () => {
-    const server = await startServer(still(), { port: 0 });
-    const socket = net.connect(server.port, "127.0.0.1");
-    try {
-        socket.on("error", () => {});
-        socket.resume();
-        await new Promise((resolve) => socket.on("connect", resolve));
-        const start = Date.now();
-        socket.write("GET / HTTP/1.1\r\n");
-        await new Promise((resolve) => socket.on("close", resolve));
-        const took = Date.now() - start;
-        assert.ok(took >= 4500 && took < 9000, `${took} ms`);
-    }
-    finally {
-        socket.destroy();
-        await server.close();
-    }
-});
+for (const [what, limit, send] of [
+    ["headers", 5000, "GET / HTTP/1.1\r\n"],
+    ["body", 10000, "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 90000\r\n\r\nx"],
+])
+    test(`a connection that never finishes its ${what} is closed after ${limit / 1000} seconds`, { timeout: 30000 }, async () => {
+        let drip;
+        const server = await startServer(still(), { port: 0 });
+        const socket = net.connect(server.port, "127.0.0.1");
+        try {
+            socket.on("error", () => {});
+            socket.resume();
+            await new Promise((resolve) => socket.on("connect", resolve));
+            const start = Date.now();
+            socket.write(send);
+            drip = setInterval(() => socket.write("x"), 500); // still sending, so not idle
+            await new Promise((resolve) => socket.on("close", resolve));
+            const took = Date.now() - start;
+            assert.ok(took >= limit - 500 && took < limit + 4000, `${took} ms`);
+        }
+        finally {
+            clearInterval(drip);
+            socket.destroy();
+            await server.close();
+        }
+    });
 
 test("close() ends a connection that is still open", { timeout: 5000 }, async () => {
     const server = await startServer(still(), { port: 0 });

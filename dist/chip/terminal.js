@@ -12,12 +12,7 @@ const LEAVE = "\x1b[?25h\x1b[?1049l";
 const CLEAR = "\x1b[H\x1b[2J";
 const SIGNALS = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
 const VIEW_KEYS = { a: "agents", f: "flame", l: "timeline", s: "steps" };
-// The reasons that factsCheck.js may not hold.
-const SENTENCES = {
-    changed: "Your settings or names changed. The session is being read again.",
-    failed: "The facts of this session could not be worked out.",
-};
-const sentence = (reason) => new FactsError(reason).message || SENTENCES[reason] || SENTENCES.failed;
+const sentence = (reason) => new FactsError(reason).message || new FactsError("failed").message;
 const reasonOf = (err) => err instanceof FactsError ? err.reason : "failed";
 
 // SSH drops COLORTERM, but these two name themselves in TERM.
@@ -27,8 +22,8 @@ function colors(env) {
     return /truecolor|24bit/i.test(env.COLORTERM || "") || /^xterm-(ghostty|kitty)$/.test(env.TERM || "") ? "truecolor" : "256";
 }
 
-function viewOf(snapshot, state, head, columns, rows) {
-    const made = answerOf(snapshot, state, chipSize(columns, rows, state.view));
+function viewOf(snapshot, state, head, columns, rows, before) {
+    const made = answerOf(snapshot, state, chipSize(columns, rows, state.view), before);
     made.head = head;
     return made;
 }
@@ -59,6 +54,7 @@ async function runTerminal({ build, check, head, stdin, stdout, env = process.en
     }
     const color = colors(env);
     let snapshot = null;
+    let before = null; // the overview of the reading before, until it has been drawn once
     let shown = null; // the answer on screen
     let state = { ...BASE };
     let gone = "";
@@ -123,7 +119,8 @@ async function runTerminal({ build, check, head, stdin, stdout, env = process.en
         }
         const columns = stdout.columns || 80;
         const rows = stdout.rows || 24;
-        shown = viewOf(snapshot, state, head, columns, rows);
+        shown = viewOf(snapshot, state, head, columns, rows, before);
+        before = null;
         state = shown.state;
         shown.gone = shown.gone || gone;
         cursor = Math.min(cursor, shown.rows.length - 1);
@@ -154,6 +151,7 @@ async function runTerminal({ build, check, head, stdin, stdout, env = process.en
                 state = moved.state;
                 gone = moved.isGone ? words.GONE : "";
             }
+            before = snapshot?.overview ?? null;
             snapshot = fresh;
             guarded(draw)();
         }

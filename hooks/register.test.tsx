@@ -32,7 +32,7 @@ type Facts = {
   reason?: string; stdout?: string; exitCode?: number; truncated?: boolean | "with --keep"; rejects?: boolean;
   title?: string; transcript?: string; gate?: Promise<void>; revision?: number; running?: boolean; ticking?: boolean; same?: boolean;
   // `once`: only the first run gives the reason. `counting`: every run is a new revision.
-  once?: boolean; counting?: boolean; settings?: number; noHeld?: boolean; hasFailed?: boolean; noNotices?: boolean;
+  once?: boolean; counting?: boolean; isLit?: boolean; settings?: number; noHeld?: boolean; hasFailed?: boolean; noNotices?: boolean;
 };
 type Run = { argv: string[]; stdin?: string };
 
@@ -59,7 +59,7 @@ function answerOf(argv: string[], facts: Facts) {
     rows: [row("main", "main", { view: state.view, agent: "main" }), row("agent-1", "Explore 1", { view: state.view, agent: "agent-1" })],
     more: null, note: "", back: state.agent ? BASE : null, up: null, down: null,
     chip: state.view === "agents"
-      ? { columns, rows, ...art, words: [{ key: "main", text: "main", col: 2, row: 1, tone: "name", isBold: true }],
+      ? { columns, rows, ...art, words: [{ key: "main", text: "main", col: 2, row: 1, tone: "name", isBold: true }], isLit: facts.isLit ?? false,
           blocks: [{ key: "main", label: "main", col: 1, row: 1, w: 10, h: 4, go: { ...BASE, agent: "main" } }] }
       : null,
     lines: state.view === "timeline" ? [[{ text: "main ", tone: "name" }, { text: "━━", tone: "white" }], [{ text: "     ", tone: "name" }, { text: "x", tone: "bad" }]] : null,
@@ -760,6 +760,21 @@ test("notices show behind a small i with their number, only when there are any",
   await ui.press({ key: "row-agent-1" });
   await clock.advance(1);
   expect(await ui.find({ key: "info" })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("a lit drawing ends with the next timed question, also when nothing changed", async ($, on) => {
+  const facts: Facts = { running: true, same: true, isLit: true };
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+
+  facts.isLit = false;
+  await clock.advance(10_500);
+  expect(seen.runs[1]!.argv).not.toContain("--have");
+  expect(seen.runs[1]!.argv).not.toContain("--fresh");
+  await clock.advance(10_500);
+  expect(seen.runs[2]!.argv).toContain("--have");
   await ui.unmount();
 });
 

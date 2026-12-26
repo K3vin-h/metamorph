@@ -344,7 +344,7 @@ test("a settings file that can't be used is named by its kind, and closes the lo
             w.write(file, "{");
             const limits = w.load();
             assert.match(limits.notices[0], says);
-            assert.match(limits.notices[0], /so logs and file contents are hidden/);
+            assert.match(limits.notices[0], /so logs are hidden and your agent and skill names are not shown/);
             assert.doesNotMatch(limits.notices.join(" "), /mm-limits|\//, "no path");
             assert.equal(limits.mayOpenLog(w.at(LOG)), false, file);
             assert.equal(limits.contents, false, file);

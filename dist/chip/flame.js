@@ -326,8 +326,9 @@
     }
     const overlap = (stretches, from, to) => total(stretches.map(([a, b]) => Math.max(0, Math.min(b, to) - Math.max(a, from))));
 
-    // A wait is only called idle when no shown agent has unknown time in it.
-    function waitsOf(flame, end) {
+    // A wait is only called idle when no shown agent has unknown time in it. One without any known times may have
+    // worked in any of them: then only what was seen is said.
+    function waitsOf(flame, end, isUnseen) {
         const unknown = flame.agents.flatMap((a) => (a.segments || []).filter((s) => s.doing === "unknown"));
         const you = (flame.waitingForYou || []).map((w) => [w.start, w.start + w.ms]);
         const waits = [];
@@ -336,7 +337,7 @@
             const to = Math.min(a, end);
             if (to - from > WAIT_MS) {
                 const isUnknown = unknown.some((s) => s.start < to && s.start + s.ms > from);
-                const what = overlap(you, from, to) * 2 > to - from ? "waiting for you" : isUnknown ? "unknown" : "nobody worked";
+                const what = overlap(you, from, to) * 2 > to - from ? "waiting for you" : isUnknown ? "unknown" : isUnseen ? "no agent seen" : "nobody worked";
                 waits.push({ start: from, ms: to - from, what });
             }
             from = Math.max(from, b);
@@ -476,7 +477,8 @@
 
     function inOrder(flame, overview, { width, smallest, gap }) {
         const end = flame.agents.reduce((max, a) => (a.segments || []).reduce((m, s) => Math.max(m, s.start + s.ms), max), 0);
-        const waits = waitsOf(flame, end);
+        const members = membersOf(flame, overview);
+        const waits = waitsOf(flame, end, members.some((m) => m.work === null));
         const rest = end - total(waits.map((w) => w.ms));
         const each = waits.length ? rest ? Math.min(gap, width / 2 / waits.length) : width / waits.length : 0;
         const scale = rest ? (width - each * waits.length) / rest : 0;
@@ -487,7 +489,7 @@
             before += w.ms;
         });
         const line = { width, end, rows: [], waits, marks: [] };
-        line.rows = membersOf(flame, overview).map((m) => rowOf(line, m, smallest));
+        line.rows = members.map((m) => rowOf(line, m, smallest));
         if (end)
             line.marks = marksOf(line);
         return line;

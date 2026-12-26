@@ -54,3 +54,8 @@ test("the oldest Claude Code the pane works in is declared and named in the docs
     assert.doesNotMatch(text, /module[^.]*placeholder|placeholder for now/, rel);
   }
 });
+
+test("the package holds SECURITY.md, which the README links", () => {
+  const { files } = JSON.parse(require("fs").readFileSync(require("path").join(__dirname, "..", "package.json"), "utf8"));
+  assert.ok(files.includes("SECURITY.md"));
+});

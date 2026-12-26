@@ -30,6 +30,8 @@ export type Chip = {
   /** base64, one of the two, without text. */
   png?: string;
   cells?: string;
+  /** Some block's art is drawn brighter, for a new step of its agent. */
+  isLit: boolean;
   words: { key?: string; text: string; col: number; row: number; tone: Tone; isBold: boolean }[];
   blocks: { key: string; label: string; col: number; row: number; w: number; h: number; go: Want }[];
 };

@@ -72,7 +72,7 @@ const UNREAD_FOLDER = "The subagent logs could not be listed.";
 const UNLOGGED_AGENTS = "Some subagents have no log that could be read.";
 const skippedNotice = (n) => `${Math.min(n, MOST)} agent ${n === 1 ? "file was" : "files were"} skipped.`;
 const brokenNotice = (n) => `${Math.min(n, MOST)} log ${n === 1 ? "line" : "lines"} could not be read.`;
-const NO_SETTINGS = "No metamorph settings were found in CLAUDE_PLUGIN_DATA, so the defaults apply.";
+const NO_SETTINGS = "No metamorph settings were found, so the defaults apply.";
 const NOTICES = new Set([...Object.values(NOTICE), UNREAD_LOG, UNREAD_FOLDER, UNLOGGED_AGENTS, NO_SETTINGS]);
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;

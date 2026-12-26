@@ -21,7 +21,7 @@
         if (isShare) {
             const bar = row.bar === null ? el("span", "") : el("span", "bar", el("i", "fill"));
             if (bar.firstChild)
-                bar.firstChild.style.width = `${Math.max(1, row.bar * 100)}%`;
+                bar.firstChild.style.width = `${row.bar && Math.max(1, row.bar * 100)}%`;
             kids = [name, bar, el("span", "e", ...endOf(row))];
         }
         else {

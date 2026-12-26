@@ -176,7 +176,8 @@ function rowOf(agent) {
         return { tool, calls: of.length, failed: of.filter((s) => s.outcome === "failed").length,
             denied: of.filter((s) => s.outcome === "denied").length,
             own: sum(segments.filter((s) => s.doing === "tool" && s.tool === tool), (s) => s.own),
-            missing: of.some((s) => s.ms === null) };
+            missing: of.some((s) => s.ms === null),
+            unknown: of.filter((s) => s.outcome === "unknown").length };
     }).sort((a, b) => b.own - a.own || b.calls - a.calls || a.tool.localeCompare(b.tool));
     const files = new Map();
     const skills = new Map();

@@ -84,8 +84,8 @@ test("one read gives the overview, the flame and a trace for each agent", () => 
         ["reply", 2, 2, 2000, null, null, null]]);
     assert.strictEqual(stepsOf(s)[3].background, true);
     assert.deepStrictEqual(main(s).checks, [{ n: 3, kind: "test", same: 1, ok: false, start: 4000 }]);
-    assert.deepStrictEqual(main(s).tools, [{ tool: "Bash", calls: 1, failed: 1, denied: 0, own: 6000, missing: false },
-        { tool: "Agent", calls: 1, failed: 0, denied: 0, own: 0, missing: false }]);
+    assert.deepStrictEqual(main(s).tools, [{ tool: "Bash", calls: 1, failed: 1, denied: 0, own: 6000, missing: false, unknown: 0 },
+        { tool: "Agent", calls: 1, failed: 0, denied: 0, own: 0, missing: false, unknown: 1 }]);
     assert.strictEqual(s.ticking, false);
 }));
 
@@ -575,12 +575,22 @@ test("a command's words are chosen when its outcome is known", () => world(async
             r.result(5, "unknown", { toolUseResult: { interrupted: true } }),
             ...["Exit code 1\nboom", "Exit code 143\nCommand timed out after 2m 0s", "Command timed out after 2m 0s", "PreToolUse:Bash hook error: no",
                 "<tool_use_error>blocked</tool_use_error>"].flatMap((content, i) => [r.use(10 + i, `q${i + 2}`, bash(`e${i}`)),
-                r.at(20 + i, f.toolResult(`e${i}`, content, { isError: true }))])]);
+                r.at(20 + i, f.toolResult(`e${i}`, content, { isError: true }))]),
+            // Broken off or cancelled by a neighbour: it may or may not have run.
+            ...["[Request interrupted by user for tool use]", "<tool_use_error>Cancelled: parallel tool call Bash(x) errored</tool_use_error>",
+                "<tool_use_error>Sibling tool call errored</tool_use_error>"].flatMap((content, i) => [r.use(30 + i, `q${i + 8}`, bash(`u${i}`)),
+                r.at(40 + i, f.toolResult(`u${i}`, content, { isError: true }))])]);
         const s = checked(await w.snapshot({ now: LATER() }));
         assert.deepStrictEqual(stepsOf(s).filter((x) => x.tool).map((x) => [x.outcome, x.command]), [["ok", "Ran the tests"],
             ["failed", NOT_RUN], ["denied", NOT_RUN], ["unknown", "Ran a command"], ["unknown", "Ran a command"],
-            ["failed", "Ran a command"], ["failed", "Ran a command"], ["failed", "Ran a command"], ["failed", NOT_RUN], ["failed", NOT_RUN]]);
+            ["failed", "Ran a command"], ["failed", "Ran a command"], ["failed", "Ran a command"], ["failed", NOT_RUN], ["failed", NOT_RUN],
+            ["failed", "Ran a command"], ["failed", "Ran a command"], ["failed", "Ran a command"]]);
+        assert.deepStrictEqual(stepsOf(s).filter((x) => x.tool).slice(-3).map((x) => [x.program, x.checks.map((c) => c.ok)]),
+            [[null, [null]], [null, [null]], [null, [null]]]);
         assert.deepStrictEqual(stepsOf(s).filter((x) => x.command === NOT_RUN).map((x) => x.program), [null, null, null, null]);
+        // Like a refused call, one that never ran checked nothing.
+        assert.deepStrictEqual(stepsOf(s).filter((x) => x.command === NOT_RUN).map((x) => x.checks), [[], [], [], []]);
+        assert.ok(stepsOf(s).filter((x) => x.command === "Ran a command" && x.outcome === "failed").every((x) => x.checks.length === 1));
     }
     finally {
         commands.commandOf = real;
@@ -749,13 +759,13 @@ test("with names off or contents withheld no name is read", () => world(async (w
     w.config({ trace: { names: false } });
     let s = checked(await w.snapshot());
     assert.deepStrictEqual([s.names.agents.size, s.names.skills.size, s.overview.agents[1].name], [0, 0, "custom agent 1"]);
-    assert.ok(!s.overview.notices.join().includes("Names are not shown"));
+    assert.ok(!s.overview.notices.join().includes("names are not shown"));
     fs.rmSync(w.at("data/config.jsonc"));
     // A saved list of rules that is damaged withholds file contents.
     w.write(w.at("data/data/limits", `${f.SESSION_ID}.json`), "{}");
     s = checked(await w.snapshot());
     assert.strictEqual(s.names.agents.size, 0);
-    assert.ok(s.overview.notices.includes("Names are not shown, because file contents are withheld."));
+    assert.ok(s.overview.notices.includes("Your agent and skill names are not shown, because this session's rules can't all be read."));
 }));
 
 test("a hidden session has no folder of names listed", () => world(async (w) => {
@@ -865,3 +875,14 @@ test("long chains of checks are read at once, and too many of them give no numbe
     w.log(w.main, calls(300));
     assert.deepStrictEqual([main(await w.snapshot({ now: LATER() })).steps], [null]);
 }));
+
+test("no sentence speaks of file contents, which the trace never shows", () => {
+    const { NOTICE } = require("../dist/trace/limits.js");
+    assert.doesNotMatch(Object.values(NOTICE).join("\n"), /file contents/);
+});
+
+test("facts.js exports only what something uses or the contract names", () => {
+    const facts = require("../dist/trace/facts.js");
+    assert.strictEqual(facts.subagentPaths, undefined);
+    assert.strictEqual(facts.buildFlame, undefined);
+});

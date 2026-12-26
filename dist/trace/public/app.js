@@ -330,7 +330,7 @@
         }
         draw({ isByKey });
     };
-    // A box chooses its agent for the other views too. A box that the other measure doesn't have gives way to its owner.
+    // A box chooses its agent for the other views too; without one, the agent that was open stays. A box that the other measure doesn't have gives way to its owner.
     function settleFlame(next) {
         const { box: root } = dataOf(next, held, null);
         while (next.part && !flameApi.findBox(root, next.part))
@@ -338,7 +338,7 @@
         if (next.part === root.key)
             next.part = "";
         const box = next.part && flameApi.findBox(root, next.part);
-        next.agent = box && box.kind !== "small" && !box.key.startsWith("all") ? box.agents[0] : null;
+        next.agent = box && box.kind !== "small" && !box.key.startsWith("all") ? box.agents[0] : state.agent;
     }
 
     addEventListener("keydown", (event) => {

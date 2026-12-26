@@ -15,6 +15,7 @@ const STATIC = [["/", "index.html", "text/html"], ["/style.css", "style.css", "t
     ...["flame", "words", "layout", "pattern"]
         .map((name) => [`/chip/${name}.js`, `../../chip/${name}.js`, "text/javascript"])];
 const HEADERS_MS = 5000;
+const REQUEST_MS = 10000; // a body sent slowly holds a connection too
 const HOST = /^(localhost|127\.0\.0\.1)(:\d{1,5})?$/i;
 const HEADERS = {
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
@@ -104,7 +105,7 @@ async function startServer(live, { port }) {
     const token = crypto.randomBytes(32).toString("hex");
     const files = new Map(STATIC.map(([url, name, type]) => [url, { type, body: fs.readFileSync(path.join(PUBLIC, name)) }]));
     // A request that never finishes its headers is closed after 5 s; Node looks only every 30 s unless told.
-    const server = http.createServer({ headersTimeout: HEADERS_MS, connectionsCheckingInterval: 1000 }, createHandler(live, digest(`Bearer ${token}`), files));
+    const server = http.createServer({ headersTimeout: HEADERS_MS, requestTimeout: REQUEST_MS, connectionsCheckingInterval: 1000 }, createHandler(live, digest(`Bearer ${token}`), files));
     await listen(server, port);
     const { address, port: actual } = server.address();
     const close = () => new Promise((resolve) => {

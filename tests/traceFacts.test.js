@@ -625,7 +625,8 @@ test("only an error that says its exit code is a failed check", () => world(asyn
     w.log(w.main, results.flatMap((text, i) => [f.assistant([f.toolUse(`e${i}`, "Bash", { command: "npm test" })]),
         f.toolResult(`e${i}`, text, { isError: true })]));
     const [main] = (await w.build()).agents;
-    assert.deepStrictEqual(main.checks.map((c) => c.ok), [false, null, null, null, null, null, null]);
+    // The calls that never ran have no check at all.
+    assert.deepStrictEqual(main.checks.map((c) => c.ok), [false, null, null, null]);
 }));
 
 test("rows that a later row links are one request", () => world(async (w) => {

@@ -41,7 +41,6 @@
         if (details)
             byId("info").firstChild.replaceWith(page.backNode(details.back));
         const width = widthOf(), left = width - 4 - line.width, floor = TOP + line.rows.length * LANE + 6;
-        const nameOf = (id) => line.rows.find((r) => r.agent === id).name;
 
         // One entry per line, row by row and in order of time.
         const bars = line.rows.flatMap((row, i) => [...row.bars].sort((a, b) => a.start - b.start || a.lane - b.lane)

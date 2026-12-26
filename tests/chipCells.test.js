@@ -58,3 +58,23 @@ test("the last row of a page is on screen at 60x30", () => {
     const screen = text(screenOf(answer, { columns: 60, rows: 30 })).join("\n");
     assert.match(screen, new RegExp(`\\n.8 ${answer.rows[7].label} `));
 });
+
+test("a lit block's art is drawn halfway to white, and nothing else of it changes", () => {
+    const chip = at({}, { columns: 60, rows: 20 }).chip;
+    const plain = chipCells(chip, { words: true });
+    chip.places[0].isLit = true;
+    const lit = chipCells(chip, { words: true });
+    const { art } = chip.places[0];
+    let changed = 0;
+    for (const [y, row] of lit.entries()) {
+        for (const [x, cell] of row.entries()) {
+            if (cell.fg === plain[y][x].fg) continue;
+            changed++;
+            assert.ok(art.some((a) => x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h), `${x},${y} is art`);
+            const half = (shift) => Math.round((((plain[y][x].fg >> shift) & 255) + 255) / 2);
+            assert.strictEqual(cell.fg, (half(16) << 16) | (half(8) << 8) | half(0));
+            assert.deepStrictEqual([cell.ch, cell.bg], [plain[y][x].ch, plain[y][x].bg]);
+        }
+    }
+    assert.ok(changed > 20);
+});

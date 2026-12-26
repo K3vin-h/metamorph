@@ -24,6 +24,8 @@ const MAX_ROWS = 500000;
 const EXIT_CODE = /^Exit code (?:[1-9]\d?|1[01]\d|12[0-3])(?!\d)/;
 // The start of an error from a command the shell did run, whatever ended it
 const COMMAND_RAN = /^(?:Exit code \d|Command timed out)/;
+// Broken off, or cancelled because a call beside it failed: the log doesn't say whether it had started.
+const MAY_HAVE_RUN = /^(?:\[Request interrupted by user for tool use\]$|(?:<tool_use_error>)?(?:Cancelled: parallel tool call|Sibling tool call errored))/;
 const SILENT = "(?: -s| --silent)*";
 // Silent options again after "run" only: two repeated groups side by side would take quadratic time.
 const PACKAGE = `(?:npm|pnpm|yarn|bun)${SILENT}(?: run${SILENT})?`;
@@ -301,16 +303,19 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
         const isUnfinished = toBackground || Boolean(row.toolUseResult?.interrupted);
         call.background = !denied && !failed && (call.background || toBackground);
         call.outcome = denied ? "denied" : failed ? "failed" : call.background || isUnfinished ? "unknown" : "ok";
+        // Refused, blocked by a hook or broken off before the shell started: it did nothing.
+        const isUnclear = !denied && failed && !isUnfinished && MAY_HAVE_RUN.test(textOf(block.content));
+        const didRun = !denied && (!failed || isUnfinished || isUnclear || COMMAND_RAN.test(textOf(block.content)));
         if (call.words) {
-            // Refused, blocked by a hook or broken off before the shell started: it did nothing.
-            const didRun = !denied && (!failed || isUnfinished || COMMAND_RAN.test(textOf(block.content)));
             Object.assign(call, didRun ? call.words[call.outcome === "ok" ? 0 : 1] : { command: commands.NOT_RUN, program: null });
+            if (isUnclear)
+                Object.assign(call, { command: commands.NO_MATCH, program: null });
         }
         // A cancelled, refused or hook-blocked call is an error too, but no command ran.
         const hasExitCode = block.is_error === true && EXIT_CODE.test(textOf(block.content));
         for (const check of call.checks)
             check.ok = isUnfinished ? null : !failed && check.passes ? true : hasExitCode && check.fails ? false : null;
-        if (denied)
+        if (!didRun)
             call.checks = [];
         if (call.outcome === "ok")
             call.lines = linesChanged(row.toolUseResult);

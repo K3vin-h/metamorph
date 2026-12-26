@@ -211,7 +211,7 @@ test("settings that can't be used hide all contents", () => {
             const limits = w.load();
             assert.equal(limits.contents, false);
             assert.equal(limits.withholds(w.at("repo/src/a.js")), true);
-            assert.match(limits.notices[0], /settings file could not be used, so logs and file contents are hidden\. Fix/);
+            assert.match(limits.notices[0], /settings file could not be used, so logs are hidden and your agent and skill names are not shown\. Fix/);
             assert.equal(limits.mayOpenLog(w.at("home/.claude/projects/p/s.jsonl")), false);
         });
     }
@@ -331,7 +331,7 @@ test("an exclusion list that can't be used stops the trace", () => {
 });
 
 test("trace.names reaches the limits, and withheld contents are said to hide the names", () => world((w) => {
-    const said = () => w.load().notices.includes("Names are not shown, because file contents are withheld.");
+    const said = () => w.load().notices.includes("Your agent and skill names are not shown, because this session's rules can't all be read.");
     assert.deepEqual([w.load().names, said()], [true, false]);
     w.write("data/config.jsonc", { trace: { names: false } });
     assert.equal(w.load().names, false);

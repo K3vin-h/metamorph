@@ -157,7 +157,6 @@ function agentFiles(mainFile) {
 }
 
 // The files under <session>/subagents, by name only: a followed session is rebuilt when one changes.
-const subagentPaths = (mainFile) => agentFiles(mainFile).paths;
 
 async function readMeta(file) {
     try {
@@ -574,7 +573,7 @@ function rowNumbers(steps, requests, segments, times, log, rel) {
     const skills = new Map();
     const toolOf = (label) => {
         if (!tools.has(label))
-            tools.set(label, { tool: label, calls: 0, failed: 0, denied: 0, own: 0, missing: false });
+            tools.set(label, { tool: label, calls: 0, failed: 0, denied: 0, own: 0, missing: false, unknown: 0 });
         return tools.get(label);
     };
     for (const step of steps) {
@@ -584,6 +583,7 @@ function rowNumbers(steps, requests, segments, times, log, rel) {
             tool.failed += step.outcome === "failed" ? 1 : 0;
             tool.denied += step.outcome === "denied" ? 1 : 0;
             tool.missing ||= step.ms === null;
+            tool.unknown += step.outcome === "unknown" ? 1 : 0;
         }
         if (step.type === "skill") {
             const { id, name } = log.ordered[step.n - 1].skill;
@@ -828,7 +828,6 @@ async function buildSnapshot(mainFile, projectsRoot, options = {}) {
 }
 
 const buildFacts = async (...args) => (await buildSnapshot(...args)).overview;
-const buildFlame = async (...args) => (await buildSnapshot(...args)).flame;
 
 async function buildFactsTrace(mainFile, projectsRoot, options = {}) {
     const { traces } = await buildSnapshot(mainFile, projectsRoot, options);
@@ -851,5 +850,5 @@ function stillAllowed(kept) {
 // What a running server keeps, so that an agent and a file keep their number when others are added.
 const newNumbers = () => ({ agents: new Map(), files: new Map() });
 
-module.exports = { buildSnapshot, buildFacts, buildFlame, buildFactsTrace, stillAllowed, newNumbers, subagentPaths,
+module.exports = { buildSnapshot, buildFacts, buildFactsTrace, stillAllowed, newNumbers,
     checkFacts, FactsError };

@@ -169,3 +169,25 @@ test("Steps says whether something failed, for the All / Failed switch", () => {
 test("the switch stays while only failed steps are asked for, so that it can be turned back", () => {
     assert.strictEqual(at(demo, { view: "steps", only: "failed" }).hasFailed, true);
 });
+
+test("a box chosen in Flame chooses its agent, so that Steps opens that agent's", () => {
+    for (const [part, agent] of [["agent-7", "agent-7"], ["agent-7/model", "agent-7"], ["main/Bash", "main"], ["all/Bash", null], ["", null]])
+        assert.strictEqual(at(demo, { view: "flame", part, agent: "agent-1" }).state.agent, agent, part);
+});
+
+// The snapshot a moment ago: the same, with one step less for this agent.
+const earlier = (snapshot, id) => ({ ...snapshot.overview,
+    agents: snapshot.overview.agents.map((a) => a.id === id ? { ...a, steps: a.steps - 1 } : a) });
+const running = { ...demo, overview: { ...demo.overview, session: { ...demo.overview.session, running: true } } };
+const lit = (answer) => answer.chip.places.filter((b) => b.isLit).map((b) => b.key);
+
+test("an agent of a running session with a new step has its block lit", () => {
+    const before = earlier(running, "agent-7");
+    assert.deepStrictEqual(lit(answerOf(running, BASE, SIZE, before)), ["agent-7"]);
+    assert.strictEqual(answerOf(running, BASE, SIZE, before).chip.isLit, true);
+    assert.strictEqual(answerOf(running, BASE, SIZE).chip.isLit, false);
+    assert.ok(answerOf(running, BASE, SIZE, before).chip.words.every((w) => w.tone === "name" || w.tone === "value"));
+    assert.deepStrictEqual(lit(answerOf(running, BASE, SIZE, running.overview)), []);
+    assert.deepStrictEqual(lit(answerOf(running, BASE, SIZE)), []);
+    assert.deepStrictEqual(lit(answerOf(demo, BASE, SIZE, earlier(demo, "agent-7"))), [], "not running");
+});

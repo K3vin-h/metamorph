@@ -13,7 +13,7 @@ const demo = (o = {}, edit = (x) => x) => ({ ...JSON.parse(edit(JSON.stringify(m
 const LEAVE = "\x1b[?25h\x1b[?1049l";
 const settle = () => new Promise((done) => setTimeout(done, 5));
 
-function world({ isTTY = true, build, check = () => "same", every = 1e6 } = {}) {
+function world({ isTTY = true, build, check = () => "same", every = 1e6, env = { NO_COLOR: "1" } } = {}) {
     const seen = { out: "", raw: [], builds: [] };
     const stdin = Object.assign(new EventEmitter(), { isTTY, setRawMode: (on) => seen.raw.splice(seen.raw.length, 0, on),
         resume() {}, pause() {}, setEncoding() {} });
@@ -21,7 +21,7 @@ function world({ isTTY = true, build, check = () => "same", every = 1e6 } = {}) 
         write: (text) => { seen.out += text; return true; } });
     const proc = new EventEmitter();
     const done = runTerminal({
-        head: "Made-up data", stdin, stdout, proc, env: { NO_COLOR: "1" }, every, check,
+        head: "Made-up data", stdin, stdout, proc, env, every, check,
         build: async (o) => { seen.builds.splice(seen.builds.length, 0, o); return build ? build(o) : demo(); },
     });
     // What the last drawing shows.
@@ -164,7 +164,7 @@ test("x switches to the failed steps only where something failed", async () => {
 });
 
 test("notices show as a small i with their number, and i shows them", async () => {
-    const notice = "Names are not shown, because file contents are withheld.";
+    const notice = "Your agent and skill names are not shown, because this session's rules can't all be read.";
     const noted = () => {
         const made = demo();
         made.overview.notices = [notice];
@@ -175,7 +175,7 @@ test("notices show as a small i with their number, and i shows them", async () =
     assert.match(w.screen(), /\r\ni 1$/);
     assert.doesNotMatch(w.screen(), /withheld/);
     await w.press("i");
-    assert.match(w.screen(), /i 1\r\nNames are not shown/);
+    assert.match(w.screen(), /i 1\r\nYour agent and skill names are not shown/);
     assert.ok(w.screen().split("\r\n").length <= w.stdout.rows);
     await w.press("i");
     assert.doesNotMatch(w.screen(), /withheld/);
@@ -202,6 +202,25 @@ test("a session that is not running is asked for its revision at a slower pace, 
     for (let i = 0; i < 100 && !/\brunning, 8/.test(w.screen().replace("not running", "")); i++)
         await new Promise((done) => setTimeout(done, 20));
     assert.match(w.screen().replace("not running", ""), /\brunning, 8/);
+    await w.press("q");
+    await w.done;
+});
+
+test("the art of an agent with a new step is lit in one drawing only", async () => {
+    const running = (revision) => demo({ revision }, (t) => t.replaceAll('"running":false', '"running":true'));
+    let next = () => running(3);
+    const w = world({ build: () => next(), env: { COLORTERM: "truecolor" } });
+    await settle();
+    const usual = w.screen();
+    next = () => {
+        const made = running(4);
+        made.overview.agents[0].steps += 1;
+        return made;
+    };
+    await w.press("r");
+    assert.notStrictEqual(w.screen(), usual);
+    await w.press("?", "?");
+    assert.strictEqual(w.screen(), usual);
     await w.press("q");
     await w.done;
 });

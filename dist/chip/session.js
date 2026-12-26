@@ -218,7 +218,10 @@ async function answer(given, facts, stdin) {
             : isOfLog(held, file) ? { held } : { have: 0 };
         const before = settingsRank(folders);
         snapshot = await facts.buildSnapshot(file, projects, { ...folders, live: sent.live, isCurrent: true, ...kept });
-        settings = Math.max(before, settingsRank(folders));
+        settings = settingsRank(folders);
+        // Gone while it was read: the reading ran without them, and a first answer has no memory to be held against.
+        if (settings > before)
+            return { reason: "settings" };
         if (snapshot.same)
             return { revision: snapshot.revision, same: true, settings };
         checked(facts, snapshot);
@@ -226,7 +229,9 @@ async function answer(given, facts, stdin) {
             extra = [NO_SETTINGS];
     }
     const moved = held && held.revision !== snapshot.revision ? carried(state, held, snapshot) : { state, isGone: false };
-    const made = answerOf(snapshot, moved.state, { columns, rows });
+    // The kept snapshot is also the reading before this one.
+    const before = isHeld(held) && held.overview.session?.id === snapshot.overview.session.id ? held.overview : null;
+    const made = answerOf(snapshot, moved.state, { columns, rows }, before);
     if (moved.isGone)
         made.gone = words.GONE;
     made.head = given.demo ? MADE_UP : HEAD;

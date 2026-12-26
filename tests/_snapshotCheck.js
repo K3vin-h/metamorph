@@ -56,25 +56,25 @@ const PROGRAMS = ("npm pnpm yarn bun npx jest vitest mocha pytest ctest eslint r
     + "echo printf sleep ps kill pkill").split(" ");
 const MODEL = /^claude-(?:(?:fable|haiku|mythos|opus|sonnet)(?:-\d{1,2}){1,2}|\d{1,2}(?:-\d{1,2})?-(?:fable|haiku|mythos|opus|sonnet))$/;
 const NOTICES = new Set([
-    "Your user settings file could not be used, so logs and file contents are hidden. Fix that file to see them.",
-    "This project's settings file could not be used, so logs and file contents are hidden. Fix that file to see them.",
-    "This project's local settings file could not be used, so logs and file contents are hidden. Fix that file to see them.",
-    "A Read rule could not be understood, so logs and file contents are hidden. Fix the rule in your settings file: Read(path), with a plain gitignore pattern.",
-    "Your settings hold more extra folders and rules than metamorph can follow, so logs and file contents are hidden. Remove some of them to see them.",
-    "Your organization's settings could not be read, so logs and file contents are hidden. Ask your administrator to fix the managed settings file.",
-    "Your organization sets rules in a way metamorph can't read, so logs and file contents are hidden. Sessions that run with metamorph installed save their rules and can be shown.",
-    "The rules of this session are missing or damaged, so file contents are hidden.",
-    "The folder this session ran in is gone, and its rules with it, so file contents are hidden.",
-    "This session ran in a git worktree whose main checkout can't be found, so its rules may be missing and file contents are hidden.",
-    "CLAUDE_CONFIG_DIR is not a full path, so your settings can't be found and logs and file contents are hidden. Set it to a full path.",
+    "Your user settings file could not be used, so logs are hidden and your agent and skill names are not shown. Fix that file to see them.",
+    "This project's settings file could not be used, so logs are hidden and your agent and skill names are not shown. Fix that file to see them.",
+    "This project's local settings file could not be used, so logs are hidden and your agent and skill names are not shown. Fix that file to see them.",
+    "A Read rule could not be understood, so logs are hidden and your agent and skill names are not shown. Fix the rule in your settings file: Read(path), with a plain gitignore pattern.",
+    "Your settings hold more extra folders and rules than metamorph can follow, so logs are hidden and your agent and skill names are not shown. Remove some of them to see them.",
+    "Your organization's settings could not be read, so logs are hidden and your agent and skill names are not shown. Ask your administrator to fix the managed settings file.",
+    "Your organization sets rules in a way metamorph can't read, so logs are hidden and your agent and skill names are not shown. Sessions that run with metamorph installed save their rules and can be shown.",
+    "The rules of this session are missing or damaged, so your agent and skill names are not shown.",
+    "The folder this session ran in is gone, and its rules with it, so your agent and skill names are not shown.",
+    "This session ran in a git worktree whose main checkout can't be found, so its rules may be missing and your agent and skill names are not shown.",
+    "CLAUDE_CONFIG_DIR is not a full path, so your settings can't be found and logs and your agent and skill names are not shown. Set it to a full path.",
     "A Read rule covers Claude Code's logs, so they are not opened.",
     "Only the rules in settings files are known for this session, not ones set on the command line.",
     "Hooks or mods are turned off, or metamorph can't tell, so the pane and run records stay off.",
     "A log could not be read in full, so its numbers are unknown.",
     "The subagent logs could not be listed.",
     "Some subagents have no log that could be read.",
-    "No metamorph settings were found in CLAUDE_PLUGIN_DATA, so the defaults apply.",
-    "Names are not shown, because file contents are withheld.",
+    "No metamorph settings were found, so the defaults apply.",
+    "Your agent and skill names are not shown, because this session's rules can't all be read.",
 ]);
 const isNotice = (s) => NOTICES.has(s) || /^[1-9]\d* agent files? (?:was|were) skipped\.$/.test(s)
     || /^[1-9]\d* log lines? could not be read\.$/.test(s);
@@ -101,7 +101,7 @@ const overviewShape = (names) => {
             requests: or(count), time: or(time),
             tokens: or({ input: count, cacheRead: count, cacheWrite: count, output: count }), context: or(count),
             contexts: or([or(count)]),
-            tools: or([{ tool: TOOL, calls: count, failed: count, denied: count, own: count, missing: bool }]),
+            tools: or([{ tool: TOOL, calls: count, failed: count, denied: count, own: count, missing: bool, unknown: count }]),
             files: or([{ file: from1, read: count, edited: count, first: from1, label: LABEL }]),
             skills: or([{ skill, uses: from1, first: from1 }]),
             errors: or([{ n: from1, tool: or(TOOL), start: or(count) }]),
@@ -292,7 +292,8 @@ function checkRowLists(row, steps, segments, at) {
             return { tool, calls: of.length, failed: of.filter((s) => s.outcome === "failed").length,
                 denied: of.filter((s) => s.outcome === "denied").length,
                 own: sum(segments.filter((s) => s.doing === "tool" && s.tool === tool), (s) => s.own),
-                missing: of.some((s) => s.ms === null) };
+                missing: of.some((s) => s.ms === null),
+                unknown: of.filter((s) => s.outcome === "unknown").length };
         }), `${at}: tools`);
     row.tools.slice(1).forEach((t, i) => {
         const last = row.tools[i];

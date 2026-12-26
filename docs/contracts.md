@@ -42,7 +42,6 @@ read; a notice says so when one holds a log. Links and irregular files are skipp
 // dist/trace/facts.js
 buildSnapshot(mainFile, projectsRoot, options = {}) -> Promise<Snapshot>   // rejects only with FactsError
 buildFacts(...)      -> (await buildSnapshot(...)).overview
-buildFlame(...)      -> (await buildSnapshot(...)).flame
 buildFactsTrace(...) -> the trace of options.agent ("main" by default); FactsError("no-agent") when there is none
 stillAllowed(snapshot) -> "same" | "changed" | a FactsError reason         // synchronous, see 7
 newNumbers() -> { agents: Map, files: Map }                                // see "Numbers"
@@ -73,7 +72,7 @@ Overview = { version: 2, factsOnly: true, revision, startedAt, session: { id, ru
 Row = { id, parentId, depth, startedBy, name, agentType, model, status, start,
   steps, requests, time: { work, waitingForYou, waitingForAgents, unknown, about, missing } | null,
   tokens: { input, cacheRead, cacheWrite, output } | null, context, contexts: [number | null] | null,
-  tools:  [{ tool, calls, failed, denied, own, missing }] | null,
+  tools:  [{ tool, calls, failed, denied, own, missing, unknown }] | null,
   files:  [{ file, read, edited, first, label }] | null,
   skills: [{ skill, uses, first }] | null,
   errors: [{ n, tool, start }] | null,
@@ -110,12 +109,12 @@ Row = { id, parentId, depth, startedBy, name, agentType, model, status, start,
 | `tokens` | whole numbers | null: no request, or one whose usage is unknown |
 | `context` | input + cacheRead + cacheWrite of the last request | null: unknown |
 | `contexts` | the same for each request, in order | an item is null when unknown; the list is null when the log can't be read |
-| `tools` | most `own` first, then most calls, then by label. Each entry also has `missing`: a call of that tool has no known length, and its boxes and rows say so | null: the log can't be read. `failed` never counts denied calls. `own`: the sum of `own` of its segments with `doing` "tool", so 0 for `Agent`, `Task`, `AskUserQuestion` and `ExitPlanMode`. "model" work plus all `own` = `time.work` |
+| `tools` | most `own` first, then most calls, then by label. Each entry also has `missing`: a call of that tool has no known length, and its boxes and rows say so; and `unknown`: how many of its calls have the outcome `unknown`, so "0 failed" reads `0 failed, 1 unknown` | null: the log can't be read. `failed` never counts denied calls. `own`: the sum of `own` of its segments with `doing` "tool", so 0 for `Agent`, `Task`, `AskUserQuestion` and `ExitPlanMode`. "model" work plus all `own` = `time.work` |
 | `files` | by `file` | One entry per file. `file`: number from 1. `read`, `edited`: uses. `first`: step. `label`: `"logged"` when any use is logged, else `"inferred"` |
 | `skills` | by `first` | One entry per different skill. `skill`: a name from the list, else `"name not shown"` (then several entries can read the same) |
 | `errors` | by `n` | Failed calls and API errors. `tool`: label; null is an API error. Denied calls are not here |
 | `checks` | by `n`, then by place in the command | Denied calls are left out. `kind`: `test`, `build`, `lint`. `same`: see 3. `ok`: true, false, or null for "result unknown" |
-| `notices` | sentences | The sentences of `NOTICE` in `limits.js` and the fixed ones of `factsCheck.js`. One of them is `Names are not shown, because file contents are withheld.` It is there when `limits.contents` is false and `trace.names` is true. Shown behind the "i" |
+| `notices` | sentences | The sentences of `NOTICE` in `limits.js` and the fixed ones of `factsCheck.js`. One of them is `Your agent and skill names are not shown, because this session's rules can't all be read.` It is there when `limits.contents` is false and `trace.names` is true. Shown behind the "i" |
 
 **A log that can't be read in full** (read error, shrunk, over 200 MB, a line over 50 MB, a damaged line; a cut last line is excused while the log is recent; a main log over a size limit is refused as `too-large`): that row has null for `start`, `steps`, `requests`, `time`, `tokens`,
 `context`, `contexts`, `tools`, `files`, `skills`, `errors`, `checks`; its flame entry has `segments` null; its trace has
@@ -441,7 +440,7 @@ the task in the log; R* 4000. The queued rows make no moment and no step: model 
 `dist/trace/commands.js`: `commandOf(text, hasFailed = false) -> { command, program }`, `COMMANDS` (Set of words), `PROGRAMS` (Set of names).
 `hasFailed`: the call ended in an error, or how it ended isn't known. Also `NOT_RUN`, "A command that didn't run", with `program` null: what
 the reader puts for a call the user refused, or one that failed without `Exit code N` or `Command timed out` at the start of its
-result and was not interrupted. A hook that blocks a call is such a failure.
+result and was not interrupted. A hook that blocks a call is such a failure.\nAn error that is only `[Request interrupted by user for tool use]`, or a cancelled parallel call, may or may not have run: `Ran a command`,\n`program` null, its checks' results unknown. A call that didn't run has no checks.
 `factsCheck.js` imports both sets. Only for the `Bash` tool. No match: `{ command: "Ran a command", program: null }`.
 
 **Parts.** A command is split at the top level into simple parts, by `;`, newline, `|`, `|&`, `&&`, `||` and `&`. A loop, `if`, `case`,
@@ -483,6 +482,15 @@ rest. When another part that is no helper is unknown or has other words, the wor
 - it follows `&&` (after anything but `cd`, `export`, `set`, `true` or a setting) and `hasFailed` is true, a later `;` or newline starts another
   list, or a later `||` follows: the command can then end well without it;
 - an `exit`, `return` or `exec` stands before it, anywhere.
+
+After an `exit`, `return` or `exec` (with a program) that surely ran, no later part is the telling one. After one that may not have run
+(`cd x || exit 1`, inside a construct) a later part is told only with words that say nothing changed: checked changes, searched, read,
+listed, worked on text, compared, printed, waited.
+
+A text whose constructs don't pair up (an open `(`, `{`, `if`, `for`, `while` or `case`, a stray `fi`, `done`, `esac`, `}`, `)`, `then` or
+`do`) is `Ran a command` as a whole: bash runs nothing of it.
+
+Known limit: `cd` counts as sure, so `cd /missing && npm test; echo done` is described as if the folder were there.
 
 After `set -e`, a part with an earlier part that can fail before it, on any line, is not the telling one when `hasFailed` is true:
 the command may have stopped there. Each line is still its own list, because a failed `a && b` does not stop it.
@@ -717,7 +725,7 @@ barOf(line, agentId, segment) -> Bar | null          // the bar that holds this 
 - **Rows:** one per agent, in row order. Never folded. `state` as in Block; no bars for `"none"` and `"unknown"`. `depth` null is drawn like 1.
 - **`end`:** the largest `start + ms` of all segments of all agents, waiting and unknown ones too; 0 without any. Fixed before the waits are looked for.
 - **Waits:** every stretch of more than 60,000 ms between 0 and `end` when no shown agent was at work. `what` is `"waiting for you"` when
-  `flame.waitingForYou` covers more than half of it; else `"unknown"` when a shown agent has an `unknown` stretch in it; else `"nobody worked"`. Each is `gap` wide, but all of them together at most half the width.
+  `flame.waitingForYou` covers more than half of it; else `"unknown"` when a shown agent has an `unknown` stretch in it; else `"no agent seen"` when a shown agent has no known times; else `"nobody worked"`. Each is `gap` wide, but all of them together at most half the width.
 - **Scale:** `width` minus the gaps, divided by `end` minus the waits. Positions are in units of `width` (pixels or columns), with fractions.
   Rounding is the view's. When the waits are all there is, they share the whole width. `end` 0: every position and time is 0, and no axis is drawn.
 - **Lanes:** a call takes the lowest lane, 0 to 3, that is free at its start; none free: lane 3. "model" is in lane 0. Only "model" and "tool"
@@ -1125,17 +1133,17 @@ Let `s` be the step and `a` its agent. **At most two are shown: the first two th
 | # | Sentence | Exactly when |
 |---|---|---|
 | 1 | `It was not allowed, so it did not run.` | `outcome` is `denied` |
-| 2 | `It is still running.` | `end` is `running` |
+| 1 | `It didn't run.` | `command` is `A command that didn't run` and `outcome` is not `denied`. Its title has no `, failed` |\n| 2 | `It is still running.` | `end` is `running` |
 | 3 | `It went on in the background. That time isn't measured.` | `background`, and not a `subagent` step |
 | 4 | `Its length is a guess.` (`Its result isn't known, so its length is a guess.` when `outcome` is `unknown`) / `How long it took is unknown.` | a call with `end` `guessed` / a call with `ms` null, a `start`, not denied and not a hidden agent |
 | 5 | `It tried again in step 7, which failed too.` / `…, which passed.` / `…, result unknown.` | one check with `ok` false, and a later step of `a` has a check with the same `same`; the first such step's `ok` is false / true / null |
 | 6 | `It did not try again.` (running agent: `It has not tried again yet.`) | one check with `ok` false, no such step, and no later denied call of the same tool (it holds no check, so it may have been the try) |
 | 7 | `Passed after 2 failed tries.` (`1 failed try`) | one check with `ok` true, and the steps with the same `same` directly before it have `ok` false; count back until one is not false |
 | 8 | `Passed the first time main ran it.` | one check with `ok` true, and no earlier step of `a` has the same `same` |
-| 9 | `The result of this check is unknown.` | one check with `ok` null, and 2 to 4 don't apply |
-| 10 | `The next Bash call was step 7.` then ` It failed too.` / ` It worked.` / ` It was not allowed.` / nothing | `outcome` is `failed`, no checks, and a later step has the same `tool`: its outcome is failed / ok / denied / unknown |
+| 9 | `The result of this check is unknown.` | one check with `ok` null, not running, not in the background, and not an `unknown` outcome that 4 speaks of |
+| 10 | `The next Bash call was step 7.` then ` It failed too.` / ` It worked.` / ` It was not allowed.` / ` It didn't run.` / nothing | `outcome` is `failed`, no checks, and a later step has the same `tool`: its outcome is failed / ok / denied / unknown |
 | 11 | `No other Bash call came after it.` (running agent: `No other Bash call has come after it yet.`) | the same, and there is none |
-| 12 | `Explore 2 worked for 8 min, with no failed calls.` / `…, with 1 failed call and 2 API errors.` / `How long Explore 2 worked is unknown.` Running: `Explore 2 has worked for 8 min so far, …`. A tool with `missing`: `no failed calls that are known` | a `subagent` step whose `agent` is shown. The time is `amount(its time)`. Failed calls are the `errors` with a `tool`, API errors the others. `errors` null: end after the time |
+| 12 | `Explore 2 worked for 8 min, with no failed calls.` / `…, with 1 failed call and 2 API errors.` / `How long Explore 2 worked is unknown.` Running: `Explore 2 has worked for 8 min so far, …`. `no failed calls that are known` when a tool of the child has `unknown` above 0 | a `subagent` step whose `agent` is shown. The time is `amount(its time)`. Failed calls are the `errors` with a `tool`, API errors the others. `errors` null: end after the time |
 | 13 | `This was the longest step of main.` (running agent: `This is the longest step of main so far.`) | `s` is timed and exact, `a` has 3 or more timed steps, every other one is exact and shorter |
 | 14 | `That is 3.1 times as long as its usual Bash step.` (`usual reply` for a reply) | 13 doesn't apply; `s` is timed, exact and at least 5,000 ms; 3 or more other timed steps have the same `tool` (or are replies), all of them exact; their median is above 0, and `ms` is 1.5 times it or more. The median of an even number is the lower middle one. One decimal |
 | 15 | `main edited this file 3 times, in steps 14, 16 and 20.` (or `read`) | exactly one entry in `files`, and 2 or more steps of `a` have the same `file` and `action`. More than 6 steps: the first 6, then `and 4 more`. It counts this agent's steps only, so it names it |
@@ -1202,6 +1210,11 @@ than is known:** what may still change says `yet` or `so far`, and what is unkno
   `main. Others unknown.`, only when a shown agent has an unknown stretch then. With nobody seen, and an agent hidden or
   without known times: `no other agent seen.`
 - `29 steps have followed so far.` after the last prompt of a running agent.
+- The Timeline sentence also says how long the `nobody worked` and `no agent seen` waits are, added up: `Nobody worked for
+  40 min.`, or `No agent was seen at work for 40 min.` when an agent is hidden or has no known times.
+- In a Flame list (the start list, a box, a group, `N small`) a box's own parts come first, and agents longest first,
+  unknown last. The list of all agents in the Agents view keeps the tree's order.
+- With Tokens chosen, no note says that work is longer than clock time.
 - While Play runs with nobody seen: `nobody at work` only when nothing is unknown or hidden, else `no agent seen at work`.
 
 ## Excluded agents: copied text
