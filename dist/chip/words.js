@@ -419,11 +419,12 @@
         return d;
     }
 
-    function sessionNotes(overview) {
+    // `isTokens`: tokens have no clock time to be longer than.
+    function sessionNotes(overview, isTokens) {
         const notes = [];
         if (overview.hidden > 0)
             notes.push(`Without ${many(overview.hidden, "hidden agent")}.`);
-        if (overview.time.work > overview.time.clock)
+        if (!isTokens && overview.time.work > overview.time.clock)
             notes.push("Work is longer than clock time because agents ran at once.");
         if (overview.background > 0)
             notes.push("Background time isn't counted.");
@@ -616,6 +617,8 @@
     });
     const parentOf = (box, key) => box.children.some((c) => c.key === key) ? box
         : box.children.reduce((found, c) => found || parentOf(c, key), null);
+    // A list of boxes goes longest first, unknown last; equals keep the tree's order. The drawing doesn't move.
+    const bySize = (boxes) => [...boxes].sort((a, b) => (b.value ?? -1) - (a.value ?? -1));
     const holdsAgents = (box) => box.kind === "agent" || box.kind === "group" || box.kind === "small";
 
     function flameOverview({ overview, box: root }, state) {
@@ -632,12 +635,12 @@
             const cached = overview.agents.map((a) => a.tokens ? a.tokens.cacheRead : null);
             nums.push(num(root.value === null ? UNKNOWN : short(root.value), `new ${token(root.value)}`), num(counted(cached), "read from cache"));
         }
-        const rows = [...root.children.map((b) => boxRow(b, state, root.value)),
+        const rows = [...bySize(root.children).map((b) => boxRow(b, state, root.value)),
             ...root.tools.map((b) => boxRow(b, state, root.value, { text: "all agents" }))];
         const sub = isTime ? "Where the time went. Wider means longer." : "Where the tokens went. Wider means more.";
         const tokens = overview.agents.map((a) => a.tokens ? a.tokens.cacheRead : null);
         const some = !isTime && isPartly(tokens) ? SOME : "";
-        return paged(details("Flame graph", sub, { nums, rows, note: noted(sessionNotes(overview), some) }), state, null);
+        return paged(details("Flame graph", sub, { nums, rows, note: noted(sessionNotes(overview, !isTime), some) }), state, null);
     }
 
     function boxSentence(overview, box, owner) {
@@ -685,25 +688,27 @@
                 }));
         }
         else {
-            // A list goes by size; only the drawing puts "model" first.
-            const parts = box.children.filter((b) => !holdsAgents(b)).sort((a, b) => b.value - a.value);
-            rows = [...parts, ...box.children.filter(holdsAgents)].map((b) => boxRow(b, state, root.value));
+            // Its own parts first, then the agents in it.
+            const inner = box.children.filter(holdsAgents).map((b) => ({ box: b }));
             owners = new Set(box.children.flatMap((b) => b.agents));
             // The members of a group have no box of their own: each opens as an agent.
             if (box.kind === "group") {
                 for (const id of box.agents) {
                     owners.add(id);
                     const one = flameApi().totalsOf(flame, { agents: [rowOf(overview, id)] }, state.measure);
-                    rows.push(boxRow(one, state, root.value, { key: id, label: nameOf(overview, id), go: stateOf(state, { agent: id }) }));
+                    inner.splice(inner.length, 0, { box: one, o: { key: id, label: nameOf(overview, id), go: stateOf(state, { agent: id }) } });
                 }
             }
+            inner.sort((a, b) => (b.box.value ?? -1) - (a.box.value ?? -1));
+            rows = [...bySize(box.children.filter((b) => !holdsAgents(b))).map((b) => ({ box: b })), ...inner]
+                .map((r) => boxRow(r.box, state, root.value, r.o));
         }
         // Which of its counts leave an agent out.
         const counts = overview.agents.filter((a) => box.agents.includes(a.id));
         const isSome = holdsAgents(box) && (isTime ? box.calls !== null && (isPartly(counts.map(callsOf)) || isPartly(counts.map(failedOf)))
             : box.value !== null && box.missing);
         const d = details(box.label, boxSentence(overview, box, owner), {
-            nums, rows, note: noted(sessionNotes(overview), isSome ? SOME : ""),
+            nums, rows, note: noted(sessionNotes(overview, !isTime), isSome ? SOME : ""),
             back: backTo(state, parent === root ? "Flame graph" : parent.label, { view: "flame", part: parent === root ? "" : parent.key }),
         });
         return paged(d, state, owners.size === 1 ? [...owners][0] : null);
@@ -737,7 +742,12 @@
             const sentence = clock === UNKNOWN
                 ? `How long the agents worked is unknown.${waited ? ` They waited ${waited} for you.` : ""}`
                 : `Agents worked for ${clock}${waited ? ` and waited ${waited} for you` : ""}.`;
-            return details("Timeline", time.unknown > 0 ? `${sentence} ${spent(time.unknown)} is unknown.` : sentence, {});
+            // The gaps of the graph that no wait for you explains have their length here.
+            const idle = line.waits.filter((w) => w.what === "nobody worked" || w.what === "no agent seen");
+            const isUnseen = overview.hidden > 0 || idle.some((w) => w.what === "no agent seen");
+            const gaps = idle.length ? `${isUnseen ? "No agent was seen at work" : "Nobody worked"} for ${spent(total(idle.map((w) => w.ms)))}.` : "";
+            const unknown = time.unknown > 0 ? `${spent(time.unknown)} is unknown.` : "";
+            return details("Timeline", noted(sentence, gaps, unknown), {});
         }
         const id = found[1];
         const segments = flame.agents.find((a) => a.id === id).segments;
