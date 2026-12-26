@@ -124,7 +124,7 @@ Row = { id, parentId, depth, startedBy, name, agentType, model, status, start,
 | `checks` | by `n`, then by place in the command | Denied calls are left out. `kind`: `test`, `build`, `lint`. `same`: see 3. `ok`: true, false, or null for "result unknown" |
 | `notices` | sentences | The sentences of `NOTICE` in `limits.js` and the fixed ones of `factsCheck.js`. One of them is `Your agent and skill names are not shown, because this session's rules can't all be read.` It is there when `limits.contents` is false and `trace.names` is true. Shown behind the "i" |
 
-**A log that can't be read in full** (read error, shrunk, over 200 MB, a line over 50 MB, a damaged line; a cut last line is excused while the log is recent; a main log over a size limit is refused as `too-large`): that row has null for `start`, `steps`, `requests`, `time`, `tokens`,
+**A log that can't be read in full** (read error, shrunk, over 200 MB, a line over 50 MB, calls that name more than 40 million characters of paths, a damaged line; a cut last line is excused while the log is recent; a main log over a size limit is refused as `too-large`): that row has null for `start`, `steps`, `requests`, `time`, `tokens`,
 `context`, `contexts`, `tools`, `files`, `skills`, `errors`, `checks`; its flame entry has `segments` null; its trace has
 `steps` and `requests` null.
 
