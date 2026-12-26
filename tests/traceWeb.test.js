@@ -247,6 +247,27 @@ test("a box in Flame chooses its agent for Steps, and t switches to tokens and b
     assert.equal(p.title(), "Steps of tester");
 });
 
+test("passing through Flame keeps the agent that was open, also after Back there", async () => {
+    for (const way of [["view flame"], ["view flame", "row all/Bash", "back"], ["view flame", "view timeline"]]) {
+        const p = await open(8);
+        await p.click("row agent-7", ...way, "view steps");
+        assert.equal(p.title(), "Steps of tester", way.join());
+    }
+    const p = await open(8);
+    await p.click("row agent-7", "view flame", "block main", "back", "view steps");
+    assert.equal(p.title(), "Steps of main", "the box that was chosen last counts");
+});
+
+test("a row without a bar has nothing in its place where the bar goes under the words", async () => {
+    const p = await open(60);
+    const row = p.$(".share").find((n) => /unknown$/.test(n.textContent)), [, gap, end] = row.children;
+    assert.equal(gap.children.length, 0);
+    assert.equal(end.textContent, "unknown");
+    const narrow = read("style.css").split("@container").slice(1).map((part) => part.slice(0, part.indexOf("\n}")));
+    assert.equal(narrow.length, 2);
+    assert.ok(narrow.every((rules) => /\.r>span:empty\{display:none\}/.test(rules)));
+});
+
 test("a line in Timeline lists its steps, and a second click closes it", async () => {
     const p = await open(8);
     await p.click("view timeline");
