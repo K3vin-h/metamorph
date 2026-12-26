@@ -484,6 +484,15 @@ rest. When another part that is no helper is unknown or has other words, the wor
   list, or a later `||` follows: the command can then end well without it;
 - an `exit`, `return` or `exec` stands before it, anywhere.
 
+After an `exit`, `return` or `exec` (with a program) that surely ran, no later part is the telling one. After one that may not have run
+(`cd x || exit 1`, inside a construct) a later part is told only with words that say nothing changed: checked changes, searched, read,
+listed, worked on text, compared, printed, waited.
+
+A text whose constructs don't pair up (an open `(`, `{`, `if`, `for`, `while` or `case`, a stray `fi`, `done`, `esac`, `}`, `)`, `then` or
+`do`) is `Ran a command` as a whole: bash runs nothing of it.
+
+Known limit: `cd` counts as sure, so `cd /missing && npm test; echo done` is described as if the folder were there.
+
 After `set -e`, a part with an earlier part that can fail before it, on any line, is not the telling one when `hasFailed` is true:
 the command may have stopped there. Each line is still its own list, because a failed `a && b` does not stop it.
 
