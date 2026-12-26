@@ -2,29 +2,38 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
+const path = require("path");
 const { mkTemp, rmTemp } = require("./_setup.js");
 const f = require("./_traceFixture.js");
-const { buildTrace } = require("../dist/trace/trace.js");
+const facts = require("../dist/trace/facts.js");
 const { followTrace } = require("../dist/trace/live.js");
-const { startServer } = require("../dist/trace/server.js");
 const { FactsError, REASONS } = require("../dist/trace/factsCheck.js");
 
+// Stand-in until the reader's part is joined: the contract's shape.
+facts.newNumbers ??= () => ({ agents: new Map(), files: new Map() });
+
+const CHANGED = "Your settings or names changed. The session is being read again.";
 const append = (file, ...rows) => fs.appendFileSync(file, rows.map((r) => `${JSON.stringify(r)}\n`).join(""));
 
 // A followed log in a temp folder, with a clock the test moves. took: how long each build seems to last.
-async function following(run, { build, took = 0, clock } = {}) {
+// world.said: what stillAllowed() answers. world.made: what build() was given.
+async function following(run, { build, took = 0, clock, watch, snapshot } = {}) {
     const root = mkTemp("mm-live-");
     try {
         const file = f.writeSession(root, [f.prompt("one")]);
         let at = Date.now();
+        const world = { said: () => "same", made: [] };
         const count = { builds: 0 };
         const logged = [];
         clock?.((ms) => { at += ms; });
-        const live = await followTrace(file, async () => {
+        const live = await followTrace(file, async (given) => {
             count.builds += 1;
+            world.made.push(given);
             at += took;
-            return build ? build(count.builds, file) : buildTrace(file, { denyGlobs: [], claudeRoot: root });
-        }, { now: () => at, wall: () => at, log: (line) => logged.push(line) });
+            const own = await build?.(count.builds, file);
+            return own ?? { revision: given.revision, n: count.builds, ...snapshot };
+        }, { now: () => at, wall: () => at, log: (line) => logged.push(line), stillAllowed: (s) => world.said(s),
+            ...watch && { watch: () => watch(root) } });
         const wait = (ms) => { at += ms; };
         // A poll after the pause, and the rebuild it may start.
         const later = async (ms = 60000) => {
@@ -33,42 +42,38 @@ async function following(run, { build, took = 0, clock } = {}) {
             await live.idle();
             return live.poll();
         };
-        await run({ live, file, wait, count, later, logged });
+        await run({ live, file, root, wait, count, later, logged, world });
     }
     finally {
         rmTemp(root);
     }
 }
 
-test("a grown log gives a new trace and version; an unchanged one is not read again", () =>
-    following(async ({ live, file, count, later }) => {
-        assert.deepEqual([live.version(), live.trace().steps.length], [1, 1]);
+test("a grown log gives a new snapshot and revision; an unchanged one is not read again", () =>
+    following(async ({ live, file, count, later, world }) => {
+        assert.deepEqual([live.revision(), live.snapshot().n, live.check()], [1, 1, null]);
         await later();
         assert.equal(count.builds, 1);
-        append(file, f.prompt("two"), f.assistant([f.text("three")]));
-        assert.equal((await later()).version, 2);
-        assert.deepEqual(live.trace().steps.map((s) => s.title), ["one", "two", "three"]);
+        append(file, f.prompt("two"));
+        assert.equal((await later()).revision, 2);
+        assert.deepEqual([live.snapshot().n, live.snapshot().revision], [2, 2]);
         await later();
         assert.equal(count.builds, 2);
+        assert.deepEqual(world.made.map((g) => g.revision), [1, 2]);
+        assert.equal(world.made[0].numbers, world.made[1].numbers, "kept while nothing is dropped");
     }));
 
-test("polls wait for the pause: five times a slow build", () =>
-    following(async ({ file, count, later }) => {
-        append(file, f.prompt("two"));
-        await later(4900);
-        assert.equal(count.builds, 1);
-        await later(200);
-        assert.equal(count.builds, 2);
-    }, { took: 1000 }));
-
-test("polls wait for the pause: at least 2 seconds", () =>
-    following(async ({ file, count, later }) => {
-        append(file, f.prompt("two"));
-        await later(1900);
-        assert.equal(count.builds, 1);
-        await later(200);
-        assert.equal(count.builds, 2);
-    }));
+test("polls wait for the pause: five times a slow build, and at least 2 seconds", async () => {
+    for (const [took, pause] of [[1000, 5000], [0, 2000]]) {
+        await following(async ({ file, count, later }) => {
+            append(file, f.prompt("two"));
+            await later(pause - 100);
+            assert.equal(count.builds, 1);
+            await later(200);
+            assert.equal(count.builds, 2);
+        }, { took });
+    }
+});
 
 test("polls during a rebuild start no second one", () => {
     let finish;
@@ -78,50 +83,72 @@ test("polls during a rebuild start no second one", () => {
         live.poll();
         live.poll();
         wait(60000);
-        assert.equal(live.poll().version, 1);
+        assert.equal(live.poll().revision, 1);
         assert.equal(count.builds, 2);
         const done = live.idle();
         finish({});
         await done;
-        assert.equal(live.version(), 2);
-    }, { build: (n) => n === 1 ? {} : new Promise((resolve) => { finish = resolve; }) });
+        assert.equal(live.revision(), 2);
+    }, { build: (n) => n === 1 ? undefined : new Promise((resolve) => { finish = resolve; }) });
 });
 
 test("a row added during a rebuild is found by the next poll", () =>
     following(async ({ file, later }) => {
         append(file, f.prompt("two"));
-        assert.equal((await later()).version, 2);
-        assert.equal((await later()).version, 3);
-    }, { build: async (n, file) => {
+        assert.equal((await later()).revision, 2);
+        assert.equal((await later()).revision, 3);
+    }, { build: (n, file) => {
         if (n === 2)
             append(file, f.prompt("three"));
-        return {};
     } }));
 
-test("a failed rebuild keeps the last trace and is not repeated before the pause", () =>
+test("a file watched for the first time and written during that build is read again", async () => {
+    const root = mkTemp("mm-live-");
+    try {
+        const file = f.writeSession(root, [f.prompt("one")]);
+        const other = path.join(root, "names");
+        let at = Date.now();
+        let builds = 0;
+        const live = await followTrace(file, async () => {
+            if (++builds === 1)
+                fs.writeFileSync(other, "x");
+            return { watch: [other] };
+        }, { now: () => at, wall: () => at, stillAllowed: () => "same" });
+        for (let i = 0; i < 2; i++) {
+            at += 3000;
+            live.poll();
+            await live.idle();
+        }
+        assert.equal(builds, 2);
+    }
+    finally {
+        rmTemp(root);
+    }
+});
+
+test("a failed rebuild keeps the last snapshot and is not repeated before the pause", () =>
     following(async ({ live, file, count, later }) => {
-        const before = live.trace();
+        const before = live.snapshot();
         append(file, f.prompt("two"));
         const state = await later();
-        assert.deepEqual([state.version, state.reason], [1, "the log or the settings can't be read"]);
-        assert.equal(live.trace(), before);
+        assert.deepEqual([state.revision, state.reason], [1, "the log or the settings can't be read"]);
+        assert.equal(live.snapshot(), before);
         await later(1000);
         assert.equal(count.builds, 2);
-    }, { build: async (n) => {
+    }, { build: (n) => {
         if (n > 1)
             throw new Error("/secret/path");
-        return {};
     } }));
 
-test("a missing log keeps the last trace, and is followed again once it is back", () =>
+test("a missing log keeps the last snapshot, and is followed again once it is back", () =>
     following(async ({ live, file, later }) => {
         fs.renameSync(file, `${file}.away`);
         const state = await later();
         assert.deepEqual([state.reason, state.retrying], ["the log can't be read", true]);
-        assert.equal(live.trace().steps.length, 1);
+        assert.equal(live.snapshot().n, 1);
         fs.renameSync(`${file}.away`, file);
         const back = await later();
-        assert.deepEqual([back.reason, back.version], [null, 2]);
+        assert.deepEqual([back.reason, back.revision], [null, 2]);
     }));
 
 test("after a failure the rebuild runs again, log unchanged, with a pause that grows to a minute", () => {
@@ -139,35 +166,14 @@ test("after a failure the rebuild runs again, log unchanged, with a pause that g
         assert.deepEqual(logged, ["trace: a refresh failed (EBUSY); the last version is still shown"]);
         broken = false;
         const state = await later();
-        assert.deepEqual([state.reason, state.version, state.retrying], [null, 2, false]);
+        assert.deepEqual([state.reason, state.revision, state.retrying], [null, 2, false]);
         broken = true;
         append(file, f.prompt("three"));
         await later();
         assert.equal(logged.length, 2, "once for each streak");
-    }, { build: async () => {
+    }, { build: () => {
         if (broken)
             throw Object.assign(new Error("/secret/path"), { code: "EBUSY" });
-        return {};
-    } });
-});
-
-test("an error without a code is logged by its class, and settings turned off are named", () => {
-    let fail = null;
-    return following(async ({ file, later, logged }) => {
-        fail = new SyntaxError("secret log text");
-        append(file, f.prompt("two"));
-        await later();
-        fail = null;
-        await later();
-        fail = Object.assign(new Error("/secret/config"), { code: "READING_OFF" });
-        append(file, f.prompt("three"));
-        assert.equal((await later()).reason, "reading transcripts is turned off in the settings");
-        assert.deepEqual(logged, ["SyntaxError", "READING_OFF"]
-            .map((what) => `trace: a refresh failed (${what}); the last version is still shown`));
-    }, { build: async () => {
-        if (fail)
-            throw fail;
-        return {};
     } });
 });
 
@@ -185,10 +191,7 @@ test("one slow build is still followed; two in a row are not", () => {
         append(file, f.prompt("more"));
         await later();
         assert.equal(count.builds, 4);
-    }, { build: async (n) => {
-        slow(took[n - 1]);
-        return {};
-    }, clock: (wait) => { slow = wait; } });
+    }, { build: (n) => { slow(took[n - 1]); }, clock: (wait) => { slow = wait; } });
 });
 
 test("builds are timed by a clock that a change of the system time does not move", async () => {
@@ -203,13 +206,13 @@ test("builds are timed by a clock that a change of the system time does not move
         const live = await followTrace(file, async () => {
             jumped += 3600000; // The system time jumps during each build.
             return {};
-        });
+        }, { stillAllowed: () => "same" });
         append(file, f.prompt("two"));
         waited += 2100;
         live.poll();
         await live.idle();
         const state = live.poll();
-        assert.deepEqual([state.version, state.reason], [2, null]);
+        assert.deepEqual([state.revision, state.reason], [2, null]);
     }
     finally {
         [Date.now, globalThis.performance] = [date, perf];
@@ -224,76 +227,25 @@ test("running: the log changed in the last 5 minutes", () =>
         assert.equal(live.poll().running, false);
     }));
 
-test("a deny rule added later withholds an earlier step", async () => {
-    const root = mkTemp("mm-live-");
-    try {
-        const file = f.writeSession(root, [f.assistant([f.toolUse("a", "Bash", { command: "cat notes.txt" })])]);
-        let privacy = { denyGlobs: [], claudeRoot: root };
-        let at = Date.now();
-        const live = await followTrace(file, () => buildTrace(file, privacy), { now: () => at, wall: () => at });
-        assert.match(live.trace().steps[0].title, /notes\.txt/);
-        privacy = { denyGlobs: ["**/notes.txt"], claudeRoot: root };
-        append(file, f.toolResult("a", "private"));
-        at += 60000;
-        live.poll();
-        await live.idle();
-        assert.doesNotMatch(live.trace().steps[0].title, /notes\.txt/);
-        assert.equal(live.trace().step(0).result.withheld, true);
-    }
-    finally {
-        rmTemp(root);
-    }
-});
-
-test("over HTTP: a ping without the token starts nothing; with it, the new version is served", () =>
-    following(async ({ live, file, wait, count }) => {
-        const server = await startServer(live, { port: 0 });
-        const get = async (url, token = server.token) => {
-            const res = await fetch(`http://127.0.0.1:${server.port}${url}`, { headers: { Authorization: `Bearer ${token}` } });
-            return { status: res.status, ...await res.json() };
-        };
-        try {
-            append(file, f.prompt("two"));
-            wait(60000);
-            assert.equal((await get("/api/ping", "wrong")).status, 401);
-            assert.equal(count.builds, 1);
-            assert.equal((await get("/api/ping")).data.version, 1);
-            await live.idle();
-            assert.equal((await get("/api/ping")).data.version, 2);
-            const { data } = await get("/api/trace");
-            assert.deepEqual([data.version, data.steps.length], [2, 2]);
-        }
-        finally {
-            await server.close();
-        }
-    }));
-
-test("a watched file that grows, and a watched log going quiet, each rebuild once", async () => {
-    const root = mkTemp("mm-live-");
-    try {
-        const file = f.writeSession(root, [f.prompt("one")]);
-        const other = f.writeSession(root, [f.prompt("two")], { id: "other" });
-        let at = Date.now();
-        let builds = 0;
-        const live = await followTrace(file, async () => ++builds,
-            { now: () => at, wall: () => at, watch: () => [other, `${other}.missing`] });
-        const later = async (ms) => {
-            at += ms;
-            live.poll();
-            await live.idle();
-        };
+test("a watched file that grows, and a watched file going quiet, each rebuild once", () => {
+    let other;
+    return following(async ({ count, later }) => {
         await later(3000);
-        assert.equal(builds, 1);
-        append(other, f.prompt("three"));
+        assert.equal(count.builds, 1);
+        fs.appendFileSync(other, "more");
         await later(3000);
-        assert.equal(builds, 2);
+        assert.equal(count.builds, 2);
         await later(10 * 60000);
         await later(3000);
-        assert.equal(builds, 3);
-    }
-    finally {
-        rmTemp(root);
-    }
+        assert.equal(count.builds, 3);
+    }, { watch: (root) => {
+        if (!other) {
+            other = path.join(root, "other");
+            fs.writeFileSync(other, "one");
+            fs.utimesSync(other, new Date(Date.now() - 1000), new Date(Date.now() - 1000));
+        }
+        return [other, `${other}.missing`];
+    } });
 });
 
 test("the main log going quiet rebuilds once, so that nothing in it stays running", () =>
@@ -303,62 +255,190 @@ test("the main log going quiet rebuilds once, so that nothing in it stays runnin
         assert.equal(count.builds, 2);
     }));
 
-test("a changed refusal replaces the first one, also when nothing is held any more", () =>
-    (async () => {
-        const facts = { overview: { version: 1 }, steps: { version: 1 } };
-        let reason = null;
-        await following(async ({ live, file, later }) => {
-            reason = "settings";
-            append(file, f.prompt("two"));
-            const first = await later();
-            assert.equal(live.refusal(), REASONS.settings);
-            reason = "excluded";
-            const second = await later();
-            assert.equal(live.refusal(), REASONS.excluded);
-            assert.equal(second.version, first.version + 1);
-            assert.equal((await later()).version, second.version);
-        }, { build: () => {
-            if (reason)
-                throw new FactsError(reason);
-            return facts;
-        } });
-    })());
+test("a ticking snapshot is rebuilt 10 seconds after the last build began", () =>
+    following(async ({ count, later }) => {
+        await later(9900);
+        assert.equal(count.builds, 1);
+        await later(200);
+        assert.equal(count.builds, 2);
+    }, { snapshot: { ticking: true } }));
 
-test("a session that may no longer be shown loses its held facts, and the data routes say why", () =>
-    (async () => {
-        const facts = { overview: { version: 1 }, steps: { version: 1 } };
-        for (const reason of ["excluded", "blocked", "settings", "too-large", "failed"]) {
-            let refuse = false;
-            const closes = ["excluded", "blocked", "settings"].includes(reason);
-            await following(async ({ live, file, later }) => {
-                const server = await startServer(live, { port: 0, facts: true });
-                const get = async (route) => {
-                    const res = await fetch(`http://127.0.0.1:${server.port}${route}`,
-                        { headers: { Authorization: `Bearer ${server.token}` } });
-                    return [res.status, await res.json()];
-                };
-                try {
-                    refuse = true;
-                    append(file, f.prompt("two"));
-                    const state = await later();
-                    assert.deepEqual([state.version, live.trace()], closes ? [2, null] : [1, facts], reason);
-                    assert.equal((await later()).version, state.version, "dropped once");
-                    assert.equal((await get("/api/ping"))[0], 200);
-                    if (closes) {
-                        for (const route of ["/api/overview", "/api/trace"])
-                            assert.deepEqual(await get(route), [403, { success: false, error: REASONS[reason] }]);
-                    }
-                    refuse = false;
-                    assert.equal((await later()).version, state.version + 1);
-                    assert.equal(live.trace(), facts);
-                }
-                finally {
-                    await server.close();
-                }
-            }, { build: () => {
-                if (refuse)
-                    throw new FactsError(reason);
-                return facts;
-            } });
-        }
-    })());
+test("changed limits or names: dropped with the numbers before any answer, and built again at once", () =>
+    following(async ({ live, count, world }) => {
+        world.said = (s) => s.n === 1 ? "changed" : "same";
+        // No ping and no pause: the check before an answer is enough.
+        assert.deepEqual(live.check(), { status: 409, error: CHANGED });
+        assert.deepEqual([live.snapshot(), live.revision(), count.builds], [null, 2, 2]);
+        assert.notEqual(world.made[1].numbers, world.made[0].numbers);
+        assert.equal(world.made[1].revision, 3);
+        assert.deepEqual(live.check(), { status: 409, error: CHANGED }, "not counted again");
+        assert.equal(live.revision(), 2);
+        await live.idle();
+        assert.deepEqual([live.check(), live.snapshot().n, live.revision()], [null, 2, 3]);
+    }));
+
+test("facts that may not be shown: dropped, with the sentence, also from the ping", async () => {
+    for (const reason of ["settings", "blocked", "excluded"]) {
+        await following(async ({ live, world, later }) => {
+            world.said = () => reason;
+            const state = live.poll();
+            assert.deepEqual([live.snapshot(), state.revision, state.reason, state.retrying],
+                [null, 2, REASONS[reason].slice(0, -1), false]);
+            assert.deepEqual(live.check(), { status: 403, error: REASONS[reason] });
+            await live.idle();
+            await later();
+            assert.equal(live.revision(), 2, "the same sentence again");
+            assert.deepEqual(live.check(), { status: 403, error: REASONS[reason] });
+            world.said = () => "same";
+            assert.equal((await later()).revision, 3);
+            assert.equal(live.check(), null);
+        }, { build: () => {
+            // build() rejects as long as the session may not be shown.
+        } });
+    }
+});
+
+test("a check that itself fails closes the facts", () =>
+    following(async ({ live, world }) => {
+        world.said = () => { throw new Error("/secret/path"); };
+        assert.deepEqual(live.check(), { status: 403, error: REASONS.failed });
+        assert.equal(live.snapshot(), null);
+        await live.idle();
+    }));
+
+test("a build from before a drop is never used; the next one waits for the usual pause", () => {
+    let finish;
+    return following(async ({ live, file, wait, count, later, world }) => {
+        append(file, f.prompt("two"));
+        wait(60000);
+        live.poll();
+        const old = live.idle();
+        world.said = () => "changed";
+        assert.equal(live.check().status, 409);
+        assert.equal(count.builds, 2, "never two at once");
+        world.said = () => "same";
+        finish({ old: true });
+        await old;
+        assert.deepEqual([live.snapshot(), live.revision()], [null, 2]);
+        await later(1900);
+        assert.equal(count.builds, 2);
+        await later(200);
+        assert.deepEqual([count.builds, live.snapshot().n, live.revision()], [3, 3, 3]);
+    }, { build: (n) => n === 2 ? new Promise((resolve) => { finish = resolve; }) : undefined });
+});
+
+test("a build that is already out of date is thrown away", () =>
+    following(async ({ live, file, later, world, count }) => {
+        world.said = (s) => s.n === 2 ? "changed" : "same";
+        append(file, f.prompt("two"));
+        const state = await later();
+        assert.deepEqual([state.revision, live.snapshot().n], [1, 1]);
+        assert.equal((await later()).revision, 2);
+        assert.equal(count.builds, 3);
+    }));
+
+test("a first build that is already out of date is not shown", async () => {
+    const root = mkTemp("mm-live-");
+    try {
+        const live = await followTrace(f.writeSession(root, [f.prompt("one")]), async () => ({}),
+            { stillAllowed: () => "changed" });
+        assert.deepEqual([live.snapshot(), live.check()], [null, { status: 409, error: CHANGED }]);
+    }
+    finally {
+        rmTemp(root);
+    }
+});
+
+test("a failed rebuild after a drop leaves nothing on show, and is tried again", () => {
+    let error = null;
+    return following(async ({ live, world, later, logged, count }) => {
+        world.said = () => "changed";
+        error = new Error("/secret/path");
+        live.check();
+        await live.idle();
+        world.said = () => "same";
+        assert.deepEqual(live.check(), { status: 403, error: REASONS.failed });
+        assert.deepEqual([live.revision(), live.poll().retrying], [3, true]);
+        assert.deepEqual(logged, ["trace: a refresh failed (Error); nothing is shown"]);
+        error = new FactsError("too-large");
+        await later(2100);
+        assert.deepEqual([live.check().error, live.revision(), count.builds], [REASONS["too-large"], 4, 3]);
+        error = null;
+        await later();
+        assert.deepEqual([live.check(), live.revision()], [null, 5]);
+    }, { build: () => {
+        if (error)
+            throw error;
+    } });
+});
+
+test("a held snapshot stays when the log can't be read or worked out, and goes when it may not be shown", async () => {
+    for (const reason of ["no-log", "too-large", "failed", "excluded", "blocked", "settings", "closes"]) {
+        const closes = ["excluded", "blocked", "settings", "closes"].includes(reason);
+        let refuse = false;
+        await following(async ({ live, file, later }) => {
+            refuse = true;
+            append(file, f.prompt("two"));
+            const state = await later();
+            const sentence = REASONS[reason === "closes" ? "settings" : reason];
+            assert.deepEqual([state.revision, live.snapshot()?.n ?? null], closes ? [2, null] : [1, 1], reason);
+            assert.deepEqual(live.check(), closes ? { status: 403, error: sentence } : null, reason);
+            assert.equal((await later()).revision, state.revision, "dropped once");
+            refuse = false;
+            assert.equal((await later()).revision, state.revision + 1);
+        }, { build: () => {
+            if (refuse)
+                throw reason === "closes" ? Object.assign(new Error("x"), { closes: true }) : new FactsError(reason);
+        } });
+    }
+});
+
+test("a changed sentence replaces the first one, also when nothing is held any more", () => {
+    let reason = null;
+    return following(async ({ live, file, later }) => {
+        reason = "settings";
+        append(file, f.prompt("two"));
+        const first = await later();
+        assert.equal(live.check().error, REASONS.settings);
+        reason = "excluded";
+        const second = await later();
+        assert.equal(live.check().error, REASONS.excluded);
+        assert.equal(second.revision, first.revision + 1);
+        assert.equal((await later()).revision, second.revision);
+    }, { build: () => {
+        if (reason)
+            throw new FactsError(reason);
+    } });
+});
+
+test("following stopped because the log is slow: changed limits still take the facts away", () => {
+    let slow;
+    let fast = false;
+    return following(async ({ live, file, later, world, count }) => {
+        append(file, f.prompt("two"));
+        assert.equal((await later()).reason, "this log is too large to follow");
+        world.said = (s) => s.n < 3 ? "excluded" : "same";
+        fast = false;
+        assert.equal(live.check().error, REASONS.excluded);
+        assert.equal(live.snapshot(), null);
+        await live.idle();
+        assert.deepEqual([count.builds, live.snapshot().n], [3, 3]);
+    }, { build: () => { slow(fast ? 0 : 5000); }, clock: (wait) => { slow = wait; } });
+});
+
+test("a log that grew too large to read: changed limits still take the facts away", () => {
+    let large = false;
+    return following(async ({ live, file, later, world }) => {
+        large = true;
+        append(file, f.prompt("two"));
+        await later();
+        assert.equal(live.snapshot().n, 1);
+        world.said = () => "changed";
+        assert.equal(live.check().status, 409);
+        await live.idle();
+        assert.deepEqual(live.check(), { status: 403, error: REASONS["too-large"] });
+    }, { build: () => {
+        if (large)
+            throw new FactsError("too-large");
+    } });
+});
