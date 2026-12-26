@@ -375,8 +375,8 @@ test("flame: a box", () => {
 
     const group = open({ view: "flame", part: "group:agent-1" });
     assert.strictEqual(group.sub, "3 agents of the same type.");
-    assert.deepStrictEqual(cells(group), ["model | 6 min, 38%", "Explore 1 | 1 min, 6%", "Explore 2 | 2 min, 13%", "Explore 3 | 3 min, 19%"]);
-    assert.deepStrictEqual([group.rows[1].go.view, group.rows[1].go.agent], ["agents", "agent-1"]);
+    assert.deepStrictEqual(cells(group), ["model | 6 min, 38%", "Explore 3 | 3 min, 19%", "Explore 2 | 2 min, 13%", "Explore 1 | 1 min, 6%"]);
+    assert.deepStrictEqual([group.rows[1].go.view, group.rows[1].go.agent], ["agents", "agent-3"]);
 
     const several = open({ view: "flame", part: "all/model" });
     assert.ok(several.rows.every((r) => /^(main|Explore \d), step \d$/.test(r.label)), cells(several).join());
@@ -920,4 +920,64 @@ test("a check's unknown result is said also when only its length is a guess", ()
     says(s, [step(1, check(null, { ms: null, own: null, end: null }))], 1);
     never(s, [step(1, check(null, { end: "guessed", outcome: "unknown" }))], 1);
     never(s, [step(1, check(null, { ms: null, own: null, end: null, outcome: "unknown" }))], 1);
+});
+
+test("the Timeline sentence says how long nobody worked", () => {
+    const sub = (o = {}, segments, width = 400) => {
+        const data = session({ hidden: 0, time: { work: 1, clock: 120000, waitingForYou: 0, unknown: 0, about: false, missing: false }, ...o });
+        data.flame.agents = [{ id: "main", segments: segments || [seg("model", 0, 60000), seg("waiting for agents", 60000, 2400000), seg("model", 2460000, 60000)] }];
+        data.overview.agents = [data.overview.agents[0]];
+        data.flame.waitingForYou = [];
+        data.line = inOrder(data.flame, data.overview, { width, smallest: 2, gap: 20 });
+        return open({ view: "timeline" }, data).sub;
+    };
+    assert.strictEqual(sub(), "Agents worked for 2 min. Nobody worked for 40 min.");
+    assert.strictEqual(sub({ hidden: 1 }), "Agents worked for 2 min. No agent was seen at work for 40 min.");
+    assert.strictEqual(sub({}, [seg("model", 0, 60000), seg("unknown", 60000, 120000), seg("model", 180000, 60000)]), "Agents worked for 2 min.", "unknown is not idle");
+    assert.strictEqual(sub({}, [seg("model", 0, 60000), seg("model", 90000, 60000)]), "Agents worked for 2 min.", "no gap over a minute");
+    const lost = session({ hidden: 0 });
+    lost.flame.agents[1] = { id: "agent-1", segments: null };
+    lost.overview.agents[1].time = null;
+    lost.flame.waitingForYou = [];
+    lost.line = inOrder(lost.flame, lost.overview, { width: 400, smallest: 2, gap: 20 });
+    assert.match(open({ view: "timeline" }, lost).sub, /No agent was seen at work for /);
+});
+
+test("agents in a Flame list stand longest first, unknown last; the Agents view keeps the tree's order", () => {
+    const data = session();
+    const [, ...subs] = data.overview.agents;
+    subs.forEach((a, i) => { a.name = `w${i}`; });
+    data.flame.agents[0].segments = [seg("model", 0, 1000, { n: 1 })];
+    data.flame.agents[1].segments = null;
+    subs[0].time = null;
+    data.box = totalsOf(data.flame, data.overview, "time");
+    assert.deepStrictEqual(open({ view: "flame" }, data).rows.slice(0, 4).map((r) => r.label), ["w2", "w1", "main", "w0"]);
+    assert.deepStrictEqual(open({}, data).rows.map((r) => r.label), ["main", "w0", "w1", "w2"]);
+    // under a parent
+    subs.forEach((a) => { a.parentId = "agent-1"; a.depth = 2; });
+    subs[0].parentId = "main";
+    subs[0].depth = 1;
+    data.box = totalsOf(data.flame, data.overview, "time");
+    assert.deepStrictEqual(open({ view: "flame", part: "agent-1" }, data).rows.map((r) => r.label), ["w2", "w1"]);
+});
+
+test("the members of a group and of \"N small\" stand longest first", () => {
+    const data = session();
+    data.flame.agents[1].segments = [seg("model", 0, 500000, { n: 1 })];
+    data.box = totalsOf(data.flame, data.overview, "time");
+    assert.deepStrictEqual(open({ view: "flame", part: "group:agent-1" }, data).rows.map((r) => r.label), ["model", "Explore 1", "Explore 3", "Explore 2"]);
+    const small = session();
+    small.overview.agents = [row("main"), ...[100, 300, 200].map((ms, i) => row(`agent-${i + 1}`, { name: `w${i}` }))];
+    small.flame.agents = [{ id: "main", segments: [seg("model", 0, 1000000)] }, ...[100, 300, 200].map((ms, i) => ({ id: `agent-${i + 1}`, segments: [seg("model", 0, ms)] }))];
+    small.box = totalsOf(small.flame, small.overview, "time", { width: 400 });
+    assert.deepStrictEqual(open({ view: "flame", part: "all/small" }, small).rows.map((r) => r.label), ["w1", "w2", "w0"]);
+});
+
+test("tokens have no note about work and clock time", () => {
+    const data = session();
+    data.box = totalsOf(data.flame, data.overview, "tokens");
+    for (const part of ["", "main"]) {
+        const { note } = open({ view: "flame", measure: "tokens", part }, data);
+        assert.ok(!note.includes("clock time") && note.includes("Without 2 hidden agents."), note);
+    }
 });

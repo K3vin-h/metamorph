@@ -1211,6 +1211,11 @@ than is known:** what may still change says `yet` or `so far`, and what is unkno
   `main. Others unknown.`, only when a shown agent has an unknown stretch then. With nobody seen, and an agent hidden or
   without known times: `no other agent seen.`
 - `29 steps have followed so far.` after the last prompt of a running agent.
+- The Timeline sentence also says how long the `nobody worked` and `no agent seen` waits are, added up: `Nobody worked for
+  40 min.`, or `No agent was seen at work for 40 min.` when an agent is hidden or has no known times.
+- In a Flame list (the start list, a box, a group, `N small`) a box's own parts come first, and agents longest first,
+  unknown last. The list of all agents in the Agents view keeps the tree's order.
+- With Tokens chosen, no note says that work is longer than clock time.
 - While Play runs with nobody seen: `nobody at work` only when nothing is unknown or hidden, else `no agent seen at work`.
 
 ## Excluded agents: copied text
