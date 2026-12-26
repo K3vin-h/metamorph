@@ -157,7 +157,6 @@ function agentFiles(mainFile) {
 }
 
 // The files under <session>/subagents, by name only: a followed session is rebuilt when one changes.
-const subagentPaths = (mainFile) => agentFiles(mainFile).paths;
 
 async function readMeta(file) {
     try {
@@ -829,7 +828,6 @@ async function buildSnapshot(mainFile, projectsRoot, options = {}) {
 }
 
 const buildFacts = async (...args) => (await buildSnapshot(...args)).overview;
-const buildFlame = async (...args) => (await buildSnapshot(...args)).flame;
 
 async function buildFactsTrace(mainFile, projectsRoot, options = {}) {
     const { traces } = await buildSnapshot(mainFile, projectsRoot, options);
@@ -852,5 +850,5 @@ function stillAllowed(kept) {
 // What a running server keeps, so that an agent and a file keep their number when others are added.
 const newNumbers = () => ({ agents: new Map(), files: new Map() });
 
-module.exports = { buildSnapshot, buildFacts, buildFlame, buildFactsTrace, stillAllowed, newNumbers, subagentPaths,
+module.exports = { buildSnapshot, buildFacts, buildFactsTrace, stillAllowed, newNumbers,
     checkFacts, FactsError };

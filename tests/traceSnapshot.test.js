@@ -759,13 +759,13 @@ test("with names off or contents withheld no name is read", () => world(async (w
     w.config({ trace: { names: false } });
     let s = checked(await w.snapshot());
     assert.deepStrictEqual([s.names.agents.size, s.names.skills.size, s.overview.agents[1].name], [0, 0, "custom agent 1"]);
-    assert.ok(!s.overview.notices.join().includes("Names are not shown"));
+    assert.ok(!s.overview.notices.join().includes("names are not shown"));
     fs.rmSync(w.at("data/config.jsonc"));
     // A saved list of rules that is damaged withholds file contents.
     w.write(w.at("data/data/limits", `${f.SESSION_ID}.json`), "{}");
     s = checked(await w.snapshot());
     assert.strictEqual(s.names.agents.size, 0);
-    assert.ok(s.overview.notices.includes("Names are not shown, because file contents are withheld."));
+    assert.ok(s.overview.notices.includes("Your agent and skill names are not shown, because this session's rules can't all be read."));
 }));
 
 test("a hidden session has no folder of names listed", () => world(async (w) => {
@@ -875,3 +875,14 @@ test("long chains of checks are read at once, and too many of them give no numbe
     w.log(w.main, calls(300));
     assert.deepStrictEqual([main(await w.snapshot({ now: LATER() })).steps], [null]);
 }));
+
+test("no sentence speaks of file contents, which the trace never shows", () => {
+    const { NOTICE } = require("../dist/trace/limits.js");
+    assert.doesNotMatch(Object.values(NOTICE).join("\n"), /file contents/);
+});
+
+test("facts.js exports only what something uses or the contract names", () => {
+    const facts = require("../dist/trace/facts.js");
+    assert.strictEqual(facts.subagentPaths, undefined);
+    assert.strictEqual(facts.buildFlame, undefined);
+});

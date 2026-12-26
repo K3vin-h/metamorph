@@ -17,6 +17,15 @@ metamorph shows one session, finished or running, in four views:
 
 In Claude Code, type `/metamorph` to open it for the running session. `/metamorph demo` shows a made-up session.
 
+Until version 2 is published, load it from your clone. If version 1 is installed, turn it off first, or it answers `/metamorph`:
+
+```bash
+claude plugin disable metamorph@<marketplace>
+claude --plugin-dir /path/to/metamorph
+```
+
+Loaded this way, the pane may use another data folder than version 1 did, so your saved `config.jsonc` (deny rules and `trace.names` too) may not reach it. When that folder has no settings, the pane's "i" says so. Then copy your `config.jsonc` into it: open the pane once, and look under `~/.claude/plugins/data/` for the folder it made.
+
 For the web page, run `trace`. Version 2 is not published yet, so this `git clone` will not work until it is:
 
 ```bash
@@ -44,7 +53,7 @@ CLAUDE_PLUGIN_DATA=~/.claude/plugins/data/metamorph-metamorph node dist/index.js
 
 The trace shows **no text from your logs**: no prompts, replies, commands, file paths or results. It shows numbers, times, fixed words such as "Ran the tests", program names from a fixed list, and file numbers such as "file 3".
 
-It does show the **names of your own agents and skills**, taken from their file names. To turn them off:
+It does show the **names of your own agents and skills**, taken from their file names. When a session's rules can't all be read, for example because its folder was deleted, your agents read "custom agent" and the "i" says why. To turn names off:
 
 ```bash
 node dist/index.js config-set trace.names false

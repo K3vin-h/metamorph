@@ -164,7 +164,7 @@ test("x switches to the failed steps only where something failed", async () => {
 });
 
 test("notices show as a small i with their number, and i shows them", async () => {
-    const notice = "Names are not shown, because file contents are withheld.";
+    const notice = "Your agent and skill names are not shown, because this session's rules can't all be read.";
     const noted = () => {
         const made = demo();
         made.overview.notices = [notice];
@@ -175,7 +175,7 @@ test("notices show as a small i with their number, and i shows them", async () =
     assert.match(w.screen(), /\r\ni 1$/);
     assert.doesNotMatch(w.screen(), /withheld/);
     await w.press("i");
-    assert.match(w.screen(), /i 1\r\nNames are not shown/);
+    assert.match(w.screen(), /i 1\r\nYour agent and skill names are not shown/);
     assert.ok(w.screen().split("\r\n").length <= w.stdout.rows);
     await w.press("i");
     assert.doesNotMatch(w.screen(), /withheld/);
