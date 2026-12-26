@@ -4,7 +4,7 @@ All notable changes to this project are documented here, following [Keep a Chang
 
 ## [Unreleased]
 
-Version 2, in development. Its one feature so far is the session trace, and it keeps enough of version 1 to restore or finish what it left behind. There are no session hooks. The only slash command is `/metamorph`, from the plugin module (`hooks/register.tsx`).
+Version 2, in development. Its one feature so far is the session trace, and it keeps enough of version 1 to restore or finish what it left behind. The SessionStart and SessionEnd hooks of version 1 are gone; the pane only notices when a session ends, to show the next one. The only slash command is `/metamorph`, from the plugin module (`hooks/register.tsx`).
 
 ### Upgrading from 1.x
 
