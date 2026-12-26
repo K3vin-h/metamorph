@@ -67,9 +67,19 @@ function endings(moments, running, now) {
                 : { lostUntil: moments[boundary].at };
         }
         const last = moments[moments.length - 1].at;
-        return running ? { stop: Math.max(now, last), end: "running" }
-            : { lostUntil: boundary === null ? last : moments[boundary].at };
+        // A boundary ends the wait in a running session too.
+        if (boundary !== null)
+            return { lostUntil: moments[boundary].at };
+        return running ? { stop: Math.max(now, last), end: "running" } : { lostUntil: last };
     };
+}
+
+// Is a call still open: no result, and nothing logged after it that ends it?
+function hasOpenCall({ moments, calls }) {
+    if (!moments.length)
+        return false;
+    const endOf = endings(inOrder(moments, calls), true, 0);
+    return calls.some((c) => c.start !== null && !c.result && endOf(c).end === "running");
 }
 
 // A Fenwick tree over 0 to length - 1: add to one place, sum the places up to one, or find the place of the nth unit.
@@ -345,4 +355,4 @@ function sweep({ now, running, below = false, moments, calls }, maxWork = MAX_WO
         missing };
 }
 
-module.exports = { sweep };
+module.exports = { sweep, hasOpenCall };

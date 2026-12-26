@@ -10,6 +10,8 @@ const usage = () => utils.usage("trace <session-id | path> [--port N]");
 
 // A log that changed this recently belongs to an agent that may still be running.
 const RUNNING_MS = 5 * 60 * 1000;
+// A log does not change while a call is open, and a foreground command may take 10 minutes.
+const OPEN_CALL_MS = 15 * 60 * 1000;
 // loadLimits closes every log above 500 folders, so one more is enough.
 const MAX_FOLDERS = 501;
 
@@ -67,6 +69,22 @@ function findSession(arg, projectsRoot) {
     return real;
 }
 
+// May a log be opened? Rules must allow its real path and the name Claude Code gives it, under projectsRoot as
+// written, which may lie behind a link. A log whose name can't be worked out may not.
+function mayOpenByBothNames(mayOpenLog, projectsRoot) {
+    let real = null;
+    try {
+        real = fs.realpathSync(projectsRoot);
+    }
+    catch {
+        // Gone: nothing can be named.
+    }
+    return (file) => {
+        const inside = real === null ? ".." : path.relative(real, file);
+        return inside.split(path.sep)[0] !== ".." && mayOpenLog(file) && mayOpenLog(path.join(projectsRoot, inside));
+    };
+}
+
 // The folders a session ran in, the first one first (undefined when it can't be told).The only read before the limits are known, because these
 // folders decide which rules apply; nothing else is kept.
 async function sessionFolders(mainFile) {
@@ -103,4 +121,4 @@ async function sessionFolders(mainFile) {
     return isFirstUnknown ? [undefined, ...found] : [...found];
 }
 
-module.exports = { findSession, sessionFolders, RUNNING_MS, TraceError, usage };
+module.exports = { findSession, sessionFolders, mayOpenByBothNames, RUNNING_MS, OPEN_CALL_MS, TraceError, usage };

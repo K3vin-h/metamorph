@@ -761,9 +761,8 @@ test("with names off or contents withheld no name is read", () => world(async (w
     assert.deepStrictEqual([s.names.agents.size, s.names.skills.size, s.overview.agents[1].name], [0, 0, "custom agent 1"]);
     assert.ok(!s.overview.notices.join().includes("names are not shown"));
     fs.rmSync(w.at("data/config.jsonc"));
-    // A saved list of rules that is damaged withholds file contents.
-    w.write(w.at("data/data/limits", `${f.SESSION_ID}.json`), "{}");
-    s = checked(await w.snapshot());
+    // Damaged rules of the running session withhold file contents.
+    s = checked(await w.snapshot({ live: {} }));
     assert.strictEqual(s.names.agents.size, 0);
     assert.ok(s.overview.notices.includes("Your agent and skill names are not shown, because this session's rules can't all be read."));
 }));

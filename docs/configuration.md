@@ -31,7 +31,7 @@ The file is `config.jsonc` in the data folder. It may contain comments when you 
 | `write.allow` | path globs, relative to `~/.claude` | `agents/*`, `skills/*/SKILL.md` | Paths that agent and skill edits are limited to |
 | `write.deny` | path globs | `[]` | Paths under `~/.claude` that are never edited, or restored by rollback |
 
-**`trace.exclude.agents`** takes an agent **type** (`reviewer`, `plugin:reviewer`, or the part after `:`) or a **logged ID**: the `<id>` of its log file `agent-<id>.jsonl`, with or without `agent-`. It does **not** take the numbers on screen (`custom agent 2`) or the `agent-N` in the page's data. While any agent is excluded, agents of unknown type, agents whose parent can't be found and agents that an excluded agent started are excluded too.
+**`trace.exclude.agents`** takes an agent **type** (`reviewer`, `plugin:reviewer`, or the part after `:`) or a **logged ID**: the `<id>` of its log file `agent-<id>.jsonl`, with or without `agent-`. Excluding `plugin:reviewer` also hides an agent logged as just `reviewer`, because it may be that one. It does **not** take the numbers on screen (`custom agent 2`) or the `agent-N` in the page's data. While any agent is excluded, agents of unknown type, agents whose parent can't be found and agents that an excluded agent started are excluded too.
 
 Other keys from version 1 (`warmupSessions`, `flagThreshold`, `maxSuggestionsPerRun`, the rest of `read`, `style`, `trackers`, `improve`) still load, so an old file keeps working. Nothing uses them now.
 
