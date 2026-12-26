@@ -947,7 +947,7 @@ subagent log is a reason to rebuild, not a change of limits. A change of setting
 bookkeeping (what is held, the refused revision, what is loading). `/api/other/overview` is asked for only while the first session is held: when `other.revision` differs from the
 revision held, or, with nothing held, from the revision refused. One ping starts both sessions' requests side by side, and neither waits for the other. On 403 or 409 for the second
 session its overview is cleared and Compare shows only that sentence; the other views stay. Rule 5 clears the second session too. Whatever clears it also cancels its request, and an
-answer asked for before is thrown away. Until its first overview is there, Compare says `The second session is being read.` and shows no table. Under the table it says for each session why it
+answer asked for before is thrown away. Until its first overview is there, Compare says `The second session is being read.`, after a failed try `The second session can't be shown right now. Trying again.`, and shows no table; these sentences and the first table are announced. Under the table it says for each session why it
 isn't followed, also when its revision did not change, and its notices, each after `Session 1:` or `Session 2:`.
 
 **A second session** (`trace <session> [<other session>]`) has a `live` of its own: its own log, limits, exclusions, names, numbers and revisions, made from its own folders.
@@ -1263,17 +1263,17 @@ in the numbers only when above 0). A row or box with either is `bad`, and the fi
   shows facts only.` (Files).
 - **Files edited by more than one agent.** `sharedEdits`: files with a successful edit (`edited` above 0) in two or more rows of `overview.agents`; `by` holds those
   rows in row order; most agents first, then most edits, then number. Rows with `files` null are skipped. `sharedPart`: the part as it can be shown now: itself, `files` when
-  file N is no longer shared, `""` when none is; null for any other part. All agents, with nothing open, has one `more` link, `2 files edited by more than one agent`
+  file N is no longer shared, `""` when none is; null for any other part. All agents, with nothing open, has one `more` link (`key` `files`, by which the page finds it again), `2 files edited by more than one agent`
   (`1 file …`), only when there is one. In an agent's Files part, a file it edited that others edited too gets `, also edited by Explore 2` (more than two others: `4 agents`).
   Notes on both file pages: `File names stay hidden while metamorph shows facts only.`, `Edits made by commands aren't seen.`, `Without 2 hidden agents.`, `Some unknown.`
   It never says more than that several agents edited a file. `carry`: `files/12` stays while file 12 is shared, else it goes up as `sharedPart` says, with `isGone`.
 - **Two sessions (`compareOf`).** Two overviews, or null for a side that isn't there (its cells read `unknown`). Title `Two sessions`; sentence `The same facts for both, side by
   side.` Heads: `1` or `2`, the ID's first 8 letters (else `first session`, `second session`), `first seen 25 Dec 14:05` in local time (left out when unknown), `running`.
   Groups: **Agents**; **Time** (work time, clock time, waiting for you, unknown only when above 0 in one; a known 0 is `none`; waiting never says "at least"); **Tokens** (new
-  input, written to cache, written by the model, read from cache); **Errors** (tool calls; failed calls, with `, 4% of its calls` only when all calls and failures are known, or
-  `0, 2 unknown`; API errors); **Agents by type** (main first, then by work in both together, then name; `6, 41 min`; agents without a type as `type not shown`; at most 8 rows).
+  input, written to cache, written by the model, read from cache); **Errors** (tool calls; failed calls, with `, 4% of its calls` only when all calls, failures and outcomes are
+  known; with unknown outcomes `2, 4 unknown`; API errors); **Agents by type** (main first, then by work in both together, then name; `6, 41 min`; agents without a type as `type not shown`; at most 8 rows).
   Failed calls and API errors above 0 are `bad`. Notes: `Session 2: Without 2 hidden agents.`, `Session 1: Background time isn't counted.`, `Session 2: Some unknown.`; then `and 4
-  more types` and `Agents whose type isn't shown may be of different types.` **Nothing ranks one session over the other,** and file numbers are never compared.
+  more types` and `Agents whose type isn't shown may be of different types.` (only when that row is shown). **Nothing ranks one session over the other,** and file numbers are never compared.
 - **Shown names only:** labels say `Explore 1` or `custom agent 2`, never `agent-3` (1).
 - **The "i"** appears when `notices` has an entry or `hidden` is above 0. It lists the notices, then `2 agents are hidden by your settings.`
 - **Status in the nav bar:** `running, 8 agents` or `not running, 8 agents`.

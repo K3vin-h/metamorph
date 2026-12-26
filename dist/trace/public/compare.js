@@ -12,13 +12,14 @@
     let refused = null; // { revision, sentence }
     let generation = 0; // an answer asked for before a clearing is thrown away
     let isLoading = false;
+    let hasFailed = false; // the last try gave neither its overview nor a refusal
 
-    // Its facts, its running request, and what was remembered of a refusal.
+    // Its facts, its running request, and what was remembered of a refusal or a failure.
     function clearOther() {
         generation++;
         drop("other");
         held = refused = null;
-        isLoading = false;
+        isLoading = hasFailed = false;
     }
 
     async function load(revision, { redraw, refuse }) {
@@ -28,10 +29,9 @@
             const overview = await ask("other", "/api/other/overview");
             if (!overview || mine !== generation)
                 return;
-            if (refused)
-                say(""); // its sentence is no longer true
             held = overview;
             refused = null;
+            hasFailed = false;
             redraw();
         }
         catch (err) {
@@ -46,6 +46,10 @@
                 refuse("");
             else if (!(err.status >= 0))
                 throw err;
+            else {
+                hasFailed = true;
+                redraw();
+            }
         }
         finally {
             if (mine === generation)
@@ -76,7 +80,7 @@
     const part = (tag, ...rows) => attrs(el(tag, "", ...rows), { role: "rowgroup" });
 
     function tableNode({ title, heads, groups }) {
-        const top = rowNode(el("td", ""), ...heads.map((head) => cellNode("th", "columnheader", head, { scope: "col" })));
+        const top = rowNode(cellNode("td", "cell", ""), ...heads.map((head) => cellNode("th", "columnheader", head, { scope: "col" })));
         const bodies = groups.map((group) => part("tbody",
             rowNode(cellNode("th", "rowheader", group.label, { scope: "rowgroup", colspan: 3 })),
             ...group.rows.map((row) => rowNode(cellNode("th", "rowheader", row.label, { scope: "row" }),
@@ -101,16 +105,16 @@
         }
         const data = sessions.compareOf(overview, held);
         // Not there yet is not "unknown".
-        info.replaceChildren(el("div", "back"), el("h1", "", data.title), el("p", "sub", held ? data.sub : SAYS.reading));
+        const sentence = held ? data.sub : hasFailed ? SAYS.otherTrouble : SAYS.reading;
+        info.replaceChildren(el("div", "back"), el("h1", "", data.title), el("p", "sub", sentence));
+        // Also after a quiet drawing: the table comes with one. The same words are not written twice.
+        say(`${data.title}. ${sentence}`);
         if (!held)
             return box.replaceChildren();
         const table = tableNode(data);
         const said = [...data.notes, ...stateOf(overview, reason, 1), ...stateOf(held, ping?.reason, 2)];
         box.replaceChildren(table, ...said.map((text) => el("p", "note", text)));
-        if (isQuiet)
-            return;
-        say(`${data.title}. ${data.sub}`);
-        if (isEntry && !motion.less.matches)
+        if (!isQuiet && isEntry && !motion.less.matches)
             motion.rise([...table.querySelectorAll("tr")]); // a NodeList has no slice
     }
 
