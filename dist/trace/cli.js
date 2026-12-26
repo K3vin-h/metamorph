@@ -3,7 +3,8 @@ const fs = require("fs");
 const path = require("path");
 const { findSession, TraceError, usage } = require("./findSession.js");
 const { loadPrivacy } = require("./privacy.js");
-const { buildFacts, buildFactsTrace, subagentPaths } = require("./facts.js");
+// Read through the module when used.
+const facts = require("./facts.js");
 const { followTrace } = require("./live.js");
 const { startServer } = require("./server.js");
 
@@ -94,28 +95,14 @@ async function runTrace(args, { dataRoot, pluginRoot, claudeRoot }) {
     // Facts only: nothing here builds the text of a log. The settings are read again for each rebuild, so a new
     // exclusion applies to a session being followed; settings() before and after refuses a config that went away.
     // The log is confined again too: a folder on the way to it may since have become a link out of projects.
-    // A config edited through a link changes only its target.
-    const configs = [dataRoot, pluginRoot].map((root) => path.join(root, "config.jsonc"))
-        .concat(path.join(claudeRoot, "settings.json"));
-    const realPath = (config) => {
-        try {
-            return fs.realpathSync(config);
-        }
-        catch {
-            return config;
-        }
-    };
-    const agentNumbers = new Map();
-    const live = await followTrace(file, async () => {
+    const live = await followTrace(file, async ({ revision, numbers }) => {
         settings();
-        const log = findSession(file, projects);
-        const options = { dataRoot, pluginRoot, agentNumbers };
-        const data = { overview: await buildFacts(log, projects, options),
-            steps: await buildFactsTrace(log, projects, options) };
+        const snapshot = await facts.buildSnapshot(findSession(file, projects), projects,
+            { dataRoot, pluginRoot, revision, numbers });
         settings();
-        return data;
-    }, { watch: () => [...subagentPaths(file), ...configs, ...configs.map(realPath)] });
-    const server = await startServer(live, { port, facts: true });
+        return snapshot;
+    });
+    const server = await startServer(live, { port });
     const stop = () => {
         console.log("Server stopped.");
         return server.close();
