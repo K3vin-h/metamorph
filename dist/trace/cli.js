@@ -114,7 +114,9 @@ async function runTrace(args, { dataRoot, pluginRoot, claudeRoot }) {
     settings();
     const projects = path.join(claudeRoot, "projects");
     const files = sessions.map((session) => findSession(session, projects));
-    if (files[0] === files[1])
+    // By the file itself, so that a second name for it (a hard link) is not a second session.
+    const [one, two] = files.map((file) => fs.statSync(file, { bigint: true }));
+    if (two && one.dev === two.dev && one.ino === two.ino)
         throw new TraceError("Pass two different sessions.");
     await checkPort(port);
     // One after the other: a build blocks the process.
