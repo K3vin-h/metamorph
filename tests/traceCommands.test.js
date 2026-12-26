@@ -357,6 +357,13 @@ test("long chains stay quick", () => {
     }, "long chains");
 });
 
+test("thousands of parts stay quick", () => {
+    cpuTimed(350, () => {
+        for (let i = 0; i < 8; i++)
+            commandOf("a&&".repeat(3333));
+    }, "thousands of parts");
+});
+
 test("no text of a command reaches a result", () => {
     const planted = "sk-PLANTEDsecret0123456789abcdef";
     const templates = ["{}", "{} test", "npm {}", "npm run {}", "npx {}", "git {}", "git -C {} status", "cat {}", "curl -H 'Authorization: {}' u",

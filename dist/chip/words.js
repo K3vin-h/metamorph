@@ -31,6 +31,8 @@
     // What pointing at a thing says, and each item of the list for screen readers.
     const tip = (name, value) => `${name}, ${value}`;
     const isFailed = (step) => step.outcome === "failed" || step.type === "error";
+    // Refused, blocked or broken off before the shell ran it.
+    const isNotRun = (step) => step.command === "A command that didn't run";
 
     const flameApi = () => globalThis.metamorphFlame || require("./flame.js");
 
@@ -137,7 +139,7 @@
             did = `Read ${file}`;
         else
             did = DID[step.tool] || `Used ${step.tool}`;
-        return did + (step.outcome === "failed" ? ", failed" : step.outcome === "denied" ? ", not allowed" : "");
+        return did + (step.outcome === "failed" && !isNotRun(step) ? ", failed" : step.outcome === "denied" ? ", not allowed" : "");
     }
 
     // Steps whose length can be compared, and whether it is known well enough to do so.
@@ -154,8 +156,8 @@
         if (ok === false) {
             const next = after.find(sameCheck(same));
             if (!next) {
-                // A call that was not allowed holds no check: it may have been the next try.
-                if (after.some((o) => o.outcome === "denied" && o.tool === s.tool))
+                // A call that did not run holds no check: it may have been the next try.
+                if (after.some((o) => (o.outcome === "denied" || isNotRun(o)) && o.tool === s.tool))
                     return null;
                 return isRunning ? "It has not tried again yet." : "It did not try again.";
             }
@@ -237,6 +239,8 @@
         const said = [];
         if (s.outcome === "denied")
             said.push("It was not allowed, so it did not run.");
+        else if (isNotRun(s))
+            said.push("It didn't run.");
         if (s.end === "running")
             said.push("It is still running.");
         if (s.background && s.type !== "subagent")
@@ -249,7 +253,7 @@
         if (s.outcome === "failed" && !s.checks.length) {
             const next = after.find((o) => o.tool === s.tool);
             const then = next && { failed: " It failed too.", ok: " It worked.", denied: " It was not allowed." }[next.outcome];
-            said.push(next ? `The next ${s.tool} call was step ${next.n}.${then || ""}`
+            said.push(next ? `The next ${s.tool} call was step ${next.n}.${isNotRun(next) && next.outcome === "failed" ? " It didn't run." : then || ""}`
                 : isRunning ? `No other ${s.tool} call has come after it yet.` : `No other ${s.tool} call came after it.`);
         }
         said.push(startedWords(s, overview), lengthWords(s, steps, name, isRunning), fileWords(s, steps, name));

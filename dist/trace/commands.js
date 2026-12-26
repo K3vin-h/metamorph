@@ -444,6 +444,7 @@ function readParts(tokens, hasFailed) {
     const lastToken = tokens.findLast((t) => t.op !== "\n");
     if (last && lastToken?.op === "&")
         background.add(last.list);
+    const lastOther = parts.findLastIndex((p) => p.sep !== "&&"); // only "&&" follows from here on
     const isQuiet = QUIET.has(lastName);
     const isDoubted = hasFailed || isQuiet; // an earlier part may have failed
     return parts.map((part) => ({
@@ -451,7 +452,7 @@ function readParts(tokens, hasFailed) {
         isSure: !part.hasLeft && !part.isAfterOr && !background.has(part.list) && !(isDoubted && part.isRisky)
             && (!part.isGuarded || (!isDoubted && part.list === last.list && !(orAt.get(part.list) > part.at))),
         // Worked for sure: the command did, and only "&&" follows. A quiet end hides a failure before it.
-        isDone: !hasFailed && !(isQuiet && part !== last) && parts.slice(part.at + 1).every((later) => later.sep === "&&"),
+        isDone: !hasFailed && !(isQuiet && part !== last) && part.at >= lastOther,
     }));
 }
 
@@ -480,4 +481,4 @@ function commandOf(text, hasFailed = false) {
     return { command: hasMore ? words + MORE : words, program };
 }
 
-module.exports = { commandOf, COMMANDS, PROGRAMS, NOT_RUN };
+module.exports = { commandOf, COMMANDS, PROGRAMS, NO_MATCH, NOT_RUN };

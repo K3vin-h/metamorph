@@ -861,7 +861,7 @@ test("the fixed command words read well with the status behind them", () => {
     const did = (command, outcome) => didOf(step(1, { command, outcome }), overview, "main");
     for (const command of ["Ran the tests and more", "Searched text and more", "Tried to save the work", "Tried to send the work",
         "Tried to install packages", "Tried to remove packages", "A command that didn't run"]) {
-        assert.strictEqual(did(command, "failed"), `${command}, failed`);
+        assert.strictEqual(did(command, "failed"), command === "A command that didn't run" ? command : `${command}, failed`);
         assert.strictEqual(did(command, "denied"), `${command}, not allowed`);
         assert.strictEqual(did(command, "unknown"), command);
     }
@@ -871,4 +871,18 @@ test("an open step stays open when its command words change with its result", ()
     const old = side(1, [["agent-1", 5000]], [step(1, { command: "Saved the work", outcome: "unknown" })], []);
     const fresh = side(2, [["agent-1", 5000]], [step(1, { command: "Tried to save the work", outcome: "failed" })], []);
     assert.deepStrictEqual(carry(was({ agent: "agent-1", step: 1 }), old, fresh), { state: was({ agent: "agent-1", step: 1 }), isGone: false });
+});
+
+test("a command that didn't run is not said to have failed", () => {
+    const notRun = (n, o = {}) => step(n, { command: "A command that didn't run", outcome: "failed", checks: [], ...o });
+    const did = (s) => didOf(s, overviewOf([row("main")]), "main");
+    assert.strictEqual(did(notRun(1)), "A command that didn't run");
+    assert.strictEqual(did(notRun(1, { outcome: "denied" })), "A command that didn't run, not allowed");
+    assert.strictEqual(meant([notRun(1)], 1)[0], "It didn't run.");
+    assert.deepStrictEqual(meant([notRun(1), step(2, { outcome: "ok" })], 1), ["It didn't run.", "The next Bash call was step 2. It worked."]);
+    assert.ok(meant([step(1, { outcome: "failed", checks: [] }), notRun(2)], 1).includes("The next Bash call was step 2. It didn't run."));
+    assert.ok(!meant([notRun(1, { outcome: "denied" })], 1).includes("It didn't run."));
+    // It holds no check, so it may have been the next try of one that failed.
+    const failed = step(1, { outcome: "failed", checks: [{ kind: "test", same: 1, ok: false }] });
+    assert.ok(!meant([failed, notRun(2)], 1).includes("It did not try again."));
 });

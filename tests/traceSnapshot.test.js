@@ -575,12 +575,22 @@ test("a command's words are chosen when its outcome is known", () => world(async
             r.result(5, "unknown", { toolUseResult: { interrupted: true } }),
             ...["Exit code 1\nboom", "Exit code 143\nCommand timed out after 2m 0s", "Command timed out after 2m 0s", "PreToolUse:Bash hook error: no",
                 "<tool_use_error>blocked</tool_use_error>"].flatMap((content, i) => [r.use(10 + i, `q${i + 2}`, bash(`e${i}`)),
-                r.at(20 + i, f.toolResult(`e${i}`, content, { isError: true }))])]);
+                r.at(20 + i, f.toolResult(`e${i}`, content, { isError: true }))]),
+            // Broken off or cancelled by a neighbour: it may or may not have run.
+            ...["[Request interrupted by user for tool use]", "<tool_use_error>Cancelled: parallel tool call Bash(x) errored</tool_use_error>",
+                "<tool_use_error>Sibling tool call errored</tool_use_error>"].flatMap((content, i) => [r.use(30 + i, `q${i + 8}`, bash(`u${i}`)),
+                r.at(40 + i, f.toolResult(`u${i}`, content, { isError: true }))])]);
         const s = checked(await w.snapshot({ now: LATER() }));
         assert.deepStrictEqual(stepsOf(s).filter((x) => x.tool).map((x) => [x.outcome, x.command]), [["ok", "Ran the tests"],
             ["failed", NOT_RUN], ["denied", NOT_RUN], ["unknown", "Ran a command"], ["unknown", "Ran a command"],
-            ["failed", "Ran a command"], ["failed", "Ran a command"], ["failed", "Ran a command"], ["failed", NOT_RUN], ["failed", NOT_RUN]]);
+            ["failed", "Ran a command"], ["failed", "Ran a command"], ["failed", "Ran a command"], ["failed", NOT_RUN], ["failed", NOT_RUN],
+            ["failed", "Ran a command"], ["failed", "Ran a command"], ["failed", "Ran a command"]]);
+        assert.deepStrictEqual(stepsOf(s).filter((x) => x.tool).slice(-3).map((x) => [x.program, x.checks.map((c) => c.ok)]),
+            [[null, [null]], [null, [null]], [null, [null]]]);
         assert.deepStrictEqual(stepsOf(s).filter((x) => x.command === NOT_RUN).map((x) => x.program), [null, null, null, null]);
+        // Like a refused call, one that never ran checked nothing.
+        assert.deepStrictEqual(stepsOf(s).filter((x) => x.command === NOT_RUN).map((x) => x.checks), [[], [], [], []]);
+        assert.ok(stepsOf(s).filter((x) => x.command === "Ran a command" && x.outcome === "failed").every((x) => x.checks.length === 1));
     }
     finally {
         commands.commandOf = real;

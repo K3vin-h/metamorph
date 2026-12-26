@@ -441,7 +441,7 @@ the task in the log; R* 4000. The queued rows make no moment and no step: model 
 `dist/trace/commands.js`: `commandOf(text, hasFailed = false) -> { command, program }`, `COMMANDS` (Set of words), `PROGRAMS` (Set of names).
 `hasFailed`: the call ended in an error, or how it ended isn't known. Also `NOT_RUN`, "A command that didn't run", with `program` null: what
 the reader puts for a call the user refused, or one that failed without `Exit code N` or `Command timed out` at the start of its
-result and was not interrupted. A hook that blocks a call is such a failure.
+result and was not interrupted. A hook that blocks a call is such a failure.\nAn error that is only `[Request interrupted by user for tool use]`, or a cancelled parallel call, may or may not have run: `Ran a command`,\n`program` null, its checks' results unknown. A call that didn't run has no checks.
 `factsCheck.js` imports both sets. Only for the `Bash` tool. No match: `{ command: "Ran a command", program: null }`.
 
 **Parts.** A command is split at the top level into simple parts, by `;`, newline, `|`, `|&`, `&&`, `||` and `&`. A loop, `if`, `case`,
@@ -1125,7 +1125,7 @@ Let `s` be the step and `a` its agent. **At most two are shown: the first two th
 | # | Sentence | Exactly when |
 |---|---|---|
 | 1 | `It was not allowed, so it did not run.` | `outcome` is `denied` |
-| 2 | `It is still running.` | `end` is `running` |
+| 1 | `It didn't run.` | `command` is `A command that didn't run` and `outcome` is not `denied`. Its title has no `, failed` |\n| 2 | `It is still running.` | `end` is `running` |
 | 3 | `It went on in the background. That time isn't measured.` | `background`, and not a `subagent` step |
 | 4 | `Its length is a guess.` (`Its result isn't known, so its length is a guess.` when `outcome` is `unknown`) / `How long it took is unknown.` | a call with `end` `guessed` / a call with `ms` null, a `start`, not denied and not a hidden agent |
 | 5 | `It tried again in step 7, which failed too.` / `…, which passed.` / `…, result unknown.` | one check with `ok` false, and a later step of `a` has a check with the same `same`; the first such step's `ok` is false / true / null |
@@ -1133,7 +1133,7 @@ Let `s` be the step and `a` its agent. **At most two are shown: the first two th
 | 7 | `Passed after 2 failed tries.` (`1 failed try`) | one check with `ok` true, and the steps with the same `same` directly before it have `ok` false; count back until one is not false |
 | 8 | `Passed the first time main ran it.` | one check with `ok` true, and no earlier step of `a` has the same `same` |
 | 9 | `The result of this check is unknown.` | one check with `ok` null, and 2 to 4 don't apply |
-| 10 | `The next Bash call was step 7.` then ` It failed too.` / ` It worked.` / ` It was not allowed.` / nothing | `outcome` is `failed`, no checks, and a later step has the same `tool`: its outcome is failed / ok / denied / unknown |
+| 10 | `The next Bash call was step 7.` then ` It failed too.` / ` It worked.` / ` It was not allowed.` / ` It didn't run.` / nothing | `outcome` is `failed`, no checks, and a later step has the same `tool`: its outcome is failed / ok / denied / unknown |
 | 11 | `No other Bash call came after it.` (running agent: `No other Bash call has come after it yet.`) | the same, and there is none |
 | 12 | `Explore 2 worked for 8 min, with no failed calls.` / `…, with 1 failed call and 2 API errors.` / `How long Explore 2 worked is unknown.` Running: `Explore 2 has worked for 8 min so far, …`. A tool with `missing`: `no failed calls that are known` | a `subagent` step whose `agent` is shown. The time is `amount(its time)`. Failed calls are the `errors` with a `tool`, API errors the others. `errors` null: end after the time |
 | 13 | `This was the longest step of main.` (running agent: `This is the longest step of main so far.`) | `s` is timed and exact, `a` has 3 or more timed steps, every other one is exact and shorter |
