@@ -1136,21 +1136,34 @@ test("Compare is a real table of both sessions, with its notes under it", async 
     assert.equal(p.$("table").length, 0);
 });
 
+test("until the second session is there, Compare says that it is being read and shows no unknown values", async () => {
+    const p = await open(8, { server: { other: second() } });
+    let release;
+    p.server.answer = (url, answer) => url === "/api/other/overview" ? new Promise((resolve) => { release = () => resolve(answer(url)); }) : answer(url);
+    await beat(p);
+    await p.click("view compare");
+    assert.equal(p.text("info"), "Two sessionsThe second session is being read.");
+    assert.deepEqual([p.$("table").length, p.text("stage").includes("unknown")], [0, false]);
+    release();
+    await settle();
+    assert.equal(p.$("table").length, 1);
+    assert.ok(p.text("info").includes("side by side"));
+});
+
 test("a newer second session is asked for again, and its reason and notices are said under the table", async () => {
     const p = await compare();
     const overview = { ...second().overview, notices: ["A made-up notice."] };
     p.server.other = second({ revision: 2, overview });
     await beat(p);
-    const head = () => expected(p).heads[1];
     assert.equal(otherCalls(p), 2);
-    assert.ok(p.text("stage").includes(`${head()}: A made-up notice.`));
+    assert.ok(p.text("stage").includes("Session 2: A made-up notice."));
     p.server.other.reason = "the log can't be read";
     await beat(p);
     assert.equal(otherCalls(p), 2);
-    assert.ok(p.text("stage").includes(`${head()}: Not following: the log can't be read. Trying again.`));
+    assert.ok(p.text("stage").includes("Session 2: Not following: the log can't be read. Trying again."));
     p.server.reason = "the log can't be read";
     await beat(p);
-    assert.ok(p.text("stage").includes(`${expected(p).heads[0]}: Not following`));
+    assert.ok(p.text("stage").includes("Session 1: Not following"));
 });
 
 test("a refused second session leaves nothing of it, only its sentence, and the other views stay", async () => {

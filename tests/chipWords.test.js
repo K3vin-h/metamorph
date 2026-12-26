@@ -1044,3 +1044,19 @@ test("`failed` is failed tool calls in every view, and API errors are named on t
     const flame = require("../dist/chip/flame.js").totalsOf(made.flame, made.overview, "time");
     assert.deepStrictEqual([flame.failed, flame.apiErrors], [failed, 2]);
 });
+
+test("a flame row whose time holds the agents it started says so, and its bar stays that time", () => {
+    const flameApi = require("../dist/chip/flame.js");
+    const { overview, flame } = require("./fixtures/flame-60.json").snapshot;
+    const root = flameApi.totalsOf(flame, overview, "time");
+    const state = { view: "flame", agent: null, part: "", step: 0, measure: "time", only: "", at: 0 };
+    const rowsOf = (part) => require("../dist/chip/words.js").detailsOf({ flame, overview, box: root, trace: null }, { ...state, part }).rows;
+    const rows = rowsOf("");
+    const group = rows.find((r) => r.key === "group:agent-3");
+    const box = root.children.find((c) => c.key === "group:agent-3");
+    assert.strictEqual(group.text, "with the agents they started");
+    assert.ok(group.isWhole);
+    assert.strictEqual(group.bar, box.value / root.value);
+    assert.strictEqual(rows.find((r) => r.label === "main").text, "");
+    assert.strictEqual(rowsOf("group:agent-3").find((r) => r.key === "agent-10").text, "with the agents it started");
+});

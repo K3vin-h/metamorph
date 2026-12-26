@@ -9,10 +9,13 @@ const { mkTemp, rmTemp, runClaude } = require("./_setup.js");
 
 const ROOT = path.join(__dirname, "..");
 
-// ui.close: closing the pane stops its timer and drops the kept snapshot.
-const HOOKS = ["command.run{command=metamorph}", "session.start", "ui.close", "ui.key{component=Pane, requestId=metamorph}", "ui.render{component=Pane, requestId=metamorph}"];
+// ui.close: closing the pane stops its timer and drops the kept snapshot. session.end: after /clear and /resume the open
+// pane looks at the next session soon.
+const HOOKS = ["command.run{command=metamorph}", "session.end", "session.start", "ui.close", "ui.key{component=Pane, requestId=metamorph}", "ui.render{component=Pane, requestId=metamorph}"];
 const CALLS = [
   "$.clock.after",
+  // How long a log has been without a path.
+  "$.clock.now",
   "$.command.register",
   "$.env.get",
   "$.process.hookEnv",

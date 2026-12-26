@@ -338,6 +338,8 @@ function loadLimits({ dataRoot, pluginRoot, folders, sessionId, live, isCurrent 
     // Unusable saved rules have no notice: the logs are closed, and the refusal says it.
     return { contents, evidence, notices: keys.filter((key) => key !== "saved").map((key) => NOTICE[key]), privacy, withholds, mayOpenLog,
         isSavedUnusable: why.has("saved"),
+        // No rule about reading, and none that could not be read. An unknown folder is left to the caller.
+        noReadRules: read.length === 0 && [...why].every((key) => key === "unknown"),
         // An edit reads no transcript, so metamorph's own secret-file names say nothing about it
         mayEdit: (file) => !(editsOnly ? !contents || isReadCovered(file) : withholds(file)) && !isEditCovered(file), ...exclude };
 }

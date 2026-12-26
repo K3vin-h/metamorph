@@ -16,14 +16,14 @@ const at = (snapshot, state, size = SIZE) => answerOf(snapshot, { ...BASE, ...st
 const mine = (snapshot, id) => snapshot.traces.find((t) => t.agent === id);
 const joined = (line) => line.map((s) => s.text).join("");
 
-test("all agents: six rows below a chip of every agent, and the next six by `down`", () => {
+test("all agents: five rows and the link below a chip of every agent, and the next six by `down`", () => {
     const answer = at(demo, {});
     assert.strictEqual(answer.title, "8 agents");
-    assert.deepStrictEqual(answer.rows.map((r) => r.key), demo.overview.agents.slice(0, 6).map((a) => a.id));
-    assert.deepStrictEqual(answer.more, { at: 0, shown: 6, total: 8 });
+    assert.deepStrictEqual(answer.rows.map((r) => r.key), [...demo.overview.agents.slice(0, 5).map((a) => a.id), "files"]);
+    assert.deepStrictEqual(answer.more, { at: 0, shown: 5, total: 8 });
     assert.strictEqual(answer.up, null);
     const next = at(demo, answer.down);
-    assert.deepStrictEqual(next.rows.map((r) => r.key), demo.overview.agents.slice(6).map((a) => a.id));
+    assert.deepStrictEqual(next.rows.map((r) => r.key), demo.overview.agents.slice(5).map((a) => a.id));
     assert.strictEqual(next.down, null);
     assert.strictEqual(next.up.at, 0);
     assert.strictEqual(answer.chip.blocks.length, 8);
@@ -36,7 +36,7 @@ test("every one of 60 agents is reached through the rows", () => {
     const seen = [];
     for (;;) {
         assert.ok(answer.rows.length <= 6);
-        seen.splice(seen.length, 0, ...answer.rows.map((r) => r.go.agent));
+        seen.splice(seen.length, 0, ...answer.rows.filter((r) => r.key !== "files").map((r) => r.go.agent));
         if (!answer.down) break;
         answer = at(many, answer.down);
     }
@@ -252,4 +252,70 @@ test("a long name keeps its trailing number wherever it is cut", () => {
     answer.head = "";
     const screen = screenOf(answer, { columns: 30, rows: 60 }).map((row) => row.map((c) => c.ch ?? c[0]).join("")).join("\n");
     assert.match(screen, /gene[\w-]*\.\. 1 /);
+});
+
+// ---- files edited by more than one agent ----
+
+const LINK = "2 files edited by more than one agent";
+const unshared = (snapshot) => ({ ...snapshot, overview: { ...snapshot.overview,
+    agents: snapshot.overview.agents.map((a) => ({ ...a, files: a.files && [] })) } });
+
+test("shared files: a link row under the first page of All agents, which holds one row less", () => {
+    const answer = at(demo, {});
+    assert.deepStrictEqual(answer.rows.map((r) => r.key), [...demo.overview.agents.slice(0, 5).map((a) => a.id), "files"]);
+    assert.deepStrictEqual(answer.rows[5], { key: "files", label: LINK, text: "", end: "", bar: null, tone: "plain",
+        go: { ...BASE, part: "files" }, detail: [] });
+    assert.deepStrictEqual(answer.more, { at: 0, shown: 5, total: 8 });
+    const next = at(demo, answer.down);
+    assert.deepStrictEqual(next.rows.map((r) => r.key), demo.overview.agents.slice(5).map((a) => a.id));
+    assert.strictEqual(next.up.at, 0);
+    assert.strictEqual(at(many, at(many, at(many, {}).down).down).up.at, 5);
+});
+
+test("shared files: none, so no link and six rows", () => {
+    const answer = at(unshared(demo), {});
+    assert.deepStrictEqual(answer.rows.map((r) => r.key), demo.overview.agents.slice(0, 6).map((a) => a.id));
+    assert.deepStrictEqual(at(unshared(demo), { part: "files" }).state, BASE);
+});
+
+test("shared files: the two pages are drawn with the chip of all agents, and Back leads up", () => {
+    const list = at(demo, at(demo, {}).rows[5].go);
+    assert.strictEqual(list.gone, "");
+    assert.strictEqual(list.title, "Files edited by more than one agent");
+    assert.deepStrictEqual(list.rows.map((r) => r.label), ["file 12", "file 13"]);
+    assert.deepStrictEqual(list.back, BASE);
+    assert.deepStrictEqual(list.chip.blocks, at(demo, {}).chip.blocks);
+    const file = at(demo, list.rows[0].go);
+    assert.strictEqual(file.title, "file 12");
+    assert.deepStrictEqual(file.rows.map((r) => r.key), ["main", "agent-6", "agent-7"]);
+    assert.deepStrictEqual(file.back, { ...BASE, part: "files" });
+    assert.strictEqual(file.rows[0].go.view, "steps");
+    assert.deepStrictEqual(file.chip.blocks, list.chip.blocks);
+});
+
+test("shared files: a list longer than a page pages", () => {
+    const rows = (files) => files.map((file) => ({ file, read: 0, edited: 1, first: 1, label: null }));
+    const files = rows([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    const long = { ...demo, overview: { ...demo.overview,
+        agents: demo.overview.agents.map((a, i) => ({ ...a, files: i < 2 ? files : [] })) } };
+    const first = at(long, { part: "files" });
+    assert.deepStrictEqual(first.more, { at: 0, shown: 6, total: 9 });
+    assert.strictEqual(at(long, first.down).rows.length, 3);
+});
+
+test("shared files: from a file page a block leads where it leads from the start page", () => {
+    const small = { columns: 36, rows: 10 };
+    const start = at(many, {}, small).chip.blocks;
+    assert.ok(start.some((b) => b.go.part));
+    assert.deepStrictEqual(at(many, { part: "files/11" }, small).chip.blocks, start);
+});
+
+test("shared files: malformed parts and files that are not shared", () => {
+    for (const part of ["files/", "files/0", "files/x", "files/12/agent-1"]) {
+        const answer = at(demo, { part });
+        assert.strictEqual(answer.state.part, "", part);
+        assert.strictEqual(answer.title, "8 agents", part);
+    }
+    const stale = at(demo, { part: "files/99" });
+    assert.deepStrictEqual([stale.state.part, stale.gone !== ""], ["files", true]);
 });

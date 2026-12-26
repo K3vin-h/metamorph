@@ -89,8 +89,8 @@
     }
 
     // What each session says of itself: why it isn't followed, and its notices. They go with that session's facts.
-    const stateOf = (overview, reason, head) => !overview ? []
-        : [...(reason ? [SAYS.lost(reason)] : []), ...overview.notices].map((text) => `${head}: ${text}`);
+    const stateOf = (overview, reason, n) => !overview ? []
+        : [...(reason ? [SAYS.lost(reason)] : []), ...overview.notices].map((text) => `Session ${n}: ${text}`);
 
     function drawCompare({ overview }, state, { isEntry, isQuiet, reason }) {
         const info = byId("info");
@@ -100,9 +100,12 @@
             return say(refused.sentence);
         }
         const data = sessions.compareOf(overview, held);
-        info.replaceChildren(el("div", "back"), el("h1", "", data.title), el("p", "sub", data.sub));
+        // Not there yet is not "unknown".
+        info.replaceChildren(el("div", "back"), el("h1", "", data.title), el("p", "sub", held ? data.sub : SAYS.reading));
+        if (!held)
+            return box.replaceChildren();
         const table = tableNode(data);
-        const said = [...data.notes, ...stateOf(overview, reason, data.heads[0]), ...stateOf(held, ping?.reason, data.heads[1])];
+        const said = [...data.notes, ...stateOf(overview, reason, 1), ...stateOf(held, ping?.reason, 2)];
         box.replaceChildren(table, ...said.map((text) => el("p", "note", text)));
         if (isQuiet)
             return;

@@ -57,8 +57,8 @@ async function withServer(live, run) {
 }
 
 const ROUTES = ["/api/ping", "/api/overview", "/api/flame", "/api/agents/main/trace", "/api/agents/agent-1/trace"];
-const FILES = ["/", "/style.css", "/api.js", "/motion.js", "/info.js", "/chip.js", "/timeline.js", "/steps.js", "/app.js",
-    "/chip/flame.js", "/chip/words.js", "/chip/layout.js", "/chip/pattern.js"];
+const FILES = ["/", "/style.css", "/api.js", "/motion.js", "/info.js", "/chip.js", "/timeline.js", "/steps.js", "/compare.js", "/app.js",
+    "/chip/flame.js", "/chip/words.js", "/chip/sessions.js", "/chip/layout.js", "/chip/pattern.js"];
 
 test("serves the listed files without a token, the four routes with one, and safe headers on both", () =>
     withServer(still(), async (server) => {
@@ -241,7 +241,8 @@ test("close() ends a connection that is still open", { timeout: 5000 }, async ()
 
 test("serve-sample serves the three made-up sessions by name, 8 by default", { timeout: 30000 }, async () => {
     const script = path.join(__dirname, "..", "scripts", "serve-sample.mjs");
-    for (const [args, agents] of [[["1"], 1], [[], 8], [["8"], 8], [["60"], 60]]) {
+    for (const [args, agents, others] of [[["1"], 1], [[], 8], [["8"], 8], [["60"], 60], [["60", "--other", "8"], 60, 8],
+        [["--other", "1"], 8, 1]]) {
         const child = spawn(process.execPath, [script, ...args, "--port", "0"]);
         try {
             const url = await new Promise((resolve, reject) => {
@@ -251,12 +252,15 @@ test("serve-sample serves the three made-up sessions by name, 8 by default", { t
             const [, port, token] = url.match(/:(\d+)\/#token=([0-9a-f]{64})$/);
             const res = await call({ port: Number(port), token }, "/api/overview");
             assert.equal(res.json().data.agents.length, agents, args.join(" "));
+            const second = await call({ port: Number(port), token }, "/api/other/overview");
+            assert.equal(second.status, others ? 200 : 404, args.join(" "));
+            assert.equal(second.json().data?.agents.length, others, args.join(" "));
         }
         finally {
             child.kill("SIGKILL");
         }
     }
-    for (const args of [["nope"], ["__proto__"], ["8", "--port", "x"]]) {
+    for (const args of [["nope"], ["__proto__"], ["8", "--port", "x"], ["8", "--other"], ["8", "--other", "nope"]]) {
         const res = spawnSync(process.execPath, [script, ...args], { encoding: "utf8", timeout: 10000 });
         assert.equal(res.status, 1, args.join(" "));
         assert.ok(!res.stderr.includes("    at "), res.stderr);

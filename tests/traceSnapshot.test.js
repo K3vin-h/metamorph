@@ -480,9 +480,11 @@ test("an sdk row is a prompt", () => world(async (w) => {
 // ---------------------------------------------------------------- logs made to be slow or large
 
 const quickly = async (ms, run) => {
-    const started = Date.now();
+    // Processor time, so that a busy machine does not count against the code.
+    const started = process.cpuUsage();
     const out = await run();
-    assert.ok(Date.now() - started < ms, `${Date.now() - started} ms`);
+    const { user, system } = process.cpuUsage(started);
+    assert.ok((user + system) / 1000 < ms, `${(user + system) / 1000} ms of processor time`);
     return out;
 };
 

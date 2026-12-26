@@ -155,22 +155,26 @@
         const least = isText ? 1 : PART_LEAST;
         const room = rect.y + rect.h - top;
         const fits = Math.floor((room + gap) / (least + gap));
-        let parts = block.parts.filter((p) => p.value > 0);
+        // A part that does not say for itself is as guessed as its block.
+        let parts = block.parts.filter((p) => p.value > 0).map((p) => ({ ...p, about: p.about ?? block.about }));
         if (!parts.length || fits < 1)
             return place;
         if (parts.length > fits) {
             const joined = parts.slice(fits - 1);
             const value = total(joined.map((p) => p.value));
             const missing = joined.some((p) => p.missing);
-            parts = [...parts.slice(0, fits - 1), { label: `${joined.length} more`, art: "cells", value, missing }];
+            const about = joined.some((p) => p.about);
+            parts = [...parts.slice(0, fits - 1), { label: `${joined.length} more`, art: "cells", value, missing, about }];
         }
         const tall = spread(parts.map((p) => p.value), room - gap * (parts.length - 1), least);
         parts.forEach((part, i) => {
             if (isBig) {
                 const at = { x: rect.x + pad, y: top - strip, size: 12 };
-                const spent = words().spent(part.value);
+                const near = words().amount({ ms: part.value, about: part.about });
                 // A lost call: said in words, else marked with "+", before the time goes.
-                const times = part.missing ? [words().amount({ ms: part.value, missing: true, isTool: true }), `${spent}+`] : [spent];
+                const times = part.missing ? [words().amount({ ms: part.value, about: part.about, missing: true, isTool: true }), `${near}+`,
+                        `${words().spent(part.value)}+`]
+                    : [near];
                 [...times.map((time) => `${part.label} ${time}`), part.label].some((text) => line(place, space, { ...at, text }));
             }
             addArt(place, top, part.art, top + tall[i]);

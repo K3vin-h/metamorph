@@ -101,7 +101,9 @@ async function followTrace(file, build, { stillAllowed = (snapshot) => facts.sti
         const from = drops;
         const began = wall();
         started = now();
-        const snapshot = await build({ revision: revision + 1, numbers });
+        // On copies: a result that is thrown away must not use up a number.
+        const used = Object.fromEntries(Object.entries(numbers).map(([kind, map]) => [kind, new Map(map)]));
+        const snapshot = await build({ revision: revision + 1, numbers: used });
         const took = now() - started;
         // A result from before a drop, or one that is already out of date, is never used.
         if (from !== drops || stillAllowed(snapshot) !== "same") {
@@ -116,6 +118,7 @@ async function followTrace(file, build, { stillAllowed = (snapshot) => facts.sti
         const looked = new Map([file, ...files].map((one) => [one, found?.get(one)
             ?? (fs.statSync(one, { throwIfNoEntry: false })?.mtimeMs >= began - CLOCK_MARGIN_MS ? "new" : watched(one, wall))]));
         held = snapshot;
+        numbers = used;
         refused = null;
         revision += 1;
         watching = files;

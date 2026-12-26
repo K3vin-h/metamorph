@@ -80,7 +80,7 @@ test("errors go to stderr with exit 1 and write nothing", () => {
         const run = (...args) => spawnSync(process.execPath, [box.entry, "trace", ...args], { env: box.env, encoding: "utf8" });
         const cases = [[[], /Usage/], [["ffffffff"], /No session starts with/], [[box.file, "--port", "0"], /--port/],
             [[box.file, "--port", "x"], /--port/], [[box.file, "--port"], /--port/], [[box.file, "--nope"], /Unexpected/],
-            [[box.file, "extra"], /Unexpected/], [[__filename], /must be a \.jsonl file inside/],
+            [[box.file, "extra", "more"], /Unexpected argument "more"/], [[__filename], /must be a \.jsonl file inside/],
             [["0a1b2c3"], /at least 8 characters/], [["a"], /at least 8 characters/]];
         for (const [args, message] of cases) {
             const res = run(...args);
@@ -279,7 +279,7 @@ test("following: a deny rule added to Claude Code's settings alone closes the fa
         const root = box.env.CLAUDE_CONFIG_DIR;
         fs.writeFileSync(path.join(root, "settings.json"),
             JSON.stringify({ permissions: { deny: [`Read(/${root}/projects/**)`] } }));
-        await until(says("Your permission rules do not let metamorph open this session."));
+        await until(says("Your permission rules, or links to this session, do not let metamorph open it."));
     }));
 
 const OFF = "Reading transcripts is off, or metamorph's settings can't be used.";
@@ -496,10 +496,40 @@ test("settings: a broken link or a link loop stops startup with the usual messag
 test("usage names the script by its full path", () => {
     const box = sandbox();
     try {
-        const usage = `Usage: node '${box.entry}' trace <session-id | path> [--port N]`;
+        const usage = `Usage: node '${box.entry}' trace <session-id | path> [<other session>] [--port N]`;
         for (const args of [[], ["--nope"]])
             assert.ok(spawnSync(process.execPath, [box.entry, "trace", ...args], { env: box.env, encoding: "utf8" }).stderr.includes(usage.replace("node ", `CLAUDE_PLUGIN_DATA='${box.env.CLAUDE_PLUGIN_DATA}' node `)));
         assert.throws(() => require("../dist/trace/findSession.js").findSession(undefined, box.root), { message: usage.replace(box.entry, ENTRY) });
+    }
+    finally {
+        rmTemp(box.root);
+    }
+});
+
+// An excluded agent's log must not come back as a session of its own.
+test("a subagent's log is not taken for a session, however it is reached", () => {
+    const box = sandbox();
+    try {
+        const projects = path.join(box.env.CLAUDE_CONFIG_DIR, "projects");
+        const dir = path.join(box.file.slice(0, -".jsonl".length), "subagents");
+        const deep = path.join(dir, "workflows", "wf_1");
+        fs.mkdirSync(deep, { recursive: true });
+        const [sub, nested] = [dir, deep].map((folder) => path.join(folder, "agent-x.jsonl"));
+        [sub, nested].forEach((file) => fs.writeFileSync(file, `${JSON.stringify(f.prompt("sub", { isSidechain: true }))}\n`));
+        const link = path.join(path.dirname(box.file), "dddddddd-0000-4000-8000-000000000004.jsonl");
+        fs.symlinkSync(sub, link);
+        const message = "A subagent's log can't be opened as a session.";
+        const { findSession } = require("../dist/trace/findSession.js");
+        for (const file of [sub, nested, link])
+            assert.throws(() => findSession(file, projects), { message }, file);
+        for (const args of [["trace", sub], ["trace", box.file, sub]]) {
+            const res = spawnSync(process.execPath, [box.entry, ...args], { env: box.env, encoding: "utf8", timeout: 10000 });
+            assert.deepEqual([res.status, res.stdout], [1, ""]);
+            assert.ok(res.stderr.endsWith(`${message}\n`) && !res.stderr.includes("agent-x"), res.stderr);
+        }
+        const chip = path.join(path.dirname(box.entry), "chip", "session.js");
+        const res = spawnSync(process.execPath, [chip, "--show", "--log", sub], { env: box.env, encoding: "utf8", timeout: 10000 });
+        assert.ok((res.stdout + res.stderr).includes("There is no session log that can be read."), res.stdout + res.stderr);
     }
     finally {
         rmTemp(box.root);
