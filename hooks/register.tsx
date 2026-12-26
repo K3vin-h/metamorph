@@ -28,8 +28,11 @@ const BAR = 12;
 const TIMEOUT_MS = 30_000;
 const RUNNING_MS = 10_000;
 const IDLE_MS = 60_000;
-// Timed asks without a transcript path before the old facts go.
+// The old facts go when this many timed asks would have found no transcript path.
 const PATH_TRIES = 3;
+// ms from the end of a session to the look for the next one.
+const SWITCH_MS = 1000;
+const NO_PATH = "Claude Code gave no path to this session's log just now, so its facts could not be checked.";
 const NO_LOG = "This session keeps no log on this machine.";
 const FAILED = "The facts program failed.";
 // The program's reason codes. Nothing else it says, and no error's words, reach the pane.
@@ -94,11 +97,18 @@ let isFresh = false; // "Read again" was pressed
 let epoch = 0; // closing and reopening: what was asked before is thrown away
 let isClosed = false; // nothing is read until /metamorph opens the pane again
 let paneLog: string | null = null; // the log of the session the pane last read
-let missed = 0; // timed asks since the path went missing
+let dropAt: number | null = null; // when facts that can't be checked have stayed too long
+let isDropped = false; // and whether they were taken off
 let took = 0; // ms of the last reading of the logs
 let settingsSeen: number | null = null; // the best settings file an answer found while the pane is open
 let surfaceNow: RenderSurface = "terminal";
 let noKeep = ""; // the log whose snapshot is too large to hand back
+
+// The path is there, or nothing of the last session is left.
+function found() {
+  dropAt = null;
+  isDropped = false;
+}
 
 function forget() {
   epoch++;
@@ -107,7 +117,7 @@ function forget() {
   onScreen = null;
   answered = null;
   paneLog = null;
-  missed = 0;
+  found();
   isFresh = false;
   took = 0;
   settingsSeen = null;
@@ -181,7 +191,7 @@ async function ask($: EngineInterface, job: Job): Promise<Made | { error: string
       out = await start(false);
     }
   } catch {
-    return { error: "The facts program could not be run, or took too long." };
+    return { error: "The facts program could not be run, or took too long. It needs `node` (18 or newer) on the PATH." };
   }
   if (out.isStdoutTruncated) return { error: "The facts program's output was cut." };
   if (out.exitCode !== 0) return { error: FAILED };
@@ -276,13 +286,41 @@ async function run($: EngineInterface, job: Job) {
   later($, answer);
 }
 
-// No transcript path for a moment: the drawing stays, and the same job is asked again at the timer's pace.
-function retry($: EngineInterface, job: Job) {
+// The same job is asked again later, to see whether the path is back.
+function retry($: EngineInterface, job: Job, wait: number) {
   timer?.cancel();
-  timer = $.clock.after(answered?.running ? RUNNING_MS : IDLE_MS, () => {
+  timer = $.clock.after(wait, () => {
     wished ??= { ...job, timed: true };
     return void pump($);
   });
+}
+
+// "Read again" could not look: what can't be checked does not stay. No drawing is for the wish "", so one still asks.
+async function unchecked($: EngineInterface) {
+  held = null;
+  answered = null;
+  isDropped = true;
+  const mine = epoch;
+  const entry: Shown = { session: session(paneLog ?? ""), wish: "", error: NO_PATH };
+  await update($, view, (v): View => (mine !== epoch || !onScreen ? v : { ...v, want: BASE, shown: { [onScreen.size]: entry } }));
+}
+
+// No path, so nothing can be checked: the drawing stays for a moment only. The limit is counted from the first ask
+// that found none, whoever asks and however often.
+async function pathless($: EngineInterface, job: Job) {
+  const mine = epoch;
+  const every = answered?.running ? RUNNING_MS : IDLE_MS;
+  const now = await $.clock.now();
+  if (mine !== epoch) return;
+  dropAt ??= now + (PATH_TRIES - 1) * every;
+  let next = job;
+  if ((job.fresh && !job.timed) || (!isDropped && now >= dropAt)) {
+    await unchecked($);
+    next = { ...job, want: BASE };
+  }
+  // Once they are gone, a question naming a revision would be answered "same" and draw nothing.
+  if (isDropped) retry($, { ...next, have: undefined }, every);
+  else retry($, next, Math.min(every, dropAt - now));
 }
 
 // One program runs at a time; while it runs only the newest wish is remembered.
@@ -293,15 +331,17 @@ async function pump($: EngineInterface) {
     while (wished && !isClosed) {
       let job = wished;
       wished = null;
+      // Until a run takes it, every wish made after "Read again" is one in full.
+      if (job.fresh && !job.timed) isFresh = false;
       if (job.source === "session") {
         const mine = epoch;
         const log = await transcriptOf($);
         if (mine !== epoch) continue;
-        if (!log && paneLog && (!job.timed || ++missed < PATH_TRIES)) {
-          retry($, job);
+        if (!log && paneLog) {
+          await pathless($, job);
           continue;
         }
-        if (log) missed = 0;
+        if (log) found();
         // After /clear or /resume: the old facts go. The drawing that this write brings asks for the new session, at
         // its own size.
         if (log !== job.log || (paneLog !== null && log !== paneLog)) {
@@ -349,6 +389,8 @@ const readAgain = async ($: EngineInterface) => {
   isClosed = false;
   isFresh = true;
   settingsSeen = null; // asked for by hand: what there is now counts
+  // Looked at here too: a run in flight would keep the old facts on screen until it ends.
+  if (paneLog && !(await transcriptOf($))) await unchecked($);
   await update($, view, (v): View => ({ ...v, turn: v.turn + 1 }));
 };
 
@@ -485,8 +527,23 @@ export const register: Register = on => {
     ran.clear();
     sizeOn.clear();
     await update($, view, (v): View => ({ ...v, source, mode, want: BASE, shown: {}, turn: v.turn + 1, command: "", keys: false, info: false }));
-    await $.ui.open({ id: PANE, title: "metamorph", focus: true, columns: 64, rows: 40 });
+    const { isPlaced } = await $.ui.open({ id: PANE, title: "metamorph", focus: true, columns: 64, rows: 40 });
+    if (!isPlaced) $.ui.toast("The metamorph pane can't be shown here.");
     return {};
+  });
+
+  // The next session is there only after this: it is looked for then, not at the next minute.
+  on("session.end", ($, e, next) => {
+    if (e.reason === "clear" || e.reason === "resume") {
+      // Not the pane's one timer: a run in flight sets that anew when it ends.
+      const mine = epoch;
+      $.clock.after(SWITCH_MS, () => {
+        if (mine !== epoch || !onScreen) return;
+        wished ??= { ...onScreen, timed: true };
+        return void pump($);
+      });
+    }
+    return next(e);
   });
 
   on("ui.close", async ($, e, next) => {
@@ -543,7 +600,6 @@ export const register: Register = on => {
       // A timed question must not take the place of this one: its `same` would leave this undrawn.
       timer?.cancel();
       wished = isFresh ? { ...job, fresh: true } : job;
-      isFresh = false;
       // A render hook may not write state, so the program runs from a timer.
       $.clock.after(0, () => void pump($));
     }

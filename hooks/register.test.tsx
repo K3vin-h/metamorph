@@ -32,7 +32,7 @@ type Facts = {
   reason?: string; stdout?: string; exitCode?: number; truncated?: boolean | "with --keep"; rejects?: boolean;
   title?: string; transcript?: string; gate?: Promise<void>; revision?: number; running?: boolean; ticking?: boolean; same?: boolean;
   // `once`: only the first run gives the reason. `counting`: every run is a new revision.
-  once?: boolean; counting?: boolean; isLit?: boolean; settings?: number; noHeld?: boolean; hasFailed?: boolean; noNotices?: boolean; labels?: string[];
+  once?: boolean; counting?: boolean; isLit?: boolean; noInfo?: boolean; unplaced?: boolean; settings?: number; noHeld?: boolean; hasFailed?: boolean; noNotices?: boolean; labels?: string[];
 };
 type Run = { argv: string[]; stdin?: string };
 
@@ -84,10 +84,14 @@ function world(on: any, { env = {} as Record<string, string>, platform = "linux"
   });
   mock.store(on, store);
   on("process.hookEnv", () => ({ value: { CLAUDE_PLUGIN_ROOT: root, ...hookEnv } }));
-  on("session.info", () => ({ value: { platform, transcriptPath: facts.transcript ?? transcript } }));
+  on("session.info", () => {
+    if (facts.noInfo) throw new Error("SECRET info");
+    return { value: { platform, transcriptPath: facts.transcript ?? transcript } };
+  });
+  on("session.end", (_: unknown, e: { sessionId: string }) => ({ sessionId: e.sessionId }));
   on("ui.open", () => {
     seen.opened++;
-    return { value: { isPlaced: true } };
+    return { value: facts.unplaced ? { isPlaced: false, reason: "SECRET reason" } : { isPlaced: true } };
   });
   on("ui.close", () => {
     seen.closed++;
@@ -362,7 +366,7 @@ const WHY: Array<[string, Facts, string]> = [
   ["a crash", { exitCode: 1 }, "The facts program failed."],
   ["output that is not JSON", { stdout: "SECRET{" }, "The facts program failed."],
   ["output of another shape", { stdout: '{"x":"SECRET"}' }, "The facts program failed."],
-  ["no program or no answer", { rejects: true }, "The facts program could not be run, or took too long."],
+  ["no program or no answer", { rejects: true }, "The facts program could not be run, or took too long. It needs `node` (18 or newer) on the PATH."],
 ];
 for (const [name, facts, words] of WHY) {
   test(`when the session can't be shown it says why: ${name}`, async ($, on) => {
@@ -602,7 +606,7 @@ test("a path that is missing for a moment keeps the drawing and the place", asyn
   await ui.unmount();
 });
 
-test("a path that stays away shows that there is no log at the third timer, and the old facts go", async ($, on) => {
+test("a path that stays away takes the old facts off at the third timer, and says why", async ($, on) => {
   const facts: Facts = { running: true, title: "OLD FACTS" };
   const { seen, clock } = world(on, { facts });
   await run($);
@@ -615,7 +619,7 @@ test("a path that stays away shows that there is no log at the third timer, and 
   await clock.advance(10_500);
   await clock.advance(1);
 
-  expect(await texts(ui)).toContain("This session keeps no log on this machine.");
+  expect(await texts(ui)).toContain("Claude Code gave no path to this session's log just now, so its facts could not be checked.");
   expect(await texts(ui)).not.toContain("OLD FACTS");
   await clock.advance(200_000);
   expect(seen.runs).toHaveLength(1);
@@ -850,10 +854,14 @@ test("after a resize only the newest revision is drawn again", async ($, on) => 
   expect(await texts(wide)).toContain("NEW");
   await wide.unmount();
 
-  facts.gate = gated().gate;
+  const last = gated();
+  facts.gate = last.gate;
   const narrow = await mounted($, clock, { bodyColumns: 40 });
   expect(await texts(narrow)).not.toContain("OLD");
   await narrow.unmount();
+  // A run still waiting here would go on after the test.
+  last.open();
+  await clock.advance(1);
 });
 
 const widthOf = async (ui: any) => (await ui.find({ type: "Raster" }))?.props.columns;
@@ -895,11 +903,15 @@ test("a click drops what other sizes held for the old wish", async ($, on) => {
   await clock.advance(1);
   await narrow.unmount();
 
-  facts.gate = gated().gate;
+  const last = gated();
+  facts.gate = last.gate;
   const wide = await mounted($, clock);
   expect(await texts(wide)).toContain("agents agent-1");
   expect(await texts(wide)).not.toContain("agents all");
   await wide.unmount();
+  // A run still waiting here would go on after the test.
+  last.open();
+  await clock.advance(1);
 });
 
 test("another session's drawing does not stand in while the new one is read", async ($, on) => {
@@ -908,10 +920,14 @@ test("another session's drawing does not stand in while the new one is read", as
   await run($);
   await (await mounted($, clock)).unmount();
 
-  Object.assign(facts, { transcript: TRANSCRIPT.replace("0a1b", "9f9f"), gate: gated().gate });
+  const last = gated();
+  Object.assign(facts, { transcript: TRANSCRIPT.replace("0a1b", "9f9f"), gate: last.gate });
   const ui = await mounted($, clock);
   expect(await texts(ui)).not.toContain("FIRST SESSION");
   await ui.unmount();
+  // A run still waiting here would go on after the test.
+  last.open();
+  await clock.advance(1);
 });
 
 test("a snapshot that can't be handed back drops the older one, also in the second try", async ($, on) => {
@@ -958,7 +974,8 @@ test("the snapshot of an answer that is not drawn is not kept: the numbers on sc
   await clock.advance(1);
   await ui.press({ key: "row-main" });
   await clock.advance(1);
-  facts.gate = gated().gate;
+  const last = gated();
+  facts.gate = last.gate;
   first.open();
   await clock.advance(1);
 
@@ -966,6 +983,9 @@ test("the snapshot of an answer that is not drawn is not kept: the numbers on sc
   expect(await texts(ui)).toContain("agents all");
   expect(await texts(ui)).not.toContain("agents agent-1");
   await ui.unmount();
+  // A run still waiting here would go on after the test.
+  last.open();
+  await clock.advance(1);
 });
 
 for (const [name, facts] of [["an error", { reason: "excluded" }], ["a new revision each time", { counting: true }]] as const) {
@@ -1166,4 +1186,284 @@ test("keys that mean nothing here stay out of the chat, the others go on", async
   }
   expect(await press("o", { ctrl: true })).toBe(true);
   expect(await press("3", { meta: true })).toBe(true);
+});
+
+const NO_PATH = "Claude Code gave no path to this session's log just now, so its facts could not be checked.";
+test("Read again after the session is excluded takes the old facts away", async ($, on) => {
+  const facts: Facts = { title: "OLD FACTS" };
+  const { clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+
+  facts.reason = "excluded";
+  await ui.press({ key: "again" });
+  await clock.advance(1);
+
+  expect(await texts(ui)).toContain("You exclude this session.");
+  expect(await texts(ui)).not.toContain("OLD FACTS");
+  await ui.unmount();
+});
+
+for (const [name, gone, back] of [
+  ["is empty", { transcript: "" }, { transcript: TRANSCRIPT }],
+  ["can't be asked for", { noInfo: true }, { noInfo: false }],
+] as const) {
+  test(`Read again while the path ${name}: the old facts go at once, and come back with the path`, async ($, on) => {
+    const facts: Facts = { title: "OLD FACTS" };
+    const { seen, clock } = world(on, { facts });
+    await run($);
+    const ui = await mounted($, clock);
+    const other = await mounted($, clock, { surface: "desktop", bodyColumns: 50 });
+    const made = seen.runs.length;
+
+    Object.assign(facts, gone);
+    for (let i = 0; i < 2; i++) {
+      await ui.press({ key: "again" });
+      await clock.advance(1);
+      for (const pane of [ui, other]) {
+        expect(await texts(pane)).toContain(NO_PATH);
+        expect(await texts(pane)).not.toContain("OLD FACTS");
+      }
+    }
+    expect(seen.runs).toHaveLength(made);
+
+    Object.assign(facts, back, { title: "NEW FACTS" });
+    await clock.advance(61_000);
+    await clock.advance(1);
+    expect(await texts(ui)).toContain("NEW FACTS");
+    expect(await texts(ui)).not.toContain(NO_PATH);
+    await ui.unmount();
+    await other.unmount();
+  });
+}
+
+test("Read again without a path, during a slow read: the old facts go before that read ends", async ($, on) => {
+  const slow = gated();
+  const facts: Facts = { title: "OLD FACTS" };
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+  Object.assign(facts, { gate: slow.gate, title: "SLOW FACTS" });
+  await ui.press({ key: "row-main" });
+  await clock.advance(1);
+
+  facts.transcript = "";
+  await ui.press({ key: "again" });
+  await clock.advance(1);
+  expect(await texts(ui)).toContain(NO_PATH);
+  expect(await texts(ui)).not.toContain("OLD FACTS");
+  slow.open();
+  await clock.advance(1);
+
+  expect(await texts(ui)).toContain(NO_PATH);
+  expect(await texts(ui)).not.toContain("SLOW FACTS");
+
+  // What that read made is from before the press: the next one reads the logs.
+  Object.assign(facts, { transcript: TRANSCRIPT, gate: undefined, title: "NEW FACTS" });
+  await clock.advance(61_000);
+  await clock.advance(1);
+  expect(held(seen.runs.at(-1)!)).toBe(null);
+  expect(await texts(ui)).toContain("NEW FACTS");
+  await ui.unmount();
+});
+
+test("the path goes missing while Read again waits for a slow read: the old facts go", async ($, on) => {
+  const slow = gated();
+  const facts: Facts = { title: "OLD FACTS" };
+  const { clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+  Object.assign(facts, { gate: slow.gate });
+  await ui.press({ key: "row-main" });
+  await clock.advance(1);
+  await ui.press({ key: "again" });
+  await clock.advance(1);
+  // A later click takes the place of the waiting wish.
+  await ui.press({ key: "view-flame" });
+  await clock.advance(1);
+
+  facts.transcript = "";
+  slow.open();
+  await clock.advance(1);
+
+  expect(await texts(ui)).toContain(NO_PATH);
+  expect(await texts(ui)).not.toContain("OLD FACTS");
+  await ui.unmount();
+});
+
+test("a click after Read again, while a read runs, is still asked in full", async ($, on) => {
+  const slow = gated();
+  const facts: Facts = {};
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+  facts.gate = slow.gate;
+  await ui.press({ key: "row-main" });
+  await clock.advance(1);
+  await ui.press({ key: "again" });
+  await clock.advance(1);
+  await ui.press({ key: "view-flame" });
+  await clock.advance(1);
+  facts.gate = undefined;
+  slow.open();
+  await clock.advance(1);
+
+  expect(seen.runs.at(-1)!.argv).toContain("--fresh");
+  expect(after(seen.runs.at(-1)!.argv, "--view")).toBe("flame");
+  await ui.unmount();
+});
+
+for (const reason of ["clear", "resume"] as const) {
+  test(`an untouched pane reads the new session soon after /${reason}`, async ($, on) => {
+    const facts: Facts = { title: "OLD FACTS" };
+    const { clock } = world(on, { facts });
+    await run($);
+    const ui = await mounted($, clock);
+
+    await $.session.end({ reason, sessionId: ID });
+    Object.assign(facts, { transcript: TRANSCRIPT.replace("0a1b", "9f9f"), title: "SECOND SESSION" });
+    await clock.advance(1_100);
+    await clock.advance(1);
+
+    expect(await texts(ui)).toContain("SECOND SESSION");
+    expect(await texts(ui)).not.toContain("OLD FACTS");
+    await ui.unmount();
+  });
+}
+
+test("a pane that can't be placed says so in our own words", async ($, on) => {
+  const { seen } = world(on, { facts: { unplaced: true } });
+
+  await run($);
+
+  expect(seen.toasts).toEqual(["The metamorph pane can't be shown here."]);
+});
+
+// Waits for `ms` in all, and lets a press or a new size be read at once.
+async function passed(clock: any, ms: number) {
+  await clock.advance(1);
+  await clock.advance(1);
+  await clock.advance(ms - 2);
+}
+
+async function expectFacts(ui: any, isKept: boolean, at: string) {
+  const shown = await texts(ui);
+  expect([at, shown.includes("OLD FACTS"), shown.includes(NO_PATH)]).toEqual([at, isKept, !isKept]);
+}
+
+// Facts on screen and the path just gone. Not running, so an ask is every 60 s and the limit is 120 s.
+async function pathGone($: any, on: any) {
+  const facts: Facts = { title: "OLD FACTS" };
+  const made = world(on, { facts });
+  await run($);
+  const ui = await mounted($, made.clock);
+  facts.transcript = "";
+  return { ...made, facts, ui };
+}
+
+test("40 clicks 30 s apart do not keep facts that can't be checked", async ($, on) => {
+  const { seen, clock, ui } = await pathGone($, on);
+
+  for (let i = 0; i < 40; i++) {
+    await ui.press({ key: i % 2 ? "view-agents" : "view-flame" });
+    await clock.advance(1);
+    await clock.advance(1);
+    // The fifth click is exactly at the limit.
+    await expectFacts(ui, i < 4, `click ${i}`);
+    await clock.advance(29_998);
+  }
+  expect(seen.runs).toHaveLength(1);
+  await ui.unmount();
+});
+
+test("new sizes do not keep facts that can't be checked", async ($, on) => {
+  const { clock, ui } = await pathGone($, on);
+  await ui.unmount();
+
+  for (let i = 0; i < 8; i++) {
+    const sized = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 40 + i } });
+    await passed(clock, 2);
+    await expectFacts(sized, i < 4, `size ${i}`);
+    await clock.advance(29_998);
+    await sized.unmount();
+  }
+});
+
+test("clicks between the timer's asks do not move the limit", async ($, on) => {
+  const facts: Facts = { title: "OLD FACTS", running: true };
+  const { clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+  facts.transcript = "";
+
+  // The first ask without a path is the timer's, 10 s on; the limit is 20 s after it.
+  await clock.advance(12_000);
+  for (const view of ["view-flame", "view-agents", "view-flame"]) {
+    await ui.press({ key: view });
+    await passed(clock, 5_000);
+    await expectFacts(ui, true, view);
+  }
+  await clock.advance(2_000);
+  await clock.advance(1_100);
+  await clock.advance(1);
+
+  await expectFacts(ui, false, "after the limit");
+  await ui.unmount();
+});
+
+test("a path that is back just before the limit keeps the facts, and the limit starts anew", async ($, on) => {
+  const { clock, facts, ui } = await pathGone($, on);
+  await ui.press({ key: "view-flame" });
+  await passed(clock, 119_000);
+  facts.transcript = TRANSCRIPT;
+  await ui.press({ key: "view-agents" });
+  await passed(clock, 2_000);
+  await expectFacts(ui, true, "back");
+
+  facts.transcript = "";
+  await ui.press({ key: "view-flame" });
+  await passed(clock, 119_000);
+  await expectFacts(ui, true, "gone again");
+  await clock.advance(2_000);
+  await expectFacts(ui, false, "gone too long");
+  await ui.unmount();
+});
+
+test("a path that is back just after the limit is read in full", async ($, on) => {
+  const { seen, clock, facts, ui } = await pathGone($, on);
+  await clock.advance(60_000);
+  await clock.advance(121_000);
+  await expectFacts(ui, false, "gone too long");
+
+  // The program would say `same` to a question that names a revision.
+  Object.assign(facts, { transcript: TRANSCRIPT, same: true, title: "NEW FACTS" });
+  await clock.advance(61_000);
+  await clock.advance(1);
+
+  expect(seen.runs.at(-1)!.argv).not.toContain("--have");
+  expect(await texts(ui)).toContain("NEW FACTS");
+  expect(await texts(ui)).not.toContain(NO_PATH);
+  await ui.unmount();
+});
+
+test("a run in flight at /clear does not put the look at the new session off", async ($, on) => {
+  const slow = gated();
+  const facts: Facts = { title: "OLD FACTS" };
+  const { clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+  facts.gate = slow.gate;
+  await ui.press({ key: "row-main" });
+  await passed(clock, 2);
+
+  await $.session.end({ reason: "clear", sessionId: ID });
+  slow.open();
+  await clock.advance(1);
+  Object.assign(facts, { transcript: TRANSCRIPT.replace("0a1b", "9f9f"), gate: undefined, title: "SECOND SESSION" });
+  await clock.advance(1_100);
+  await clock.advance(1);
+
+  expect(await texts(ui)).toContain("SECOND SESSION");
+  expect(await texts(ui)).not.toContain("OLD FACTS");
+  await ui.unmount();
 });
