@@ -364,6 +364,34 @@ test("thousands of parts stay quick", () => {
     }, "thousands of parts");
 });
 
+test("nothing after a plain exit or exec is told; after a conditional one only what changes nothing", () => {
+    for (const leave of ["exit 0", "return", "exec ls", "cd a && exit 0", "echo a; exit"]) {
+        for (const later of ["rm some-file", "npm start", "ls", "npm test", "node a.js"]) {
+            const { command } = commandOf(`${leave}; ${later}`);
+            assert.match(command, /^(?:Ran a command|Listed files and more|Printed text and more)$/, `${leave}; ${later}`);
+        }
+    }
+    says([
+        ["exit 0; rm some-file", "Ran a command", null],
+        ["exit 0; npm start", "Ran a command", null],
+        ["exit\nls", "Ran a command", null],
+        ["cd x || exit 1; ls", "Listed files and more", "ls"],
+        ["cd x || exit 1; git status; rm a", "Checked changes and more", "git"],
+        ["cd x || exit 1; rm some-file", "Ran a command", null],
+        ["cd x || exit 1; npm start", "Ran a command", null],
+        ["if a; then exit; fi; mkdir d; grep x f", "Searched text and more", "grep"],
+        ["exec 2>&1; npm test", "Ran the tests and more", "npm"],
+    ]);
+});
+
+test("an unbalanced construct runs nothing", () => {
+    none(["npm test; (", "npm test; {", "ls; { npm test", "npm test\nif x; then", "npm test; for f in a; do ls", "npm test; while x; do",
+        "npm test; case a in", "npm test; fi", "npm test; done", "npm test; esac", "npm test; }", "npm test; )", "npm test; then ls",
+        "npm test; do ls; done", "{ ls; fi; npm test", "ls; [[ -n a"]);
+    says([["echo } done fi; ls", "Listed files", "ls"], ["x=(a b); ls", "Listed files and more", "ls"],
+        ["case $x in a) ls;; *) ls;; esac; git status", "Checked changes and more", "git"]]);
+});
+
 test("no text of a command reaches a result", () => {
     const planted = "sk-PLANTEDsecret0123456789abcdef";
     const templates = ["{}", "{} test", "npm {}", "npm run {}", "npx {}", "git {}", "git -C {} status", "cat {}", "curl -H 'Authorization: {}' u",

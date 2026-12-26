@@ -194,6 +194,9 @@ const SEPARATORS = new Set([";", "\n", "|", "|&", "&&", "||", "&", ";;"]);
 // A word that opens a construct where a command can start, and the word that closes it
 const OPENERS = new Map([["if", "fi"], ["for", "done"], ["while", "done"], ["until", "done"], ["select", "done"], ["case", "esac"],
     ["{", "}"], ["[[", "]]"]]);
+const CLOSERS = new Set(["fi", "done", "esac", "}"]);
+// Only inside a construct
+const INNER = new Set(["then", "elif", "else", "do"]);
 // After these, a command can start.
 const LEADERS = new Set(["if", "while", "until", "{", "then", "elif", "else", "do", "!", "time"]);
 // A heredoc delimiter the tokenizer would read wrongly, so that its body would pass for commands
@@ -206,6 +209,7 @@ function splitParts(tokens) {
     let part = { sep: "", tokens: [], isUnknown: false };
     let canStart = true; // a command can start here, so a keyword is one
     let naming = 0; // after "function": the name, then the body
+    let isStray = false; // a closer that nothing opened
     const close = () => {
         if (part.tokens.length > 0)
             parts.push(part);
@@ -231,6 +235,8 @@ function splitParts(tokens) {
             // A "case" pattern closes a ")" that nothing opened.
             if (open.at(-1) === ")")
                 open.pop();
+            else
+                isStray ||= open.at(-1) !== "esac";
             part.isUnknown = canStart = true;
         }
         else if (op !== undefined) {
@@ -244,6 +250,7 @@ function splitParts(tokens) {
             canStart = false;
         }
         else if (!token.quoted && canStart && open.at(-1) !== "]]") {
+            isStray ||= CLOSERS.has(word) || (open.length === 0 && INNER.has(word));
             if (OPENERS.has(word)) {
                 open.push(OPENERS.get(word));
                 part.isUnknown = true;
@@ -258,7 +265,8 @@ function splitParts(tokens) {
             canStart = false;
     }
     close();
-    return parts;
+    // Bash runs nothing of a text whose constructs don't pair up.
+    return open.length > 0 || isStray ? null : parts;
 }
 
 // A part's words without its output redirects, settings and "timeout N"; null for anything else.
@@ -357,6 +365,9 @@ const HELPERS = new Set(["cd", "echo", "printf", "export", "set", "true", "sleep
 const SURE = new Set(["cd", "export", "set", "true"]);
 const FILTERS = new Set(["head", "tail", "grep", "sort", "wc", "sed", "awk", "cut", "tr", "uniq", "jq", "cat", "less", "xargs"]);
 const LEAVES = new Set(["exit", "return", "exec"]);
+// The words that say nothing changed: all a part may say when an "exit" that may not have run stands before it.
+const LOOKS = new Set(["Checked changes", "Searched text", "Searched for files", "Listed files", "Read a file", "Worked on text",
+    "Compared files", "Printed text", "Waited"]);
 // Claude Code reports no error when one of these ends a command with exit code 1, whatever failed before it.
 const QUIET = new Set(["grep", "rg", "find", "diff", "test", "["]);
 
@@ -397,6 +408,7 @@ function read(text) {
 // Every part with what it did, whether it is a helper, and whether it surely ran.
 function readParts(tokens, hasFailed) {
     let hasLeft = false; // an "exit" or "return" may have ended the command before this part
+    let isGone = false; // one that surely ran did
     let isStrict = false; // "set -e" stands before
     let isRisky = false; // after it, a line that failed may have ended the command
     let list = 0; // parts joined by "&&", "||" and "|" share one
@@ -406,7 +418,10 @@ function readParts(tokens, hasFailed) {
     let lastName = "";
     const orAt = new Map(); // the last part of each list that follows "||"
     const background = new Set();
-    const parts = splitParts(tokens).map(({ sep, tokens: own, isUnknown }, at) => {
+    const split = splitParts(tokens);
+    if (!split)
+        return null;
+    const parts = split.map(({ sep, tokens: own, isUnknown }, at) => {
         const starts = sep === "&" || sep === ";" || sep === "\n" || sep === ";;";
         if (sep === "&")
             background.add(list);
@@ -427,7 +442,7 @@ function readParts(tokens, hasFailed) {
             at, sep, list, isPiped, isAfterOr, isGuarded,
             isHelper: simple !== null && (HELPERS.has(first) || simple.isAssignment || (isPiped && isFilter(simple.words))),
             did: simple && describe(simple),
-            hasLeft, isRisky,
+            hasLeft, isGone, isRisky,
         };
         part.isMore = part.isHelper && doesMore(own);
         // "[" looks like a pattern to the tokenizer, so it is not plain.
@@ -435,7 +450,11 @@ function readParts(tokens, hasFailed) {
         const canFail = !(simple && (SURE.has(first) || simple.isAssignment));
         isDepending ||= canFail;
         isRisky ||= isStrict && canFail;
-        hasLeft ||= simple ? LEAVES.has(first) : own.some((t) => !t.quoted && LEAVES.has(t.word));
+        // "exec" with nothing but redirects leaves the shell running.
+        const leaves = simple ? LEAVES.has(first) && !(first === "exec" && simple.words.length === 1)
+            : own.some((t) => !t.quoted && LEAVES.has(t.word));
+        hasLeft ||= leaves;
+        isGone ||= leaves && simple !== null && !isAfterOr && !isGuarded;
         isStrict ||= first === "set" && simple.words.some((a) => /^(?:-[A-Za-z]*e[A-Za-z]*|errexit)$/.test(a.word));
         return part;
     });
@@ -465,8 +484,11 @@ function commandOf(text, hasFailed = false) {
     if (!tokens)
         return none;
     const parts = readParts(tokens, hasFailed);
+    if (!parts)
+        return none;
     // A pipe is described by its first part.
-    const told = parts.filter((p) => !p.isPiped && p.did && (p.isSure || !CLAIMS.has(p.did.command)));
+    const told = parts.filter((p) => !p.isPiped && p.did && !p.isGone
+        && (p.hasLeft ? LOOKS.has(p.did.command) : p.isSure || !CLAIMS.has(p.did.command)));
     const own = told.filter((p) => !p.isHelper);
     let best;
     for (const part of own.length > 0 ? own : told) {
