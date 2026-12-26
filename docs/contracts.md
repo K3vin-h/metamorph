@@ -60,10 +60,11 @@ stays separate.
 
 **Every name.** A log or info file is opened only when the rules allow these names (`mayOpenByEveryName` in `findSession.js`): its real path; the path as named below the
 config folder, which is `projectsRoot` as written and may lie behind a link; every name that a link directly in `projects/`, or directly in a folder there (linked folders too), gives it or its
-session's main log; and the path it was given by, to `findSession`, for it or for its session's main log. A link to `projects/` or to a folder above it names what it leads to but is not listed.
-Not looked for: deeper links, links outside `projects/`, and hard links. A file is not opened when a name can't be worked out: it has more than 8 link names, one of them is not valid UTF-8, more
-than 500 links are found, a folder that can be entered can't be listed, or looking fails in another way. A build looks at the links once after reading the session's folders; `stillAllowed` looks
-again each time.
+session's main log; and the path it was given by, to `findSession`, for it or for its session's main log. A link to `projects/` or to a folder above it names what it leads to but is not listed. Not looked for: deeper
+links, names below a link to `projects/` or above it, links outside `projects/`, and hard links. The links are not looked at when no deny or ask rule about reading is in force and every rule
+could be read (before the session's folders are read: the user's and the organization's rules). Otherwise a file is not opened when a name can't be worked out: it has more than 64 link names,
+one of them is not valid UTF-8, more than 2,000 links are found, a folder that can be entered can't be listed, or looking fails in another way. A build looks at the links once after reading the
+session's folders; `stillAllowed` looks again each time. A path below a session's `subagents` folder is not accepted as a session.
 
 `overview`, `flame` and each `Trace` pass `checkFacts` with `names` before `buildSnapshot` returns, and again when sent.
 `Block`, `Box`, timeline rows and places (5, 6) are made from them inside the page or program. They never pass
@@ -1268,7 +1269,7 @@ in the numbers only when above 0). A row or box with either is `bad`, and the fi
   It never says more than that several agents edited a file. `carry`: `files/12` stays while file 12 is shared, else it goes up as `sharedPart` says, with `isGone`.
 - **Two sessions (`compareOf`).** Two overviews, or null for a side that isn't there (its cells read `unknown`). Title `Two sessions`; sentence `The same facts for both, side by
   side.` Heads: `1` or `2`, the ID's first 8 letters (else `first session`, `second session`), `first seen 25 Dec 14:05` in local time (left out when unknown), `running`.
-  Groups: **Agents**; **Time** (of work, of clock time, waiting for you, unknown only when above 0 in one; a known 0 is `none`; waiting never says "at least"); **Tokens** (new
+  Groups: **Agents**; **Time** (work time, clock time, waiting for you, unknown only when above 0 in one; a known 0 is `none`; waiting never says "at least"); **Tokens** (new
   input, written to cache, written by the model, read from cache); **Errors** (tool calls; failed calls, with `, 4% of its calls` only when all calls and failures are known, or
   `0, 2 unknown`; API errors); **Agents by type** (main first, then by work in both together, then name; `6, 41 min`; agents without a type as `type not shown`; at most 8 rows).
   Failed calls and API errors above 0 are `bad`. Notes: `Session 2: Without 2 hidden agents.`, `Session 1: Background time isn't counted.`, `Session 2: Some unknown.`; then `and 4

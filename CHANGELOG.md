@@ -26,7 +26,7 @@ Going back to version 1 after deleting these files loses its history.
 - Every subagent has its own steps, and commands are described in fixed words. A command that only looks, such as `git stash list` or `git add -n`, is not said to have changed anything.
 - "failed" counts failed tool calls; API errors are counted and named on their own.
 - An agent that waits for a long command still shows as running.
-- A log must be allowed under every name: as given, as named below the Claude folder, its real path, and the names that links in `projects/` give it, also when a session is opened by its ID. A session with damaged saved rules is not shown until `/metamorph` in it saves them again, and excluding `plugin:reviewer` also hides an agent logged as `reviewer`.
+- A log must be allowed under every name: as given, as named below the Claude folder, its real path, and the names that links in `projects/` give it, also when a session is opened by its ID. A subagent's log can't be opened as a session of its own. A session with damaged saved rules is not shown until `/metamorph` in it saves them again, and excluding `plugin:reviewer` also hides an agent logged as `reviewer`.
 - After `/clear` or `/resume` the pane shows the new session. When Claude Code gives no path to the log, facts that can't be checked again leave the pane: at once after "Read again", else after a short time. Long names are cut in front of their number.
 - The names of your own agents and skills are shown; `trace.names: false` turns them off.
 - A filter for log text (`dist/trace/safeText.js`), parked: it has not passed its attack test, and nothing uses it. See [docs/contracts.md](docs/contracts.md#known-limits-of-the-filter).

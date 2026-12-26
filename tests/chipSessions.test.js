@@ -168,7 +168,7 @@ test("compareOf: title, heads and groups", () => {
     assert.deepStrictEqual(c.heads, [`1, 4f2a91c0, first seen ${local("2026-01-05T09:00:00.000Z")}, running`, "2, second session"]);
     assert.deepStrictEqual(c.groups.map((g) => [g.label, g.rows.map((r) => r.label)]), [
         ["Agents", ["agents"]],
-        ["Time", ["of work", "of clock time", "waiting for you"]],
+        ["Time", ["work time", "clock time", "waiting for you"]],
         ["Tokens", ["new input", "written to cache", "written by the model", "read from cache"]],
         ["Errors", ["tool calls", "failed calls", "API errors"]],
         ["Agents by type", ["main", "Explore"]],

@@ -10,7 +10,7 @@
     const UNTYPED = "type not shown";
     const TOKENS = [["input", "new input"], ["cacheWrite", "written to cache"], ["output", "written by the model"],
         ["cacheRead", "read from cache"]];
-    const TIMES = [["work", "of work", "work"], ["clock", "of clock time", "clock"],
+    const TIMES = [["work", "work time", "work"], ["clock", "clock time", "clock"],
         ["waiting", "waiting for you", "waitingForYou"], ["unknown", "unknown", "unknown"]];
 
     const total = (values) => values.reduce((a, b) => a + b, 0);
