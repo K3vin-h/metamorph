@@ -4,38 +4,36 @@ How metamorph is structured. Version 2 is in development: the parts below are th
 
 ## Session trace (zero tokens)
 
-In this development version `trace` shows facts only, no text from the log (see [contracts.md](contracts.md)).
+The trace shows facts only, no text from any log (shapes and rules: [contracts.md](contracts.md)). It reads each allowed log of one session once, makes one snapshot, and draws four views from it: Agents, Flame graph, Timeline and Steps. It uses only Node's standard library and calls no model. `node dist/index.js trace` runs before the data migration and without the error log, so it writes nothing.
 
-`node dist/index.js trace` shows one session on demand. `dist/trace/` reads one Claude Code log, rebuilds what each model request contained from the log's request records, keeps the result in memory, and serves it to a web page on `127.0.0.1`. It uses only Node's standard library. It runs before the data migration and without the error log, so it writes nothing.
+```text
+logs -> facts.js (limits.js, names.js, factsLog.js, time.js) -> snapshot { overview, flame, traces }
+snapshot -> cli.js, live.js, server.js -> public/ (web page)
+snapshot -> chip/session.js, scene.js -> hooks/register.tsx (pane) or chip/terminal.js
+```
 
-| File | Purpose |
+| File in `dist/trace/` | Purpose |
 |------|---------|
 | `cli.js` | Arguments, startup messages, errors |
 | `findSession.js` | Resolves a session ID or path inside `~/.claude/projects` |
-| `readSession.js` | Streams log rows, counting skipped and unknown ones |
-| `requests.js` | Rebuilds the list of entries each request sent |
-| `steps.js` | Builds the ordered trace |
-| `classify.js`, `shellFiles.js` | Label each entry's source; find file paths in simple shell read commands |
-| `skills.js` | Skill marks at a step |
-| `sensitive.js`, `privacy.js` | Secret scrubbing, denied paths, privacy settings |
-| `limits.js`, `limitSources.js`, `rules.js`, `excludeConfig.js` | Claude Code's own deny and ask rules, and what the user excluded. Not yet used by the page |
-| `history.js` | Gives no saved history until run records exist |
-| `findings.js` | Pure function that builds the "What to improve" suggestions, worked out on first request |
-| `live.js` | Follows a growing log: the page's ping checks its size and time, and a change rebuilds the whole trace. After a failure it tries again with a growing pause; two slow builds in a row end it |
-| `trace.js`, `server.js`, `public/` | Combine the above, serve the API (including `GET /api/findings`), draw the page |
+| `facts.js` | Finds the logs, applies the limits, builds the snapshot; `stillAllowed` |
+| `factsLog.js` | Reads one log into steps, requests and calls, keeping no text |
+| `time.js` | Who was doing what, when |
+| `commands.js` | What a command did, in fixed words |
+| `names.js` | Names of your own agents and skills, from file and folder names |
+| `factsCheck.js` | The last check on every answer: only fixed strings, names and whole numbers |
+| `limits.js`, `limitSources.js`, `rules.js`, `excludeConfig.js` | Claude Code's deny and ask rules, and `trace.exclude` |
+| `live.js` | Follows a growing session, and drops the facts when limits or names change |
+| `server.js`, `public/` | The loopback server and the web page |
+| `readSession.js`, `steps.js`, `requests.js`, `shellFiles.js`, `classify.js`, `privacy.js`, `sensitive.js` | Reading rows, shell commands, privacy settings and secret-file names |
+| `trace.js`, `findings.js`, `skills.js`, `history.js`, `safeText.js` and the other filter files | Parked: the step details and text filter. No command or page calls them |
 
-## Agent chip
-
-`dist/chip/` draws one agent of a multi-agent overview (the shape in [contracts.md](contracts.md)) as a die of seven blocks. The pane and the web page use it.
-
-| File | Purpose |
+| File in `dist/chip/` | Purpose |
 |------|---------|
-| `scene.js` | One agent as seven blocks, with every log text cleaned. Also runs in the browser |
-| `agentTree.js` | Who started whom, for the agent list. Also runs in the browser |
-| `cells.js` | The chip as terminal characters, or as a plain list where it does not fit |
-| `picture.js` | The chip as a PNG |
-| `draw.js`, `demo.js` | Draw from an overview file; the made-up drawing of `/metamorph demo` |
-| `session.js` | The running session's facts, drawn for the pane or a terminal |
+| `flame.js`, `layout.js`, `pattern.js`, `words.js` | Grouping, sizes, places, art and every sentence. Node and the page run the same files |
+| `session.js`, `scene.js` | One view of the snapshot, for the pane or a terminal |
+| `terminal.js`, `flameCells.js`, `cells.js`, `picture.js` | Characters, the separate terminal and the PNG |
+| `demo.json` | The made-up session of `/metamorph demo` |
 
 ## Improve and rollback
 
@@ -57,5 +55,5 @@ Shared write primitives:
 ## Guarantees
 
 - **Suggest-only.** No file is changed without approval. `"mode": "suggest"` is force-locked in code.
-- **Local-first.** No network calls and no model calls. `trace` shows session content in your browser, which may be on your laptop through your own SSH tunnel.
+- **Local-first.** No network calls and no model calls. `trace` shows a session's facts in your browser, which may be on your laptop through your own SSH tunnel.
 - **Reversible.** Every approved change is backed up first.

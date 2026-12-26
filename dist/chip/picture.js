@@ -1,189 +1,83 @@
 "use strict";
-// Draws a Scene as a chip die seen from above: a PNG without text. It only reads
-// the places of the blocks and their marks; scene.js decides what they mean.
+// Draws the chip as a PNG without text. The places come in terminal cells (scene.js); the words are terminal text on
+// the same cells, so the art starts below them. Colour comes from the position: orange at the top left, blue at the
+// top right, violet at the bottom right and pink at the bottom left.
 const zlib = require("zlib");
+const { linesOf } = require("./pattern.js");
 
-// Palette: 0 is transparent, then the flat colours, then the frame gradient: many
-// hues at full strength, so no bands show, and a few weaker ones that keep the
-// rounded edges smooth.
-const [NONE, DIE, EDGE, LINE, BRIGHT, FAILED, WHITE, DIM, GRADIENT] = [0, 1, 2, 3, 4, 5, 6, 7, 10];
-const HUES = 168;
-const SOFT_HUES = 24;
-const LEVELS = 4;
-const SOFT = GRADIENT + HUES;
-const STOPS = [[255, 146, 43], [51, 154, 240], [132, 94, 247], [240, 101, 149], [255, 146, 43]];
-// How far round the frame a point is (0 to 1), seen from the centre.
+// Clockwise from the top left, one stop for each eighth of the way round.
+const STOPS = [[255, 154, 118], [255, 196, 138], [30, 167, 255], [52, 110, 240], [74, 53, 224], [176, 31, 176],
+    [255, 45, 114], [255, 100, 116], [255, 154, 118]];
+// How far round the frame a point is (0 to 1, 0 at the top left), seen from the centre.
 const turnOf = (dx, dy) => (Math.atan2(dy, dx) / (2 * Math.PI) + 1.375) % 1;
-// The colour at a turn around the frame, at a strength (0 to 1).
-function hue(turn, strength) {
+// The colour at a turn around the frame, at a strength (0 to 1); a lit one is halfway to white.
+function hue(turn, strength, isLit = false) {
     const at = turn * (STOPS.length - 1);
     const from = STOPS[Math.floor(at)];
     const to = STOPS[Math.floor(at) + 1];
-    return from.map((c, k) => Math.round((c + (to[k] - c) * (at - Math.floor(at))) * strength));
+    const color = from.map((c, k) => Math.round((c + (to[k] - c) * (at - Math.floor(at))) * strength));
+    return isLit ? color.map((c) => Math.round((c + 255) / 2)) : color;
 }
-const PALETTE = [
-    [0, 0, 0], [0, 0, 0], [46, 53, 68], [106, 119, 145], [198, 210, 232], [255, 78, 60], [255, 255, 255],
-    [74, 84, 108], [154, 165, 190], [160, 45, 35], // DIM: line, bright, failed
-    ...Array.from({ length: HUES }, (_, i) => hue(i / HUES, 1)),
-    ...Array.from({ length: SOFT_HUES * (LEVELS - 1) }, (_, i) =>
-        hue(Math.floor(i / (LEVELS - 1)) / SOFT_HUES, ((i % (LEVELS - 1)) + 1) / LEVELS)),
-];
-const TONES = { line: LINE, bright: BRIGHT, failed: FAILED };
 
-const SIDE = 1000;
+const [BLACK, WHITE, FIRST] = [0, 1, 2];
+const HUES = 63; // four sets of these fit a palette
+const LEVELS = [1, 0.65, 0.3]; // full, thin and dimmed
+const PALETTE = [[0, 0, 0], [255, 255, 255],
+    ...LEVELS.flatMap((level) => Array.from({ length: HUES }, (_, i) => hue(i / HUES, level))),
+    ...Array.from({ length: HUES }, (_, i) => hue(i / HUES, 1, true))];
+const LIT = LEVELS.length;
+const UNIT = 400; // pattern.js draws for a chip this wide
+
 const MIN_SIDE = 64;
 const MAX_SIDE = 1600;
-// The scene keeps to seven blocks of 60 marks; this only bounds a broken one.
-const MAX_BLOCKS = 16;
-const MAX_MARKS = 200;
+const size = (value) => Math.min(MAX_SIDE, Math.max(MIN_SIDE, Math.floor(Number(value)) || UNIT));
 
-const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
-const size = (value) => (Number.isNaN(Number(value)) ? SIDE : clamp(Math.floor(Number(value)), MIN_SIDE, MAX_SIDE));
-// A box of hundredths, cut to the space it is in; null when it is not four numbers.
-function box(x, y, w, h) {
-    if (![x, y, w, h].every(Number.isFinite)) return null;
-    const x0 = clamp(x, 0, 100);
-    const y0 = clamp(y, 0, 100);
-    return [x0, y0, clamp(x + w, x0, 100), clamp(y + h, y0, 100)];
-}
-
-// The square the die takes, and the space inside its frame where the blocks go.
-function space(width, height) {
-    const side = Math.min(width, height);
-    const left = Math.floor((width - side) / 2);
-    const top = Math.floor((height - side) / 2);
-    const frame = Math.max(2, Math.round(side * 0.05));
-    const inset = frame + Math.round(side * 0.03);
-    return { side, left, top, frame, inset, inner: side - 2 * inset };
-}
-// A block's [x0, y0, x1, y1] in pixels, so the pane can put its name on it; null for a box that is not one.
-function place(block, width, height) {
-    const at = Array.isArray(block) && box(...block);
-    if (!at) return null;
-    const { left, top, inset, inner } = space(width, height);
-    const [x0, x1] = [at[0], at[2]].map((v) => left + inset + Math.round((v / 100) * inner));
-    const [y0, y1] = [at[1], at[3]].map((v) => top + inset + Math.round((v / 100) * inner));
-    return [x0, y0, x1, y1];
-}
-
-// The die: rounded corners, a frame whose colour turns around the centre.
-function paintDie(px, width, left, top, side, frame) {
-    const half = side / 2;
-    const radius = side * 0.085;
-    const edge = Math.ceil(Math.max(radius, frame + 1));
-    for (let y = 0; y < side; y++) {
-        const row = (top + y) * width + left;
-        const whole = y < edge || y >= side - edge;
-        if (!whole) px.fill(DIE, row, row + side);
-        for (let x = 0; x < side; x++) {
-            if (!whole && x === edge) x = side - edge;
-            const dx = x + 0.5 - half;
-            const dy = y + 0.5 - half;
-            const corner = Math.hypot(Math.max(0, Math.abs(dx) - (half - radius)), Math.max(0, Math.abs(dy) - (half - radius)));
-            const depth = corner > 0 ? radius - corner : half - Math.max(Math.abs(dx), Math.abs(dy));
-            if (depth < -0.5) continue;
-            const lit = Math.round(clamp(Math.min(depth + 0.5, frame - depth + 0.5), 0, 1) * LEVELS);
-            if (!lit) {
-                px[row + x] = DIE;
-                continue;
-            }
-            const turn = turnOf(dx, dy);
-            px[row + x] = lit === LEVELS
-                ? GRADIENT + Math.floor(turn * HUES)
-                : SOFT + Math.floor(turn * SOFT_HUES) * (LEVELS - 1) + lit - 1;
-        }
-    }
-}
-
-function paint(scene, width, height, selected) {
+function paint(chip, width, height) {
     const px = new Uint8Array(width * height);
-    const { side, left, top, frame } = space(width, height);
-    paintDie(px, width, left, top, side, frame);
-
-    const fill = (x0, y0, x1, y1, color) => {
-        for (let y = y0; y < y1; y++) px.fill(color, y * width + x0, y * width + x1);
+    const { columns, rows, places, selected } = chip;
+    const cw = width / columns;
+    const ch = height / rows;
+    const thick = Math.max(2, Math.round(cw * 0.9)); // of the frame
+    // Cells to pixels. The frame is thinner than a cell is high, so what touches it reaches up to it.
+    const edge = (cell, count, each, all) => cell <= 1 ? thick : cell >= count - 1 ? all - thick : Math.round(cell * each);
+    const X = (c) => edge(c, columns, cw, width);
+    const Y = (r) => edge(r, rows, ch, height);
+    const tones = new Uint8Array(width * height);
+    for (let y = 0; y < height; y++)
+        for (let x = 0; x < width; x++)
+            tones[y * width + x] = Math.floor(turnOf((x + 0.5) / width - 0.5, (y + 0.5) / height - 0.5) * HUES) % HUES;
+    // Without a level the colour is white.
+    const fill = (x0, y0, x1, y1, level) => {
+        for (let y = Math.max(0, y0); y < Math.min(height, y1); y++)
+            for (let x = Math.max(0, x0); x < Math.min(width, x1); x++)
+                px[y * width + x] = level === undefined ? WHITE : FIRST + level * HUES + tones[y * width + x];
     };
-    // The four edges of a rectangle, solid or in dashes.
-    const ring = (x0, y0, x1, y1, thick, color, dash = Math.max(x1 - x0, y1 - y0)) => {
-        for (let x = x0; x < x1; x += 2 * dash) {
-            fill(x, y0, Math.min(x1, x + dash), y0 + thick, color);
-            fill(x, y1 - thick, Math.min(x1, x + dash), y1, color);
-        }
-        for (let y = y0; y < y1; y += 2 * dash) {
-            fill(x0, y, x0 + thick, Math.min(y1, y + dash), color);
-            fill(x1 - thick, y, x1, Math.min(y1, y + dash), color);
-        }
+    const ring = (x0, y0, x1, y1, t, level) => {
+        fill(x0, y0, x1, y0 + t, level);
+        fill(x0, y1 - t, x1, y1, level);
+        fill(x0, y0, x0 + t, y1, level);
+        fill(x1 - t, y0, x1, y1, level);
     };
+    ring(0, 0, width, height, thick - 1, 0);
 
-    const edge = Math.max(1, Math.round(side / 600));
-    const pad = edge + Math.max(1, Math.round(side / 120));
-    const thickest = Math.max(1, Math.round(side / 160));
-    // The top of a block stays empty: the pane writes its name and number there.
-    const head = Math.round(side * 0.06);
-    const blocks = Array.isArray(scene?.blocks) ? scene.blocks.slice(0, MAX_BLOCKS) : [];
-    for (const block of blocks) {
-        const at = place(block?.at, width, height);
-        if (!at) continue;
-        const [bx0, by0, bx1, by1] = at;
-        // Three looks: a count has a solid edge, unknown a lighter dashed one, and a closed agent is hatched.
-        const closed = Boolean(scene.note);
-        if (block.number === null && !closed) ring(bx0, by0, bx1, by1, edge, LINE, Math.max(2, Math.round(side / 90)));
-        else ring(bx0, by0, bx1, by1, edge, EDGE);
-        if (closed) {
-            const step = Math.max(6, Math.round(side / 50));
-            for (let y = by0 + head; y < by1 - pad; y++)
-                for (let x = bx0 + pad; x < bx1 - pad; x++) if ((x + y) % step < edge) px[y * width + x] = LINE;
-        }
-        const w = bx1 - bx0 - 2 * pad;
-        const h = by1 - by0 - head - pad;
-
-        const marks = w > 2 && h > 2 && Array.isArray(block.marks) ? block.marks.slice(0, MAX_MARKS) : [];
-        const last = []; // the latest mark that starts in each pixel column
-        for (const mark of marks) {
-            const m = mark && box(mark.x, mark.y, mark.w, mark.h);
-            if (!m) continue;
-            // Both edges are rounded, so that marks which do not meet stay apart.
-            const span = (from, to, room) => {
-                const start = Math.min(room - 1, Math.round((from / 100) * room));
-                return [start, Math.max(start + 1, Math.round((to / 100) * room))];
-            };
-            let [x0, x1] = span(m[0], m[2], w);
-            let [y0, y1] = span(m[1], m[3], h);
-            const flat = x1 - x0 >= y1 - y0;
-            // Hairlines: the short side stays near half the space between two marks
-            // of a scene (a sixtieth of the block), so black shows between them.
-            const thin = clamp(Math.round((flat ? h : w) * 0.008), 1, thickest);
-            if (flat) y1 = Math.min(y1, y0 + thin);
-            else x1 = Math.min(x1, x0 + thin);
-            const ox = bx0 + pad;
-            const oy = by0 + head;
-            // Where the pixels leave no gap, every other mark is darker, so they can still be counted.
-            const before = last[x0];
-            const dim = Boolean(before && !before.dim && y0 <= before.y1 && y1 >= before.y0);
-            last[x0] = { y0, y1, dim };
-            const color = (TONES[mark.tone] ?? LINE) + (dim ? DIM - LINE : 0);
-            if (!mark.broken) {
-                fill(ox + x0, oy + y0, ox + x1, oy + y1, color);
-                continue;
+    const k = UNIT / Math.max(width, height);
+    for (const place of places) {
+        const isDim = selected && place.key !== selected;
+        ring(X(place.x), Y(place.y), X(place.x + place.w), Y(place.y + place.h), 1, isDim ? 2 : 1);
+        for (const art of place.art) {
+            const [x0, y0, x1, y1] = [X(art.x), Y(art.y), X(art.x + art.w), Y(art.y + art.h)];
+            for (const [ax, ay, bx, by, w] of linesOf({ x: x0 * k, y: y0 * k, w: (x1 - x0) * k, h: (y1 - y0) * k }, art.kind)) {
+                const t = Math.max(1, Math.round(w / k));
+                const left = Math.max(x0, Math.round(Math.min(ax, bx) / k - (ax === bx ? t / 2 : 0)));
+                const top = Math.max(y0, Math.round(Math.min(ay, by) / k - (ay === by ? t / 2 : 0)));
+                fill(left, top, ax === bx ? left + t : Math.round(Math.max(ax, bx) / k),
+                    ay === by ? Math.min(y1, top + t) : Math.round(Math.max(ay, by) / k), isDim ? 2 : place.isLit ? LIT : w < 1 ? 1 : 0);
             }
-            // Broken: two pieces along the long side, with a gap between them.
-            const [start, end, room] = flat ? [x0, x1, w] : [y0, y1, h];
-            const length = Math.max(3, end - start);
-            const from = Math.min(start, room - length);
-            const gap = Math.max(1, Math.round(length / 5));
-            const half = (length - gap) >> 1;
-            for (const [a, b] of [[from, from + half], [from + half + gap, from + length]]) {
-                if (flat) fill(ox + a, oy + y0, ox + b, oy + y1, color);
-                else fill(ox + x0, oy + a, ox + x1, oy + b, color);
-            }
-        }
-
-        if (block.id === selected) {
-            const thick = Math.max(2, Math.round(side / 250));
-            const out = thick + Math.max(1, Math.round(side / 400));
-            ring(bx0 - out, by0 - out, bx1 + out, by1 + out, thick, WHITE);
         }
     }
+    const chosen = places.find((p) => p.key === selected);
+    if (chosen)
+        ring(X(chosen.x), Y(chosen.y), X(chosen.x + chosen.w), Y(chosen.y + chosen.h), Math.max(2, Math.round(width / 200)));
     return px;
 }
 
@@ -205,10 +99,10 @@ function chunk(type, data) {
     return out;
 }
 
-function png(scene, { width, height, selected } = {}) {
+function png(chip, { width, height } = {}) {
     const w = size(width);
     const h = size(height);
-    const px = paint(scene, w, h, selected);
+    const px = paint(chip, w, h);
     const header = Buffer.alloc(13);
     header.writeUInt32BE(w, 0);
     header.writeUInt32BE(h, 4);
@@ -219,10 +113,9 @@ function png(scene, { width, height, selected } = {}) {
         Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
         chunk("IHDR", header),
         chunk("PLTE", Buffer.from(PALETTE.flat())),
-        chunk("tRNS", Buffer.from([NONE])), // only colour 0 is clear
         chunk("IDAT", zlib.deflateSync(raw)),
         chunk("IEND", Buffer.alloc(0)),
     ]);
 }
 
-module.exports = { png, paint, place, PALETTE, hue, turnOf };
+module.exports = { png, paint, PALETTE, hue, turnOf };

@@ -1,16 +1,32 @@
 # metamorph
 
-See what your Claude Code agents did, understand it, then improve them.
+See where your Claude Code agents spent their time and tokens, and what failed.
 
 **Version 2 is in development and not published yet.** Version 1 stays on `main`.
 
-You need Node.js 18 or newer. There are no dependencies to install and nothing to build. macOS and Linux are supported; Windows is not. It reads Claude Code sessions only. The `/metamorph` pane needs Claude Code 2.1.337 or newer.
+You need Node.js 18.2 or newer. There are no dependencies to install and nothing to build. macOS and Linux are supported; Windows is not. It reads Claude Code sessions only. The `/metamorph` pane needs Claude Code 2.1.337 or newer.
 
 ## See what happened in a session
 
-**In this development version `trace` shows facts only: counts, times, tool names from a fixed list, and file and agent numbers. No text from the log is shown.** The rest of this section describes the full page, which the `main` branch has.
+metamorph shows one session, finished or running, in four views:
 
-Version 2 is not published yet, so this `git clone` will not work until it is. Then clone the branch and run `trace` from that folder:
+- **Agents:** a chip with one block for each agent, sized by its work time. Open one to see its tools, context, files, skills, errors and checks.
+- **Flame graph:** where the time or the tokens went. Wider means more.
+- **Timeline:** what happened when, and what ran at the same time.
+- **Steps:** what one agent did, in order, in plain words.
+
+In Claude Code, type `/metamorph` to open it for the running session. `/metamorph demo` shows a made-up session.
+
+Until version 2 is published, load it from your clone. If version 1 is installed, turn it off first, or it answers `/metamorph`:
+
+```bash
+claude plugin disable metamorph@<marketplace>
+claude --plugin-dir /path/to/metamorph
+```
+
+Loaded this way, the pane may use another data folder than version 1 did, so your saved `config.jsonc` (deny rules and `trace.names` too) may not reach it. When that folder has no settings, the pane's "i" says so. Then copy your `config.jsonc` into it: open the pane once, and look under `~/.claude/plugins/data/` for the folder it made.
+
+For the web page, run `trace`. Version 2 is not published yet, so this `git clone` will not work until it is:
 
 ```bash
 git clone -b v2 https://github.com/K3vin-h/metamorph.git && cd metamorph
@@ -25,31 +41,35 @@ ls -t ~/.claude/projects/*/*.jsonl | head -5
 
 The command starts a server on `127.0.0.1` (port 4870 by default) and prints a `Trace ready:` URL with a token that is new on each run. Open it. Ctrl+C stops the server and the link.
 
-The page lists every step in order (prompts, replies, tool calls, errors, denials, summaries), shows the input and result of the step you select, shows what was in the agent's context at that step, and suggests what could be improved. A running session is followed live.
-
 **From a laptop over SSH:** the command also prints `ssh -L 4870:127.0.0.1:4870 <this-machine>`. Run that on the laptop, with your SSH name for the machine, leave it open, and open the URL there.
 
-**The page shows full session content**, including prompts, file contents and command output, even when transcript privacy is `redacted`. Anyone with the URL can read it while the server runs.
-
-**Your deny rules.** A clone reads its own `config.jsonc`. If you have saved settings from version 1, point the command at them, or your own deny rules will not apply:
+**Your settings.** A clone reads its own `config.jsonc`. If you have saved settings from version 1, point the command at them, or your own rules will not apply:
 
 ```bash
 CLAUDE_PLUGIN_DATA=~/.claude/plugins/data/metamorph-metamorph node dist/index.js trace <session-id>
 ```
 
-More on the page, its labels and its limits: [docs/session-trace.md](docs/session-trace.md).
+## Facts only
 
-## What is coming
+The trace shows **no text from your logs**: no prompts, replies, commands, file paths or results. It shows numbers, times, fixed words such as "Ran the tests", program names from a fixed list, and file numbers such as "file 3".
 
-- Each agent of a session in the `/metamorph` pane (today it shows the main agent only).
-- Explanations of what was built and why.
-- Improvements for your agents, backed by what their runs show, that you approve or reject.
+It does show the **names of your own agents and skills**, taken from their file names. When a session's rules can't all be read, for example because its folder was deleted, your agents read "custom agent" and the "i" says why. To turn names off:
 
-None of these work yet. Today `/metamorph` opens a pane beside your chat with the running session's facts only (counts and times, no text from the log); `/metamorph demo` shows made-up data. Version 1's commands and session hooks are removed.
+```bash
+node dist/index.js config-set trace.names false
+```
 
-The plugin module (`hooks/register.tsx`) is checked by hand with `claude plugin validate .` and `claude plugin test .`, because the CI machines have no Claude Code.
+With a clone, put the same `CLAUDE_PLUGIN_DATA=…` in front as above.
+
+**To hide agents, projects or sessions**, list them under `trace.exclude` in `config.jsonc` ([how](docs/configuration.md#settings)). Their logs are not opened. The page still says how many agents are hidden. Your Claude Code deny rules are followed too.
+
+A wait for your permission counts inside the tool's time. Background time isn't counted.
+
+More on the views and how time is counted: [docs/session-trace.md](docs/session-trace.md).
 
 ## Kept from version 1
+
+Version 1's slash commands and session hooks are removed.
 
 Your settings and backups in the data folder (`~/.claude/plugins/data/metamorph-metamorph`) are still read. Older builds of version 1 could keep them elsewhere. If yours did, [bring them over](docs/plugin-runtime.md#data-left-in-an-older-versions-folder) **before you run any command below**, or your deny rules will not apply.
 
@@ -69,7 +89,7 @@ Run them from your project folder: that is how metamorph knows which project you
 ## Privacy and safety
 
 - **Local scripts.** Everything runs on your machine, with no telemetry and no network calls of its own. No model is called.
-- **Hiding secrets is best effort.** Some can get through onto the trace page. Your deny list (`read.denyGlobs` in `config.jsonc`) hides matching files, but not always: some commands (`cat .*`) and copies of a file slip through, and a session log can quote a file elsewhere.
+- **Facts only.** No log text reaches the page, the pane or the terminal ([what does](docs/privacy-model.md#what-leaves-the-process)).
 - **Nothing is edited without your approval.**
 
 Details: [privacy model](docs/privacy-model.md), [security review and known limits](docs/security-review.md), [reporting a vulnerability](SECURITY.md).
@@ -94,12 +114,14 @@ npm run lint       # syntax check
 npm run validate   # plugin manifest check
 ```
 
+The plugin module (`hooks/register.tsx`) is checked by hand with `claude plugin validate .` and `claude plugin test .`, because the CI machines have no Claude Code.
+
 ## Documentation
 
-- [Session Trace](docs/session-trace.md): the page, labels, suggestions, limits
+- [Session Trace](docs/session-trace.md): the four views, keys, how time is counted, limits
 - [Configuration](docs/configuration.md): settings, data files, commands
 - [Architecture](docs/architecture.md): structure and data flow
-- [Privacy model](docs/privacy-model.md): what is shown, hidden and withheld
+- [Privacy model](docs/privacy-model.md): what is shown and what is never shown
 - [Plugin runtime](docs/plugin-runtime.md): packaging and data persistence
 - [Security review](docs/security-review.md): threat model and controls
 - [Proposal contract](docs/proposal-contract.md): the patch format

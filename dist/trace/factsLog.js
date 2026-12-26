@@ -1,19 +1,31 @@
 "use strict";
-// One log folded into numbers, row by row. No log text outlives its row: paths, skill names and IDs that must be told
-// apart are kept as hashes.
-const path = require("path");
+// One log folded into numbers, row by row. No log text outlives its row: paths, commands and IDs that must be told apart
+// are kept as hashes. A skill keeps a name only when it is one from the name list.
 const { sha256 } = require("../security.js");
 const { openSession, linesOf, isUsable, isTooDeep, KNOWN_TYPES } = require("./readSession.js");
 const { textOf, SKILL_BODY, INTERRUPTED, LOCAL_OUTPUT, isErrorObject, pathsOf, callType,
     promptType } = require("./steps.js");
 const { blocksOf, isObject } = require("./requests.js");
-const { toolLabel, modelLabel, failedTitle, API_ERROR } = require("./factsCheck.js");
+const { toolLabel, modelLabel, SKILL_NAME } = require("./factsCheck.js");
 const { tokenize } = require("./shellFiles.js");
+const commands = require("./commands.js");
+const { match, wholeSkill } = require("./names.js");
 
 const EDITORS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 const MAX_COMMAND = 10000;
+// Far more than a real log holds; past it the log is not read in full, so that it can't fill the memory.
+const MAX_CALLS = 100000;
+// And of the files and checks of those calls: one command can name hundreds.
+const MAX_PARTS = 200000;
+// Of steps, of the rows that say who had the time, and of rows of any kind: millions of tiny ones would fill the memory.
+const MAX_STEPS = 200000;
+const MAX_ROWS = 500000;
 // How a command that ran and failed says so; 124 and up are a time limit, a command that can't run, or a signal.
 const EXIT_CODE = /^Exit code (?:[1-9]\d?|1[01]\d|12[0-3])(?!\d)/;
+// The start of an error from a command the shell did run, whatever ended it
+const COMMAND_RAN = /^(?:Exit code \d|Command timed out)/;
+// Broken off, or cancelled because a call beside it failed: the log doesn't say whether it had started.
+const MAY_HAVE_RUN = /^(?:\[Request interrupted by user for tool use\]$|(?:<tool_use_error>)?(?:Cancelled: parallel tool call|Sibling tool call errored))/;
 const SILENT = "(?: -s| --silent)*";
 // Silent options again after "run" only: two repeated groups side by side would take quadratic time.
 const PACKAGE = `(?:npm|pnpm|yarn|bun)${SILENT}(?: run${SILENT})?`;
@@ -45,7 +57,8 @@ const FORMS = [
     ["cargo (?:test|build|clippy)", "-q -v --quiet --verbose --release --workspace --all-targets --all-features --locked"],
     [`make${SILENT}(?: test| build)?`, "-s --silent"],
     ["ctest", "-V -VV -Q --verbose --quiet --output-on-failure"],
-    ["cmake --build [\\w./-]+", "-v --verbose"],
+    // The folder is no option: "cmake --build -n" names no folder.
+    ["cmake --build [\\w./][\\w./-]*", "-v --verbose"],
     ["docker build", "-q --quiet --no-cache --pull", true],
 ].map(([form, options, paths]) => ({ form: new RegExp(`^${form}(?= |$)`), options: new Set(options.split(" ")), paths }));
 // "@" first would name a file of more options (tsc, pytest).
@@ -102,11 +115,12 @@ function checksOf(command) {
     const isWhole = command.length <= MAX_COMMAND;
     // Another command beside it could end the shell or change what runs, so only "cd" and known checks may stand there.
     const isAllKnown = words.every((w, i) => w.length === 0 || segments[i].isKnown || /^cd(?: |$)/.test(segments[i].text));
+    // Found once: asked for every segment, a long chain of commands would take quadratic time.
+    const other = ops.findIndex((op) => op !== "&&" && op !== ";" && op !== "\n");
+    const lastLoose = ops.findLastIndex((op) => op !== "&&");
     return segments.flatMap((segment, i) => CHECKS.filter(([, pattern]) => pattern.test(segment.text)).map(([kind]) => ({
         kind,
-        passes: isWhole && isAllKnown && segment.isKnown
-            && ops.slice(0, i).every((op) => op === "&&" || op === ";" || op === "\n")
-            && ops.slice(i).every((op) => op === "&&"),
+        passes: isWhole && isAllKnown && segment.isKnown && (other === -1 || other >= i) && lastLoose < i,
         // Only alone: a "cd", a redirect or a time limit can fail without the check having run.
         fails: isWhole && segment.isKnown && ops.length === 0 && !segment.isTimed && !isRedirected,
     })));
@@ -123,7 +137,6 @@ function timeOf(value) {
     const year = new Date(ms).getUTCFullYear();
     return year >= 2020 && year <= 2100 ? ms : null;
 }
-const isoOf = (ms) => ms === null ? null : new Date(ms).toISOString();
 
 const count = (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null;
 
@@ -138,103 +151,182 @@ function usageOf(usage) {
 // A logged ID as it is kept, or null when the value is none.
 const keyOf = (id) => typeof id === "string" && id ? sha256(id) : null;
 
-// A plugin skill is called "plugin:name" and announced by its folder name.
-const skillKey = (name) => sha256(name.slice(name.lastIndexOf(":") + 1));
+function lineCount(text) {
+    let lines = 0;
+    for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1))
+        lines += 1;
+    return text === "" || text.endsWith("\n") ? lines : lines + 1;
+}
 
-// The step rules of steps.js, without any text in the result.
-function folder(isMain) {
-    const log = { steps: [], tools: new Map(), skills: new Set(), files: new Map(), errors: [], checks: [],
-        requests: new Set(), callIds: new Map(), children: new Map(), model: null, first: null, last: null };
-    const calls = new Map();
-    const usedIds = new Map(); // id -> the hashed uuid of the row that made the call
+// How many lines a result says it added, removed and read; null when it says nothing. No file is opened for them.
+function linesChanged(result) {
+    if (!isObject(result))
+        return null;
+    let added = null;
+    let removed = null;
+    if (result.type === "create" && typeof result.content === "string") {
+        added = lineCount(result.content);
+        removed = 0;
+    }
+    else if (Array.isArray(result.structuredPatch)) {
+        added = 0;
+        removed = 0;
+        for (const hunk of result.structuredPatch) {
+            for (const line of Array.isArray(hunk?.lines) ? hunk.lines : []) {
+                added += typeof line === "string" && line.startsWith("+") ? 1 : 0;
+                removed += typeof line === "string" && line.startsWith("-") ? 1 : 0;
+            }
+        }
+    }
+    const read = count(result.file?.numLines);
+    return added === null && read === null ? null : { added, removed, read };
+}
+
+// The origins of a row that a person, or the program they wrote, sent.
+const PERSONS = new Set(["human", "sdk"]);
+const FINISHED = new Set(["end_turn", "stop_sequence"]);
+
+// The request that a request was joined into, itself when it wasn't. The way there is shortened for the next one.
+function finalRequest(request) {
+    let last = request;
+    while (last?.into)
+        last = last.into;
+    while (request !== last) {
+        const next = request.into;
+        request.into = last;
+        request = next;
+    }
+    return last;
+}
+
+// The step rules of the trace contract, without any text in the result. moments and calls are what time.js asks for;
+// they point at their steps, which get their numbers only when the whole log is read.
+function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
+    const log = { steps: [], moments: [], calls: [], requests: new Set(), spawns: new Map(), children: new Map(),
+        runs: new Set(), model: null, first: null, started: null, firstQueued: null, parts: 0, isOver: false, ids: new Set() };
+    const open = new Map(); // id -> the call a result with that id answers
+    const usedIds = log.ids;
+    const seenRows = new Set();
     const requestsByName = new Map(); // message.id, requestRef or requestId -> the request it names
-    const failedResults = new Set(); // hashed uuid and call id of the failed results already counted
-    const add = (row, type, tool = null, failed = false) => {
-        const step = { n: log.steps.length, type, time: isoOf(timeOf(row.timestamp)), tool, failed };
+    let rows = 0;
+    let lastAt = -Infinity; // a step without a time stands behind the step before it
+    let time = null; // of the row being read
+    let isQueued = false; // the row being read is an attachment
+    let isAfterFinished = false; // no reply since the last one that finished
+    const add = (type) => {
+        lastAt = time ?? lastAt;
+        const step = { n: 0, type, time, at: lastAt, made: log.steps.length, call: null, skill: null, request: null,
+            isDropped: false, isQueued };
         log.steps.push(step);
         return step;
     };
-    const commit = (files) => {
-        for (const file of files) {
-            const key = `${file.action} ${file.hash}`;
-            if (log.files.get(key)?.label !== "logged")
-                log.files.set(key, file);
-        }
+    const moment = (kind, block = 0, extra = {}) => {
+        // Queued notices and prompts don't change it: an agent that has finished stays so until it replies.
+        if (kind === "reply" || kind === "result")
+            isAfterFinished = extra.finishes === true;
+        if (time !== null)
+            log.moments.push({ kind, at: time, order: [rows, block], step: null, request: null, finishes: false, isQueued,
+                ...extra });
     };
-    const onCall = (row, block) => {
-        const name = typeof block.name === "string" ? block.name : "";
-        const label = toolLabel(name);
-        const type = callType(name);
-        const step = add(row, type, label);
-        const id = keyOf(block.id);
-        // The same row twice is one call. It stays a step, as in steps.js.
-        const uuid = keyOf(row.uuid);
-        if (uuid && usedIds.get(id) === uuid)
+    const skillStep = (step, logged) => {
+        const name = match(names.skills, logged);
+        // The whole logged name tells two skills apart; a name from the list is its own identity.
+        step.skill = { name: name ?? SKILL_NAME, id: name ?? keyOf(logged) ?? "" };
+    };
+    const onCall = (row, block, index, request) => {
+        if (log.calls.length >= MAX_CALLS || log.parts >= MAX_PARTS) {
+            log.isOver = true;
             return;
-        const tool = log.tools.get(label) ?? { name: label, calls: 0, errors: 0, denials: 0 };
-        log.tools.set(label, tool);
-        tool.calls += 1;
+        }
+        const name = typeof block.name === "string" ? block.name : "";
         const input = isObject(block.input) ? block.input : {};
-        const action = EDITORS.has(name) ? "edited" : "read";
-        const files = pathsOf(name, input, row.cwd).map((f) => ({ hash: sha256(f.path), action, label: f.label }));
+        const step = add(callType(name));
+        step.request = request;
         const isForeground = input.run_in_background !== true;
-        const checks = (name === "Bash" ? checksOf(input.command) : []).map(({ kind, passes, fails }) =>
-            ({ n: step.n, kind, ok: null, passes: passes && isForeground, fails: fails && isForeground, denied: false }));
-        log.checks.push(...checks);
+        const call = { step, tool: toolLabel(name), order: [rows, index], request, result: null, done: false,
+            outcome: "unknown", background: !isForeground, agentKey: null, lines: null,
+            files: [], checks: [], command: null, program: null };
+        step.call = call;
+        log.calls.push(call);
+        if (step.type === "skill")
+            skillStep(step, input.skill);
+        const action = EDITORS.has(name) ? "edited" : "read";
+        const files = new Map(pathsOf(name, input, row.cwd).map((f) => [sha256(f.path), f.label]));
+        call.files = [...files].map(([hash, label]) => ({ hash, action, label }));
+        if (name === "Bash") {
+            // The words for a command that worked, and for one that failed or whose end nobody knows. The second holds
+            // until a result says which it is.
+            call.words = [commands.commandOf(input.command, false), commands.commandOf(input.command, true)];
+            Object.assign(call, call.words[1]);
+            // Hashed once for the call: once for each check of a long command would take quadratic time.
+            const text = typeof input.command === "string" ? input.command.trim() : "";
+            const hash = sha256(JSON.stringify([row.cwd, text]));
+            call.checks = checksOf(input.command).map(({ kind, passes, fails }) => ({ kind, ok: null,
+                same: `${kind} ${hash}`, passes: passes && isForeground, fails: fails && isForeground }));
+        }
+        log.parts += call.files.length + call.checks.length;
+        const id = keyOf(block.id);
         // An id used twice can't say which call a later result belongs to.
         if (id === null || usedIds.has(id)) {
-            calls.delete(id);
+            open.delete(id);
             return;
         }
-        usedIds.set(id, uuid);
-        if (type === "subagent")
-            log.callIds.set(id, log.callIds.size);
-        calls.set(id, { step, tool, files, checks, done: false,
-            skill: name === "Skill" && typeof input.skill === "string" ? skillKey(input.skill) : null });
+        usedIds.add(id);
+        open.set(id, call);
+        if (step.type === "subagent")
+            log.spawns.set(id, call);
     };
-    const finish = (row, block) => {
-        const id = keyOf(block.tool_use_id);
-        const call = calls.get(id);
+    const finish = (row, block, index) => {
+        const call = open.get(keyOf(block.tool_use_id));
         const denied = Boolean(row.toolDenialKind);
         const failed = !denied && Boolean(block.is_error || isErrorObject(block.content));
-        const label = call?.tool.name ?? null;
-        if (denied || failed) {
-            const step = add(row, denied ? "denial" : "error", label, true);
-            // The same row twice is one error.
-            const uuid = keyOf(row.uuid);
-            if (failed && !call?.done && !(uuid && failedResults.has(`${uuid} ${id}`)))
-                log.errors.push({ n: step.n, title: failedTitle(label ?? toolLabel()) });
-            if (failed && uuid)
-                failedResults.add(`${uuid} ${id}`);
-        }
-        const agentId = keyOf(row.toolUseResult?.agentId);
-        if (agentId && id && !log.children.has(agentId))
-            log.children.set(agentId, id);
-        if (!call || call.done)
+        // An agent that handed in its report has finished: what comes next, it waited for.
+        moment("result", index, { finishes: call?.tool === "SubagentHandback" && !denied && !failed });
+        const agentKey = keyOf(row.toolUseResult?.agentId);
+        // Only a call that starts agents shows whose an agent is; a message to one names it too.
+        if (agentKey && call?.step.type === "subagent" && !log.children.has(agentKey))
+            log.children.set(agentKey, call);
+        if (!call)
+            return;
+        call.agentKey ??= agentKey;
+        // A workflow's agents are in a folder named after its run.
+        const run = call.tool === "Workflow" && keyOf(row.toolUseResult?.runId);
+        if (run)
+            log.runs.add(run);
+        if (call.done)
             return;
         call.done = true;
-        call.step.failed = denied || failed;
-        call.tool.errors += failed ? 1 : 0;
-        call.tool.denials += denied ? 1 : 0;
+        if (time !== null)
+            call.result = { at: time, order: [rows, index] };
+        const toBackground = Boolean(row.toolUseResult?.backgroundTaskId);
         // Moved to the background or interrupted: the command had not finished.
-        const isUnfinished = Boolean(row.toolUseResult?.backgroundTaskId || row.toolUseResult?.interrupted);
+        const isUnfinished = toBackground || Boolean(row.toolUseResult?.interrupted);
+        call.background = !denied && !failed && (call.background || toBackground);
+        call.outcome = denied ? "denied" : failed ? "failed" : call.background || isUnfinished ? "unknown" : "ok";
+        // Refused, blocked by a hook or broken off before the shell started: it did nothing.
+        const isUnclear = !denied && failed && !isUnfinished && MAY_HAVE_RUN.test(textOf(block.content));
+        const didRun = !denied && (!failed || isUnfinished || isUnclear || COMMAND_RAN.test(textOf(block.content)));
+        if (call.words) {
+            Object.assign(call, didRun ? call.words[call.outcome === "ok" ? 0 : 1] : { command: commands.NOT_RUN, program: null });
+            if (isUnclear)
+                Object.assign(call, { command: commands.NO_MATCH, program: null });
+        }
         // A cancelled, refused or hook-blocked call is an error too, but no command ran.
         const hasExitCode = block.is_error === true && EXIT_CODE.test(textOf(block.content));
-        for (const check of call.checks) {
-            check.denied = denied;
+        for (const check of call.checks)
             check.ok = isUnfinished ? null : !failed && check.passes ? true : hasExitCode && check.fails ? false : null;
-        }
-        if (denied || failed)
-            return;
-        commit(call.files);
-        if (call.skill)
-            log.skills.add(call.skill);
+        if (!didRun)
+            call.checks = [];
+        if (call.outcome === "ok")
+            call.lines = linesChanged(row.toolUseResult);
     };
     // Not every row of a request carries all its names, so a later row can show that two entries are one. A shared
     // requestRef or requestId never joins two message.ids.
     const requestOf = (id, refs) => {
-        let request = requestsByName.get(id);
-        for (const other of refs.map((ref) => requestsByName.get(ref))) {
+        const named = (name) => finalRequest(requestsByName.get(name));
+        let request = named(id);
+        for (const ref of refs) {
+            const other = named(ref);
             if (!other || other === request)
                 continue;
             if (!request) {
@@ -242,56 +334,76 @@ function folder(isMain) {
                     request = other;
             }
             else if (!other.id && log.requests.delete(other)) {
-                request.usage ??= other.usage;
-                for (const name of other.names) {
-                    requestsByName.set(name, request);
-                    request.names.push(name);
+                if (other.usageRow > request.usageRow) {
+                    request.usage = other.usage;
+                    request.usageRow = other.usageRow;
                 }
+                // One request, one reply step: the earlier one stays. Its names follow it through "into".
+                other.into = request;
+                const [kept, dropped] = [request.step, other.step].sort((a, b) => a.made - b.made);
+                request.step = kept;
+                dropped.isDropped = true;
             }
         }
-        request ??= { id: null, usage: null, names: [] };
+        request ??= { id: null, usage: null, usageRow: 0, step: null, into: null }; // usageRow: where the usage stands
         request.id ??= id;
         log.requests.add(request);
         for (const name of [id, ...refs]) {
-            if (name && !requestsByName.has(name)) {
+            if (name && !requestsByName.has(name))
                 requestsByName.set(name, request);
-                request.names.push(name);
-            }
         }
         return request;
     };
     const onAssistant = (row) => {
-        if (row.isApiErrorMessage === true) {
-            log.errors.push({ n: add(row, "error", null, true).n, title: API_ERROR });
-            return;
-        }
         const { message } = row;
+        const isApiError = row.isApiErrorMessage === true;
+        let request = null;
+        let step;
+        if (isApiError)
+            step = add("error");
         // A "<synthetic>" reply is written by Claude Code itself, without a request.
-        if (message.model !== "<synthetic>") {
-            const id = keyOf(message.id);
-            const request = requestOf(id, [keyOf(row.requestRef), keyOf(row.requestId)].filter(Boolean));
+        else if (message.model === "<synthetic>")
+            step = add("reply");
+        else {
+            request = requestOf(keyOf(message.id), [keyOf(row.requestRef), keyOf(row.requestId)].filter(Boolean));
+            if (!request.step) {
+                request.step = add("reply");
+                request.step.request = request;
+            }
             // Rows of one request repeat its usage; the last one that can be read counts.
-            request.usage = usageOf(message.usage) ?? request.usage;
+            const usage = usageOf(message.usage);
+            if (usage) {
+                request.usage = usage;
+                request.usageRow = rows;
+            }
+            step = request.step;
             log.model = modelLabel(message.model);
         }
-        for (const block of blocksOf(message.content)) {
-            if (block.type === "text") {
-                if (typeof block.text === "string" && block.text.trim())
-                    add(row, "reply");
-            }
-            else if (block.type === "tool_use" || block.type === "server_tool_use")
-                onCall(row, block);
-            else if (block.tool_use_id !== undefined)
-                finish(row, block);
-        }
+        // time.js tells requests apart by this value, so a row without one gets its own.
+        const owner = request ?? {};
+        moment("reply", 0, { step, request: owner, finishes: FINISHED.has(message.stop_reason) });
+        if (isApiError)
+            return;
+        blocksOf(message.content).forEach((block, i) => {
+            if (block.type === "tool_use" || block.type === "server_tool_use")
+                onCall(row, block, i, owner);
+            else if (block.type !== "text" && block.tool_use_id !== undefined)
+                finish(row, block, i);
+        });
+    };
+    // A prompt below main comes from another agent, so the gap before it is not a wait for the user.
+    const asked = (type) => {
+        add(type);
+        moment(isMain && type === "prompt" ? "prompt" : "notice");
     };
     const onUser = (row) => {
-        if (row.isCompactSummary)
+        if (row.isCompactSummary) {
+            moment("other");
             return;
+        }
         const blocks = blocksOf(row.message.content);
-        const results = blocks.filter((b) => b.type === "tool_result");
-        if (results.length > 0) {
-            results.forEach((b) => finish(row, b));
+        if (blocks.some((b) => b.type === "tool_result")) {
+            blocks.forEach((b, i) => b.type === "tool_result" && finish(row, b, i));
             return;
         }
         if (blocks.some((b) => b.type === "text" && typeof b.text !== "string"))
@@ -300,19 +412,27 @@ function folder(isMain) {
         const body = text.match(SKILL_BODY);
         // A body tied to a Skill call belongs to that step. One without a call came from a slash command.
         if (body) {
-            if (!row.sourceToolUseID) {
-                add(row, "skill");
-                log.skills.add(skillKey(path.basename(body[1].trim())));
-            }
+            if (!row.sourceToolUseID)
+                skillStep(add("skill"), wholeSkill(body[1].trim()));
             return;
         }
-        const isNotice = text.startsWith(INTERRUPTED) || LOCAL_OUTPUT.test(text);
-        // The caveat line alone is bookkeeping.
-        if (isNotice && row.isMeta && text.includes("<local-command-caveat>"))
+        if (text.startsWith(INTERRUPTED)) {
+            add("notice");
+            moment("cut");
             return;
-        const type = isNotice ? "notice" : promptType(row);
+        }
+        if (LOCAL_OUTPUT.test(text)) {
+            // The caveat line alone is bookkeeping.
+            if (!(row.isMeta && text.includes("<local-command-caveat>")))
+                add("notice");
+            return;
+        }
+        // A row that says it is not from a person is from another agent or a task. Below main, such a row may say nothing
+        // about itself: then it is one when it follows a finished reply.
+        const type = row.origin?.kind && !PERSONS.has(row.origin.kind) ? "notice"
+            : promptType(row) ?? (!isMain && isAfterFinished ? "notice" : null);
         if (type && text.trim())
-            add(row, type);
+            asked(type);
     };
     const onAttachment = (row) => {
         const a = row.attachment;
@@ -320,15 +440,27 @@ function folder(isMain) {
             return;
         const kind = a.origin?.kind;
         const human = kind ? kind === "human" : a.humanTurn !== false && a.commandMode !== "task-notification";
-        add(row, human ? "prompt" : "notice");
+        asked(human ? "prompt" : "notice");
     };
     const onRow = (row) => {
         if (isMain && row.isSidechain)
             return;
-        const time = timeOf(row.timestamp);
+        log.isOver ||= log.steps.length >= MAX_STEPS || log.moments.length >= MAX_STEPS || rows >= MAX_ROWS;
+        if (log.isOver)
+            return;
+        const uuid = keyOf(row.uuid);
+        if (uuid && seenRows.has(uuid))
+            return;
+        seenRows.add(uuid);
+        rows += 1;
+        time = timeOf(row.timestamp);
+        isQueued = row.type === "attachment";
         if (time !== null) {
-            log.first = Math.min(log.first ?? time, time);
-            log.last = Math.max(log.last ?? time, time);
+            // An attachment's time counts apart: see dropEarlier.
+            const key = isQueued ? "firstQueued" : "first";
+            log[key] = Math.min(log[key] ?? time, time);
+            if (row.type === "user" || row.type === "assistant")
+                log.started = Math.min(log.started ?? time, time);
         }
         if (row.type === "assistant")
             onAssistant(row);
@@ -337,14 +469,33 @@ function folder(isMain) {
         else if (row.type === "attachment")
             onAttachment(row);
         else if (row.type === "system" && row.subtype === "compact_boundary")
-            add(row, "summary");
+            add("summary");
     };
     return { log, onRow };
 }
 
+// A new agent's log can begin with messages queued hours before it existed. They are its parent's: an attachment from
+// before the first user or assistant row makes no step, no moment and no start.
+function dropEarlier(log) {
+    if (log.started === null) {
+        const times = [log.first, log.firstQueued].filter((t) => t !== null);
+        log.first = times.length > 0 ? Math.min(...times) : null;
+        return;
+    }
+    const isEarlier = (isQueued, time) => isQueued && time !== null && time < log.started;
+    log.moments = log.moments.filter((m) => !isEarlier(m.isQueued, m.at));
+    log.steps = log.steps.filter((s) => !isEarlier(s.isQueued, s.time));
+    // A step without a time stands behind the step before it, which may be another one now.
+    let at = -Infinity;
+    for (const step of log.steps) {
+        at = step.time ?? at;
+        step.at = at;
+    }
+}
+
 // null when the log can't be read; broken counts its damaged lines. isRecent: it may still be being written.
-async function readLog(file, { isMain = false, isRecent = false } = {}) {
-    const { log, onRow } = folder(isMain);
+async function readLog(file, { isMain = false, isRecent = false, names } = {}) {
+    const { log, onRow } = folder(isMain, names);
     let broken = 0;
     let isLastBroken = false;
     try {
@@ -378,9 +529,10 @@ async function readLog(file, { isMain = false, isRecent = false } = {}) {
     catch {
         return null;
     }
+    dropEarlier(log);
     // A last line without its end is still being written. After a line's end comes one more, empty, which resets this.
     log.broken = broken - (isRecent && isLastBroken ? 1 : 0);
     return log;
 }
 
-module.exports = { readLog, checksOf, keyOf };
+module.exports = { readLog, checksOf, keyOf, finalRequest };

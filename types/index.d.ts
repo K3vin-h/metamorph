@@ -1,36 +1,81 @@
-// What the pane prototype keeps in $.state.
-export type Label = {
-  id: string;
-  name: string;
-  // A real session's numbers come as the chip writes them, such as "1.2k" or "unknown".
-  number: number | string;
-  sentence: string;
-  // Where it starts over the characters, and over the picture.
-  col: number;
-  row: number;
-  picture: { col: number; row: number };
+export type Want = {
+  view: "agents" | "flame" | "timeline" | "steps";
+  /** null is the whole session. */
+  agent: string | null;
+  part: string;
+  step: number;
+  measure: "time" | "tokens";
+  only: "" | "failed";
+  at: number;
 };
 
-export type Frame = { png: string; cells: string };
+export type Tone = "name" | "value" | "bad" | "dim" | "gray" | "white";
 
-// One run of dist/chip/demo.js (one selection) or dist/chip/session.js (every block's), or why it failed.
-export type Drawing =
-  | (Frame & { labels: Label[]; frames?: never; status?: never; notices?: never; error?: never })
-  | { frames: Record<string, Frame>; labels: Label[]; status: string; notices: string[]; png?: never; cells?: never; error?: never }
-  | { error: string; png?: never; cells?: never; frames?: never; labels?: never; status?: never; notices?: never };
+export type PaneRow = {
+  key: string;
+  label: string;
+  text: string;
+  end: string;
+  bar: number | null;
+  tone: "plain" | "bad";
+  go: Want | null;
+  detail: string[];
+  /** The turn that starts here. */
+  head?: string;
+};
+
+export type Chip = {
+  columns: number;
+  rows: number;
+  /** base64, one of the two, without text. */
+  png?: string;
+  cells?: string;
+  /** Some block's art is drawn brighter, for a new step of its agent. */
+  isLit: boolean;
+  words: { key?: string; text: string; col: number; row: number; tone: Tone; isBold: boolean }[];
+  blocks: { key: string; label: string; col: number; row: number; w: number; h: number; go: Want }[];
+};
+
+export type Answer = {
+  revision: number;
+  running: boolean;
+  ticking: boolean;
+  head: string;
+  status: string;
+  state: Want;
+  gone: string;
+  title: string;
+  sub: string;
+  nums: { value: string; label: string }[];
+  rows: PaneRow[];
+  more: { at: number; shown: number; total: number } | null;
+  note: string;
+  back: Want | null;
+  up: Want | null;
+  down: Want | null;
+  chip: Chip | null;
+  lines: { text: string; tone: Tone }[][] | null;
+  notices: string[];
+  /** Steps only: the All / Failed switch has something to show. */
+  hasFailed: boolean;
+  /** Which settings file the program found, the smaller the better. Not sent for made-up data. */
+  settings?: number;
+};
+
+/** What one size of the pane shows. `wish` is what was asked for, `session` whose facts these are. */
+export type Shown = { session: string; wish: string } & ({ answer: Answer; error?: undefined } | { error: string; answer?: undefined });
 
 export type View = {
-  // The running session's facts, or the made-up data of /metamorph demo.
   source: "session" | "demo";
-  mode: "picture" | "chars";
-  layout: 1 | 2 | 3;
-  block: string;
-  // Raised by "r" and /metamorph, so that an older read is never shown.
-  reads: number
-  drawings: Record<string, Drawing>;
-  // The command to paste, when New terminal could not open one.
+  mode: "chars" | "picture";
+  want: Want;
+  /** Counts the wishes: an older drawing is never shown again without a run. */
+  turn: number;
+  keys: boolean;
+  /** The notices behind the small "i" are shown. */
+  info: boolean;
+  shown: Record<string, Shown>;
   command: string;
-  // Whether that command reached the clipboard.
   copied: boolean;
 };
 

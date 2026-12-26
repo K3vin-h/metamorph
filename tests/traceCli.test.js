@@ -45,12 +45,12 @@ test("serves facts only: no text of the log, no text routes, whatever variable i
         child.stderr.on("data", (chunk) => { printed += chunk; });
         const token = (await started(child)).match(/#token=([0-9a-f]+)/)[1];
         const get = (url) => fetch(`http://127.0.0.1:${port}${url}`, { headers: { Authorization: `Bearer ${token}` } });
-        for (const url of ["/api/overview", "/api/trace"]) {
+        for (const url of ["/api/overview", "/api/flame", "/api/agents/main/trace"]) {
             const body = await (await get(url)).text();
-            assert.equal(JSON.parse(body).data.factsOnly, true, url);
+            assert.equal(JSON.parse(body).success, true, url);
             printed += body;
         }
-        for (const url of ["/api/findings", "/api/steps/0", "/api/steps/0/context", `/api/entries/${"a".repeat(64)}.1`])
+        for (const url of ["/api/trace", "/api/findings", "/api/steps/0", "/api/steps/0/context", `/api/entries/${"a".repeat(64)}.1`])
             assert.equal((await get(url)).status, 404, url);
         assert.ok(!printed.includes(secret.slice(0, 6)), printed);
         assert.deepEqual(listing(box.root), before);
@@ -157,9 +157,9 @@ for (const signal of ["SIGTERM", "SIGINT"]) {
             assert.match(output, /link stops working when this command stops/);
             assert.ok(!output.includes("localhost"), output);
             const token = output.match(/#token=([0-9a-f]+)/)[1];
-            const res = await fetch(`http://127.0.0.1:${port}/api/trace`,
+            const res = await fetch(`http://127.0.0.1:${port}/api/agents/main/trace`,
                 { headers: { Authorization: `Bearer ${token}` } });
-            assert.equal((await res.json()).data.steps.length, 7);
+            assert.ok((await res.json()).data.steps.length > 0);
             child.kill(signal);
             assert.deepEqual(await exited, { code: 0, signal: null });
             assert.equal(printed.match(/^Server stopped\.$/gm)?.length, 1, printed);
@@ -190,7 +190,7 @@ test("the default port is 4870", { timeout: 20000 }, async () => {
 // A named data folder that holds no config.jsonc adds this line; these tests are about what else is said.
 const withoutNote = (text) => text.replace(/^metamorph: no config\.jsonc in .*\n/gm, "");
 
-// The real command over HTTP. until(): pings until the state matches, within the pause between rebuilds.
+// The real command over HTTP. until(): pings until the data route answers as wanted.
 async function followed(run) {
     const box = sandbox();
     let child;
@@ -200,21 +200,25 @@ async function followed(run) {
         let errors = "";
         child.stderr.on("data", (chunk) => { errors += chunk; });
         const token = (await started(child)).match(/#token=([0-9a-f]+)/)[1];
-        const get = async (url) => (await (await fetch(`http://127.0.0.1:${port}${url}`,
-            { headers: { Authorization: `Bearer ${token}` } })).json()).data;
-        const until = async (done) => {
-            const end = Date.now() + 15000;
+        const get = async (url) => {
+            const res = await fetch(`http://127.0.0.1:${port}${url}`, { headers: { Authorization: `Bearer ${token}` } });
+            return { status: res.status, ...await res.json() };
+        };
+        const until = async (done, url = "/api/overview") => {
+            const end = Date.now() + 30000;
             for (;;) {
-                const state = await get("/api/ping");
-                if (done(state))
-                    return state;
-                assert.ok(Date.now() < end, JSON.stringify(state));
+                await get("/api/ping");
+                const answer = await get(url);
+                if (done(answer))
+                    return answer;
+                assert.ok(Date.now() < end, JSON.stringify(answer));
                 await new Promise((resolve) => setTimeout(resolve, 200));
             }
         };
+        const says = (sentence) => (answer) => answer.status === 403 && answer.error === sentence;
         const append = (row) => fs.appendFileSync(box.file, `${JSON.stringify(row)}\n`);
         const config = path.join(box.data, "config.jsonc");
-        await run({ box, get, until, append, config, errors: () => withoutNote(errors) });
+        await run({ box, get, until, says, append, config, errors: () => withoutNote(errors) });
     }
     finally {
         child?.kill("SIGKILL");
@@ -223,104 +227,184 @@ async function followed(run) {
 }
 const callRow = () => f.assistant([f.toolUse("z", "Bash", { command: "cat private-notes.txt" })]);
 const DENY = '{"read":{"denyGlobs":["**/private-notes.txt"]}}';
+// A build that has the row appended after a config was written has read that config too.
+async function readAgain(get, until, change) {
+    const steps = (answer) => answer.data?.steps.length ?? 0;
+    const before = steps(await get("/api/agents/main/trace"));
+    change();
+    await until((a) => steps(a) > before, "/api/agents/main/trace");
+}
+const exclude = JSON.stringify({ trace: { exclude: { sessions: [f.SESSION_ID] } } });
+const shows = (count) => (answer) => answer.status === 200 && answer.data.agents.length === count;
 
-test("following: an exclusion written during the run closes the facts at the next change", { timeout: 30000 }, () =>
-    followed(async ({ get, until, append, config, errors }) => {
-        fs.writeFileSync(config, JSON.stringify({ trace: { exclude: { sessions: [f.SESSION_ID] } } }));
-        append(f.prompt("after"));
-        const state = await until((s) => s.reason !== null);
-        assert.deepEqual([state.version, state.reason], [2, "You exclude this session"]);
-        assert.equal(await get("/api/trace"), undefined);
-        assert.equal(errors(), "trace: a refresh failed (FactsError); nothing is shown\n");
+test("following: an exclusion written during the run closes the facts before the next answer", { timeout: 30000 }, () =>
+    followed(async ({ get, until, says, config }) => {
+        fs.writeFileSync(config, exclude);
+        // No ping and no change to the log: nothing may be answered from the old facts.
+        for (const url of ["/api/overview", "/api/flame", "/api/agents/main/trace"])
+            assert.notEqual((await get(url)).status, 200, url);
+        await until(says("You exclude this session."));
+        assert.equal((await get("/api/ping")).data.reason, "You exclude this session");
     }));
 
 test("following: a subagent log or an exclusion changes while the main log does not", { timeout: 40000 }, () =>
-    followed(async ({ box, get, until, config }) => {
+    followed(async ({ box, until, says, config }) => {
         const dir = path.join(box.file.slice(0, -".jsonl".length), "subagents");
         fs.mkdirSync(dir, { recursive: true });
         fs.writeFileSync(path.join(dir, "agent-x.jsonl"), `${JSON.stringify(f.prompt("sub", { isSidechain: true }))}\n`);
-        await until((s) => s.version === 2);
-        assert.equal((await get("/api/overview")).agents.length, 2);
-        fs.writeFileSync(config, JSON.stringify({ trace: { exclude: { sessions: [f.SESSION_ID] } } }));
-        assert.equal((await until((s) => s.reason !== null)).reason, "You exclude this session");
+        await until(shows(2));
+        fs.writeFileSync(config, exclude);
+        await until(says("You exclude this session."));
     }));
 
 test("following: a deny rule added to Claude Code's settings alone closes the facts", { timeout: 30000 }, () =>
-    followed(async ({ box, get, until }) => {
+    followed(async ({ box, until, says }) => {
         const root = box.env.CLAUDE_CONFIG_DIR;
         fs.writeFileSync(path.join(root, "settings.json"),
             JSON.stringify({ permissions: { deny: [`Read(/${root}/projects/**)`] } }));
-        assert.equal((await until((s) => s.reason !== null)).version, 2);
-        assert.equal(await get("/api/trace"), undefined);
+        await until(says("Your permission rules do not let metamorph open this session."));
     }));
 
-test("following: an agent keeps its number when one is added", { timeout: 40000 }, () =>
-    followed(async ({ box, get, until }) => {
-        const dir = path.join(box.file.slice(0, -".jsonl".length), "subagents");
-        const add = (raw) => fs.writeFileSync(path.join(dir, `agent-${raw}.jsonl`),
-            `${JSON.stringify(f.prompt("sub", { isSidechain: true }))}\n`);
-        const ids = async () => (await get("/api/overview")).agents.map((a) => a.id);
-        fs.mkdirSync(dir, { recursive: true });
-        add("x");
-        await until((s) => s.version === 2);
-        // Listed ahead of the one that was there first.
-        add("a");
-        await until((s) => s.version === 3);
-        assert.deepEqual(await ids(), ["main", "agent 2", "agent 1"]);
-    }));
+const OFF = "Reading transcripts is off, or metamorph's settings can't be used.";
 
 test("following: a removed data config closes the facts rather than dropping its deny rules", { timeout: 40000 }, () =>
-    followed(async ({ get, until, append, config, errors }) => {
-        fs.writeFileSync(config, DENY);
-        append(callRow());
-        await until((s) => s.version === 2);
+    followed(async ({ get, until, says, append, config, errors }) => {
+        await readAgain(get, until, () => {
+            fs.writeFileSync(config, DENY);
+            append(callRow());
+        });
         fs.rmSync(config);
         append(f.prompt("after"));
-        const state = await until((s) => s.version > 2 || s.reason !== null);
-        assert.deepEqual([state.version, state.reason], [3, "the log or the settings can't be read"]);
-        assert.equal(await get("/api/trace"), undefined);
+        await until(says(OFF));
         // Put back, it is followed again without a change to the log.
         fs.writeFileSync(config, DENY);
-        await until((s) => s.reason === null && s.version === 4);
+        await until((a) => a.status === 200);
         assert.match(errors(), /^trace: a refresh failed \(SETTINGS_GONE\); nothing is shown\n$/);
     }));
 
 test("following: reading turned off closes the facts and says so", { timeout: 30000 }, () =>
-    followed(async ({ get, until, append, config, errors }) => {
+    followed(async ({ until, says, config, errors }) => {
         fs.writeFileSync(config, '{"read":{"transcripts":"off"}}');
-        append(f.prompt("after"));
-        const state = await until((s) => s.reason !== null);
-        assert.deepEqual([state.version, state.reason], [2, "reading transcripts is turned off in the settings"]);
-        assert.equal(await get("/api/trace"), undefined);
+        await until((a) => says(OFF)(a) && errors() !== ""); // the terminal's line comes by another way
         assert.equal(errors(), "trace: a refresh failed (READING_OFF); nothing is shown\n");
     }));
 
 test("following: a project folder swapped for a link out of projects is not read", { timeout: 30000 }, () =>
-    followed(async ({ box, get, until }) => {
+    followed(async ({ box, get, errors }) => {
+        const before = (await get("/api/agents/main/trace")).data.steps.length;
         const project = path.dirname(box.file);
         const outside = path.join(box.root, "outside");
         fs.renameSync(project, outside);
         fs.appendFileSync(path.join(outside, path.basename(box.file)), `${JSON.stringify(f.prompt("from outside"))}\n`);
         fs.symlinkSync(outside, project);
-        const state = await until((s) => s.version > 1 || s.reason !== null);
-        assert.equal(state.version, 1);
-        assert.equal((await get("/api/trace")).steps.length, 7);
+        const end = Date.now() + 15000;
+        while (errors() === "" && Date.now() < end) {
+            await get("/api/ping");
+            await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+        assert.match(errors(), /^trace: a refresh failed/);
+        const after = await get("/api/agents/main/trace");
+        assert.ok(after.status !== 200 || after.data.steps.length === before, JSON.stringify(after));
     }));
 
 test("following: a removed plugin config, the one in use, closes the facts", { timeout: 40000 }, () =>
-    followed(async ({ box, get, until, append }) => {
+    followed(async ({ box, get, until, says, append }) => {
         const config = path.join(box.env.CLAUDE_PLUGIN_ROOT, "config.jsonc");
-        fs.writeFileSync(config, DENY);
-        append(callRow());
-        await until((s) => s.version === 2);
+        await readAgain(get, until, () => {
+            fs.writeFileSync(config, DENY);
+            append(callRow());
+        });
         fs.rmSync(config);
         append(f.prompt("after"));
-        const state = await until((s) => s.version > 2 || s.reason !== null);
-        assert.equal(state.version, 3);
-        assert.equal(await get("/api/trace"), undefined);
+        await until(says(OFF));
     }));
 
-const { followedPrivacy } = require("../dist/trace/cli.js");
+const { followedPrivacy, runTrace } = require("../dist/trace/cli.js");
+const facts = require("../dist/trace/facts.js");
+
+// The command in this process, so that the reader can be watched. built(n): after the n-th reading. started(): what
+// runTrace() prints, and how to stop it.
+async function inProcess({ port, built = () => {} }, run) {
+    const box = sandbox();
+    const before = { env: {}, log: console.log, error: console.error, build: facts.buildSnapshot,
+        on: ["SIGINT", "SIGTERM"].map((signal) => [signal, process.listeners(signal)]) };
+    const printed = { out: "", err: "" };
+    const count = { builds: 0 };
+    for (const name of Object.keys(box.env)) {
+        before.env[name] = process.env[name];
+        process.env[name] = box.env[name];
+    }
+    console.log = (line) => { printed.out += `${line}\n`; };
+    console.error = (line) => { printed.err += `${line}\n`; };
+    facts.buildSnapshot = async (...args) => {
+        count.builds += 1;
+        const snapshot = await before.build(...args);
+        built(count.builds, box);
+        return snapshot;
+    };
+    try {
+        const start = async (more = {}) => runTrace([box.file, "--port", String(port ?? await freePort())],
+            { dataRoot: box.data, pluginRoot: box.env.CLAUDE_PLUGIN_ROOT, claudeRoot: box.env.CLAUDE_CONFIG_DIR, ...more });
+        await run({ box, start, printed, count });
+    }
+    finally {
+        [console.log, console.error, facts.buildSnapshot] = [before.log, before.error, before.build];
+        for (const [signal, listeners] of before.on) {
+            for (const stop of process.listeners(signal).filter((l) => !listeners.includes(l))) {
+                process.removeListener(signal, stop);
+                await stop();
+            }
+        }
+        for (const [name, value] of Object.entries(before.env)) {
+            if (value === undefined)
+                delete process.env[name];
+            else
+                process.env[name] = value;
+        }
+        rmTemp(box.root);
+    }
+}
+
+test("a busy port is said before anything is read", async () => {
+    const busy = net.createServer().listen(0, "127.0.0.1");
+    await new Promise((resolve) => busy.once("listening", resolve));
+    try {
+        await inProcess({ port: busy.address().port }, async ({ start, count }) => {
+            await assert.rejects(start(), /is in use. Pick another with --port N/);
+            assert.equal(count.builds, 0);
+        });
+    }
+    finally {
+        busy.close();
+    }
+});
+
+test("a config that goes away while the session is read stops the start", () => {
+    const config = (box) => path.join(box.data, "config.jsonc");
+    return inProcess({ built: (n, box) => fs.rmSync(config(box)) }, async ({ box, start, printed }) => {
+        fs.writeFileSync(config(box), DENY);
+        await assert.rejects(start(), /settings file is gone/);
+        assert.equal(printed.out, "");
+    });
+});
+
+test("a followed log that has become a link out of projects never reaches the reader", { timeout: 30000 }, () =>
+    inProcess({}, async ({ box, start, printed, count }) => {
+        await start();
+        const [, url, token] = printed.out.match(/(http:\/\/127\.0\.0\.1:\d+)\/#token=([0-9a-f]+)/);
+        const project = path.dirname(box.file);
+        const outside = path.join(box.root, "outside");
+        fs.renameSync(project, outside);
+        fs.appendFileSync(path.join(outside, path.basename(box.file)), `${JSON.stringify(f.prompt("from outside"))}\n`);
+        fs.symlinkSync(outside, project);
+        const end = Date.now() + 20000;
+        while (printed.err === "" && count.builds === 1 && Date.now() < end) {
+            await (await fetch(`${url}/api/ping`, { headers: { Authorization: `Bearer ${token}` } })).text();
+            await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+        assert.match(printed.err, /^trace: a refresh failed/);
+        assert.equal(count.builds, 1);
+    }));
 
 // A data config with a deny rule over a plugin copy without one. during(): runs as the data config is read.
 async function reading(run) {

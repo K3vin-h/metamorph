@@ -2,9 +2,7 @@
 
 The threats a tool like metamorph must guard against, and exactly how it defends against each. metamorph reads your session logs and files and can edit some of your files, so it has to be careful. Every risky action passes through several independent checks, and it can never write a file without your approval.
 
-A security review is warranted because metamorph (1) reads logs that may contain secrets, (2) can write to your agent and skill files (and restore a `CLAUDE.md` that version 1 changed), and (3) with `trace`, serves full session content to a browser. Anything that reads sensitive data or writes files deserves scrutiny.
-
-In this development version `trace` shows facts only, no text from the log; what is said about it below is about the full page on the `main` branch.
+A security review is warranted because metamorph (1) reads logs that may contain secrets, (2) can write to your agent and skill files (and restore a `CLAUDE.md` that version 1 changed), and (3) with `trace`, serves facts about a session to a browser. Anything that reads sensitive data or writes files deserves scrutiny.
 
 ## Threats and controls
 
@@ -24,9 +22,11 @@ In this development version `trace` shows facts only, no text from the log; what
 | Silent or permanent changes you didn't want | Suggest-only approval + automatic backups | `improver.js`, `writer.js`, `rollback.js` |
 | Another account on the machine reading a trace | Loopback-only server; random token per run for all session data, compared in constant time; GET only | `trace/server.js` |
 | DNS rebinding against the trace server | Host header must name `localhost` or `127.0.0.1` (any port) | `trace/server.js` |
-| Hostile log content in the trace page | Inserted as text only; CSP allows only the page's own files; `no-store`, `nosniff` | `trace/server.js`, `trace/public/` |
+| Hostile log content in the trace page | No log text is sent: every string must be a fixed word or a name from disk, and every number whole. CSP allows only the page's own files; `no-store`, `nosniff` | `trace/factsCheck.js`, `trace/server.js` |
 | `trace` opening a file that is not a session log | `confinePath` limited to `projects` in Claude Code's folder; `.jsonl` regular files only | `trace/findSession.js` |
-| Secrets or credential files shown by `trace` | Scrub before cutting; withhold a secret split across parts; built-in and configured deny lists; withhold on failure | `trace/sensitive.js`, `trace/privacy.js` |
+| Secrets shown by `trace` | No text is shown; a command becomes fixed words and a program name from a fixed table | `trace/facts.js`, `trace/commands.js`, `trace/factsCheck.js` |
+| Showing what you hid | Excluded and denied logs are not opened; limits and names are checked again before every answer, and held facts are dropped when they change | `trace/limits.js`, `trace/facts.js#stillAllowed`, `trace/live.js` |
+| A name taken from a log | Names come from file and folder names on disk; a log's value only selects one | `trace/names.js` |
 | Oversized or damaged logs | Files over 200 MB or lines over 50 MB refused; bad rows skipped and counted | `trace/readSession.js` |
 
 The organizing principle is **defense-in-depth**: a write passes not one check but several — path safety **and** permission **and** content validity, in that order. If any check fails, the write is refused.
@@ -60,7 +60,7 @@ Then the writer asks Claude Code's own rules, with the project root (or the curr
 
 Rollback is the one exception: it may restore a `CLAUDE.md` that version 1 changed, from its backup, unless a deny rule covers it.
 
-Glob matching itself is hardened: `**/` compiles to an unambiguous linear-time regex (no catastrophic backtracking), Windows backslash separators are normalized to slashes before matching so deny rules hold on every platform, and glob lists are capped (100 entries, 256 chars each) so a pathological config can't stall permission checks.
+Glob matching itself is hardened: `**/` compiles to an unambiguous linear-time regex (no catastrophic backtracking), Windows backslash separators are normalized to slashes before matching so deny rules hold on every platform, and glob lists are capped (100 entries, 256 chars each) so a pathological config can't stall permission checks. A deny-read pattern may name an absolute path (`/...`) or one below your home folder (`~/...`); see [Deny-read globs](privacy-model.md#deny-read-globs) for how patterns are read and what they do not cover.
 
 ## Control 3 — config safety (`setConfigValue`)
 
@@ -90,7 +90,7 @@ A write to an agent or skill may change the body and these frontmatter keys: `de
 
 The strongest protection isn't a single check — it's the shape of the whole system:
 
-- **Trace never writes files at all.**
+- **`trace` never writes files.** The pane saves only the session's deny and ask rules about files, in the data folder.
 - **Improve only writes after approval.** `"mode": "suggest"` is force-locked in code (`mergeWithDefaults` always resets it to `"suggest"`), so it can't be turned off.
 - A suggestion is only a *proposal* in a folder. Your real files aren't touched.
 - `improve-approve` is the **only** path to a write. Rejecting deletes the proposal.
@@ -134,9 +134,11 @@ These are deliberate or accepted gaps. Do not rely on metamorph beyond them.
 - An organization's `policyHelper` or macOS profile stops every write, because its rules can't be read.
 - A forged backup record with a correct checksum is believed.
 - A forged `analysis.json` can still choose which allowed editable file is targeted. The diff header always shows the real file, and the write checks still apply.
-- `trace` does not yet apply Claude Code's own permission rules or `trace.exclude`.
+- A hidden agent still shows as a number, as the step in its parent that started it, and as the parent's wait ([privacy-model.md](privacy-model.md#hidden-agents)).
 - `hook-errors.log` rotation is best-effort; concurrent runs can interleave or lose a trim.
-- `trace` redaction is best-effort. Prose passwords, unquoted code-like values, some tool-specific options, `cat .*`, `rg --heading` without line numbers, and renamed or linked copies of denied files can get through. It also hides some harmless text. See [privacy-model.md](privacy-model.md#scrubbing).
-- Anyone who has the printed URL can read the trace while the server runs.
-- `trace` shows what the logs hold. Changes made after a request left your machine are unknown, most of the agent's thinking is not logged, and rewound conversations are not detected.
-- The session log format is undocumented; unfamiliar rows are shown or counted as unknown.
+- The trace shows numbers and times as they are, so a log written to hide something in its token counts or times could do so.
+- A name of your own agent or skill can show a client or project. Turn names off (`trace.names`) or exclude the agent.
+- The text filter (`trace/safeText.js`) has not passed its attack test. Nothing uses it.
+- Anyone who has the printed URL can read the facts while the server runs.
+- `trace` shows what the logs hold. Rewound conversations are not detected.
+- The session log format is undocumented; unfamiliar rows are left out or counted as unknown.

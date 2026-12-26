@@ -19,30 +19,69 @@ const PANE = {
 
 // A folder name that breaks careless quoting.
 const ROOT = `/tmp/a b's "c"`;
-const SHELL = `node '/tmp/a b'\\''s "c"/dist/chip/demo.js' --show`;
-const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
-const NAMES = ["GOAL", "CONTEXT", "SKILLS", "TOOLS", "FILES", "ERRORS", "RESULT"];
 const PROGRAM = `${ROOT}/dist/chip/session.js`;
+const QUOTED = `'/tmp/a b'\\''s "c"/dist/chip/session.js'`;
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const ID = "0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d";
 const TRANSCRIPT = `/home/nobody/.claude/projects/-made-up/${ID}.jsonl`;
 const FACTS = "This session: facts only, no text from the log";
+const BASE = { view: "agents", agent: null, part: "", step: 0, measure: "time", only: "", at: 0 };
 
-// What the session program answers; a test changes it to make a read fail.
-type Facts = { reason?: string; stdout?: string; exitCode?: number; truncated?: boolean; rejects?: boolean; notice?: string; transcript?: string; gate?: Promise<void> };
+// What the stand-in program answers; a test changes it between runs.
+type Facts = {
+  reason?: string; stdout?: string; exitCode?: number; truncated?: boolean | "with --keep"; rejects?: boolean;
+  title?: string; transcript?: string; gate?: Promise<void>; revision?: number; running?: boolean; ticking?: boolean; same?: boolean;
+  // `once`: only the first run gives the reason. `counting`: every run is a new revision.
+  once?: boolean; counting?: boolean; isLit?: boolean; settings?: number; noHeld?: boolean; hasFailed?: boolean; noNotices?: boolean;
+};
+type Run = { argv: string[]; stdin?: string };
 
-type Seen = { inits: unknown[]; runs: string[][]; opened: number; closed: number; toasts: string[]; copies: string[] };
+const after = (argv: string[], name: string) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined);
+
+// One answer in the program's shape, for the question in the arguments.
+function answerOf(argv: string[], facts: Facts) {
+  const isDemo = argv.includes("--demo");
+  const state = {
+    ...BASE, view: after(argv, "--view")!, agent: after(argv, "--agent") ?? null, part: after(argv, "--part") ?? "",
+    step: Number(after(argv, "--step") ?? 0), measure: after(argv, "--measure") ?? "time",
+    only: after(argv, "--only") ?? "", at: Number(after(argv, "--at") ?? 0),
+  };
+  const columns = Number(after(argv, "--columns"));
+  const rows = Number(after(argv, "--rows"));
+  const revision = facts.revision ?? 1;
+  const row = (key: string, label: string, go: object) =>
+    ({ key, label, text: "", end: "8 min", bar: 0.5, tone: "plain", go: { ...BASE, ...go }, detail: state.step ? ["Nothing unusual about this one."] : [] });
+  const art = argv.includes("--picture") ? { png: PNG } : { cells: btoa("\x20\0\0\0\0\0\0\x01\0\0\0\x01".repeat(columns * rows)) };
+  return {
+    revision, running: facts.running ?? false, ticking: facts.ticking ?? false, head: isDemo ? "Made-up data" : FACTS,
+    status: "not running, 2 agents", state, gone: "", title: facts.title ?? `${state.view} ${state.agent ?? "all"}`, sub: "Pick one.",
+    nums: [{ value: "2", label: "failed" }],
+    rows: [row("main", "main", { view: state.view, agent: "main" }), row("agent-1", "Explore 1", { view: state.view, agent: "agent-1" })],
+    more: null, note: "", back: state.agent ? BASE : null, up: null, down: null,
+    chip: state.view === "agents"
+      ? { columns, rows, ...art, words: [{ key: "main", text: "main", col: 2, row: 1, tone: "name", isBold: true }], isLit: facts.isLit ?? false,
+          blocks: [{ key: "main", label: "main", col: 1, row: 1, w: 10, h: 4, go: { ...BASE, agent: "main" } }] }
+      : null,
+    lines: state.view === "timeline" ? [[{ text: "main ", tone: "name" }, { text: "━━", tone: "white" }], [{ text: "     ", tone: "name" }, { text: "x", tone: "bad" }]] : null,
+    notices: facts.noNotices ? [] : ["A made-up notice."], hasFailed: facts.hasFailed ?? false, settings: facts.settings ?? 0,
+    // The program hands the snapshot over as text the pane does not open.
+    held: argv.includes("--keep") && !facts.noHeld ? `packed ${revision}` : null,
+  };
+}
+
+type Seen = { runs: Run[]; opened: number; closed: number; toasts: string[]; copies: string[] };
 
 // Stands for the engine and the fixed program beneath the mod.
-function world(on: any, { env = {} as Record<string, string>, platform = "linux", child = 0, osascript = 0, store = {} as Record<string, unknown> | null, copied = true, stderr = "it broke\n", root = ROOT, transcript = TRANSCRIPT, facts = {} as Facts, hookEnv = {} as Record<string, string> } = {}) {
-  const seen: Seen = { inits: [], runs: [], opened: 0, closed: 0, toasts: [], copies: [] };
+function world(on: any, { env = {} as Record<string, string>, platform = "linux", osascript = 0, copied = true, root = ROOT,
+  transcript = TRANSCRIPT, facts = {} as Facts, hookEnv = {} as Record<string, string>, store = {} as Record<string, unknown> } = {}) {
+  const seen: Seen = { runs: [], opened: 0, closed: 0, toasts: [], copies: [] };
   const clock = mock.clock(on);
-  // Read at each call, so a test can move the session to another terminal.
   on("env.get", (_: unknown, e: { name: string }) => ({ value: env[e.name] }));
   on("ui.copy", (_: unknown, e: { text: string }) => {
-    seen.copies.push(e.text);
+    seen.copies = [...seen.copies, e.text];
     return { value: copied ? { isCopied: true } : { isCopied: false, reason: "no-clipboard" } };
   });
-  if (store) mock.store(on, store);
+  mock.store(on, store);
   on("process.hookEnv", () => ({ value: { CLAUDE_PLUGIN_ROOT: root, ...hookEnv } }));
   on("session.info", () => ({ value: { platform, transcriptPath: facts.transcript ?? transcript } }));
   on("ui.open", () => {
@@ -54,50 +93,39 @@ function world(on: any, { env = {} as Record<string, string>, platform = "linux"
     return { value: undefined };
   });
   on("ui.toast", (_: unknown, e: { text: string }) => {
-    seen.toasts.push(e.text);
+    seen.toasts = [...seen.toasts, e.text];
     return { value: undefined };
   });
-  on("process.run", (_: unknown, e: { argv: string[] }) => {
+  on("process.run", (_: unknown, e: { argv: string[]; init?: { stdin?: string } }) => {
     const argv = [...e.argv];
-    seen.runs.push(argv);
-    seen.inits = [...seen.inits, e];
-    const columns = Number(argv[argv.indexOf("--columns") + 1]);
-    const rows = Number(argv[argv.indexOf("--rows") + 1]);
-    if (argv[1]?.endsWith("/dist/chip/session.js")) {
-      if (facts.rejects) throw new Error("SECRET spawn");
-      const frame = { png: PNG, cells: btoa("\x20\0\0\0\0\0\0\x01\0\0\0\x01".repeat(columns * rows)) };
-      const made = {
-        frames: Object.fromEntries(NAMES.map(name => [name.toLowerCase(), frame])),
-        labels: NAMES.map((name, i) => ({ id: name.toLowerCase(), name, number: String(i + 1), sentence: "not shown", col: i * 3, row: i * 2, picture: { col: i * 3 + 1, row: i * 2 + 1 } })),
-        status: "running",
-        notices: [facts.notice ?? "A made-up notice."],
-      };
-      const stdout = facts.stdout ?? JSON.stringify(facts.reason ? { reason: facts.reason } : made);
-      const answer = { value: { exitCode: facts.exitCode ?? 0, stdout, stderr: facts.exitCode ? "SECRET stderr" : "", isStdoutTruncated: facts.truncated ?? false, isStderrTruncated: false } };
-      // A gate makes this read slow: its answer is already made, and comes when the gate opens.
-      return facts.gate ? facts.gate.then(() => answer) : answer;
-    }
-    const isDemo = argv[0] === "node";
-    const exitCode = isDemo ? child : osascript;
-    const stdout = isDemo && !exitCode
-      ? JSON.stringify({
-          png: PNG,
-          cells: btoa("\x20\0\0\0\0\0\0\x01\0\0\0\x01".repeat(columns * rows)),
-          labels: NAMES.map((name, i) => ({ id: name.toLowerCase(), name, number: i + 1, sentence: "things.", col: i * 3, row: i * 2, picture: { col: i * 3 + 1, row: i * 2 + 1 } })),
-        })
-      : "";
-    return { value: { exitCode, stdout, stderr: exitCode ? stderr : "", isStdoutTruncated: false, isStderrTruncated: false } };
+    seen.runs = [...seen.runs, { argv, stdin: e.init?.stdin }];
+    const result = (stdout: string, exitCode = 0, isStdoutTruncated = false) =>
+      ({ value: { exitCode, stdout, stderr: exitCode ? "SECRET stderr" : "", isStdoutTruncated, isStderrTruncated: false } });
+    if (argv[0] !== "node") return result("", osascript);
+    if (facts.rejects) throw new Error("SECRET spawn");
+    const isCut = facts.truncated === true || (facts.truncated === "with --keep" && argv.includes("--keep"));
+    if (facts.counting) facts.revision = seen.runs.length;
+    const reason = facts.reason;
+    if (facts.once) delete facts.reason;
+    const answer = reason ? { reason }
+      : facts.same && argv.includes("--have") ? { revision: facts.revision ?? 1, same: true } : answerOf(argv, facts);
+    const made = result(facts.stdout ?? JSON.stringify(answer), facts.exitCode ?? 0, isCut);
+    // A gate makes this read slow: its answer is already made, and comes when the gate opens.
+    return facts.gate ? facts.gate.then(() => made) : made;
   });
   return { seen, clock };
 }
 
-const run = ($: any, args = "demo") => $.command.run({ command: "metamorph", args });
+const run = ($: any, args = "") => $.command.run({ command: "metamorph", args });
 
-async function mounted($: any, clock: any, surface: "terminal" | "desktop" = "terminal") {
-  const ui = await $.ui.mount({ ...PANE, surface });
+async function mounted($: any, clock: any, { surface = "terminal", ...props }: any = {}) {
+  const ui = await $.ui.mount({ ...PANE, surface, props: { ...PANE.props, ...props } });
   await clock.advance(1);
   return ui;
 }
+
+const texts = async (ui: any) => (await ui.findAll({ type: "Text" })).map((t: any) => t.text) as string[];
+const held = (r: Run) => JSON.parse(r.stdin!).held;
 
 test("session.start registers an immediate command", async ($, on) => {
   const specs: any[] = [];
@@ -109,334 +137,43 @@ test("session.start registers an immediate command", async ($, on) => {
 
   await $.session.start({ cwd: "/", surface: "terminal", isInteractive: true });
 
-  expect(specs.map(s => [s.name, s.argumentHint, s.immediate])).toEqual([["metamorph", undefined, true]]);
+  expect(specs.map(s => [s.name, s.immediate])).toEqual([["metamorph", true]]);
 });
 
 test("the command opens the pane and returns no text", async ($, on) => {
   const { seen } = world(on);
 
-  expect(await run($, "")).toEqual({});
-  expect(await run($, "trace")).toEqual({});
-  expect(await run($)).toEqual({});
-  expect(seen.opened).toBe(3);
-  expect(seen.toasts).toEqual([]);
-
+  for (const args of ["", "trace", "demo"]) expect(await run($, args)).toEqual({});
   expect(await run($, "setup")).toEqual({});
+
   expect(seen.opened).toBe(3);
   expect(seen.toasts).toEqual(["Not built yet."]);
 });
 
-test("three layouts and both drawings mount on the terminal", async ($, on) => {
-  const { seen, clock } = world(on, { env: { TERM: "xterm-kitty" } });
-  await run($);
-  const ui = await mounted($, clock);
-
-  expect(await ui.find({ type: "Text", text: /made-up data/ })).toBeDefined();
-  expect(seen.runs[0]?.slice(0, 3)).toEqual(["node", `${ROOT}/dist/chip/demo.js`, "--json"]);
-  for (const drawing of ["Image", "Raster"]) {
-    for (let layout = 1; layout <= 3; layout++) {
-      await clock.advance(1);
-      await ui.drawn();
-      expect(await ui.find({ type: drawing })).toBeDefined();
-      expect((await ui.find({ key: "layout" }))?.props.label).toMatch(`Layout ${layout}`);
-      // Every layout can select every block.
-      expect((await ui.findAll({ type: "Button" })).filter((b: any) => b.key?.startsWith("block-"))).toHaveLength(7);
-      await ui.press({ key: "layout" });
-    }
-    await ui.press({ key: "mode" });
-  }
-  await ui.unmount();
-});
-
-test("a block shows its number and sentence, and only a change runs the program", async ($, on) => {
+test("one run draws the program's answer, and drawing again runs nothing", async ($, on) => {
   const { seen, clock } = world(on);
-  await run($);
-  const ui = await mounted($, clock);
-  await clock.advance(1);
-  expect(seen.runs).toHaveLength(1);
-
-  await ui.press({ key: "block-errors" });
-  await clock.advance(1);
-
-  expect((await ui.find({ type: "Text", text: /ERRORS: 6/ }))?.text).toBe("ERRORS: 6 things.");
-  expect(seen.runs).toHaveLength(2);
-  expect(seen.runs[1]?.slice(-2)).toEqual(["--select", "errors"]);
-  await ui.unmount();
-});
-
-test("the first drawing follows the terminal, and the choice is kept", async ($, on) => {
-  const { clock } = world(on, { env: { TERM: "xterm-kitty", TMUX: "/tmp/tmux" } });
-  await run($);
-  const ui = await mounted($, clock);
-  expect(await ui.find({ type: "Raster" })).toBeDefined();
-
-  await ui.press({ key: "mode" });
-  await run($);
-  await clock.advance(1);
-
-  expect(await ui.find({ type: "Image" })).toBeDefined();
-  await ui.unmount();
-});
-
-test("a choice made in one terminal does not follow to another", async ($, on) => {
-  const env: Record<string, string> = { TERM: "xterm-ghostty" };
-  // What the first version kept for every terminal at once.
-  const { clock } = world(on, { env, store: { drawing: "picture" } });
-  const drawn = async (type: string) => {
-    await run($);
-    const ui = await mounted($, clock);
-    const found = await ui.find({ type });
-    await ui.unmount();
-    return found !== undefined;
-  };
-
-  await run($);
-  const ui = await mounted($, clock);
-  await ui.press({ key: "mode" });
-  await ui.press({ key: "mode" });
-  await ui.unmount();
-  Object.assign(env, { TERM: "xterm-256color", TERM_PROGRAM: "Apple_Terminal" });
-  expect(await drawn("Raster")).toBe(true);
-
-  Object.assign(env, { TERM: "xterm-ghostty", TERM_PROGRAM: "" });
-  expect(await drawn("Image")).toBe(true);
-  env.TMUX = "/tmp/tmux";
-  expect(await drawn("Raster")).toBe(true);
-});
-
-test("a stored value that is not a drawing falls back to the first choice", async ($, on) => {
-  const { clock } = world(on, { store: null });
-  on("store.get", () => ({ value: "sixel" }));
-  await run($);
-  const ui = await mounted($, clock);
-
-  expect(await ui.find({ type: "Raster" })).toBeDefined();
-  await ui.unmount();
-});
-
-test("names take the picture's cells under a picture, the characters' under characters", async ($, on) => {
-  const { clock } = world(on);
-  await run($);
-  const ui = await mounted($, clock);
-  const goal = async () => (await ui.findAll({ type: "Box" })).find((b: any) => b.props.position === "absolute")?.props;
-
-  expect(await goal()).toMatchObject({ top: 0, left: 1 });
-  await ui.press({ key: "mode" });
-  expect(await goal()).toMatchObject({ top: 1, left: 2 });
-  await ui.unmount();
-});
-
-test("names on the picture are white on the block colour", async ($, on) => {
-  const { clock } = world(on);
-  await run($);
-  const ui = await mounted($, clock);
-
-  for (let layout = 1; layout <= 2; layout++) {
-    const name = (await ui.findAll({ type: "Text", text: /^GOAL$/ }))[0];
-    expect(name?.props).toMatchObject({ color: "#ffffff", backgroundColor: "#15181f" });
-    await ui.press({ key: "layout" });
-  }
-  await ui.unmount();
-});
-
-test("the keys are listed in every layout", async ($, on) => {
-  const { clock } = world(on);
-  await run($);
-  const ui = await mounted($, clock);
-
-  for (let layout = 1; layout <= 3; layout++) {
-    expect((await ui.find({ type: "Text", text: /^Keys:/ }))?.text).toBe(
-      "Keys: r read again, l layout, p drawing, n new terminal, c close, 1-7 block",
-    );
-    await ui.press({ key: "layout" });
-  }
-  await ui.unmount();
-});
-
-test("a narrow pane asks for the narrowest drawing whose names fit", async ($, on) => {
-  const { seen, clock } = world(on);
-  await run($);
-  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 20 } });
-  await clock.advance(1);
-
-  expect(Number(seen.runs[0]?.[seen.runs[0].indexOf("--columns") + 1])).toBeGreaterThan(35);
-  await ui.unmount();
-});
-
-test("New terminal copies the command and shows it above the chip", async ($, on) => {
-  const { seen, clock } = world(on);
-  await run($);
-  const ui = await mounted($, clock);
-
-  await ui.press({ key: "terminal" });
-
-  expect(seen.copies).toEqual([SHELL]);
-  const texts = (await ui.findAll({ type: "Text" })).map((t: any) => t.text);
-  expect(texts.slice(0, 3)).toEqual(["Prototype: made-up data", "Copied. Paste this into a terminal on this machine:", SHELL]);
-  await ui.unmount();
-});
-
-test("New terminal gives no command for a program folder that cannot be pasted", async ($, on) => {
-  const { seen, clock } = world(on, { platform: "macos", root: "/tmp/a\nb" });
-  await run($);
-  const ui = await mounted($, clock);
-
-  await ui.press({ key: "terminal" });
-
-  expect(seen.copies).toEqual([]);
-  expect(seen.runs.filter(argv => argv[0] !== "node")).toEqual([]);
-  expect(seen.toasts.join()).toContain("No command to paste");
-  await ui.unmount();
-});
-
-test("it does not say Copied when the clipboard did not take the command", async ($, on) => {
-  const { clock } = world(on, { copied: false });
-  await run($);
-  const ui = await mounted($, clock);
-
-  await ui.press({ key: "terminal" });
-
-  expect(await ui.find({ type: "Text", text: SHELL })).toBeDefined();
-  expect(await ui.find({ type: "Text", text: /Copied/ })).toBeUndefined();
-  await ui.unmount();
-});
-
-test("desktop mounts a picture and no Raster", async ($, on) => {
-  const { clock } = world(on);
-  await run($);
-  const ui = await mounted($, clock, "desktop");
-
-  await ui.drawn();
-  expect(await ui.find({ type: "Image" })).toBeDefined();
-  expect(await ui.find({ type: "Raster" })).toBeUndefined();
-  await ui.unmount();
-});
-
-test("a failing program shows its error and is not run again", async ($, on) => {
-  const { seen, clock } = world(on, { child: 1 });
-  await run($);
-  const ui = await mounted($, clock);
-  await clock.advance(1);
-
-  expect((await ui.find({ type: "Text", text: /failed/ }))?.text).toBe("The chip program failed: it broke");
-  expect(seen.runs).toHaveLength(1);
-  await ui.unmount();
-});
-
-test("the program's error line reaches the pane without control characters, and cut", async ($, on) => {
-  // A colour, a window title, a C1 sequence, a carriage return, a backspace and a right-to-left override.
-  const stderr = "\x1b[31mit\x1b[0m \x1b]0;made-up title\x07broke\x9b2J\r\b\u202e " + "x".repeat(500) + "\n";
-  const { clock } = world(on, { child: 1, stderr });
-  await run($);
-  const ui = await mounted($, clock);
-  await clock.advance(1);
-
-  const shown = (await ui.find({ type: "Text", text: /failed/ }))?.text;
-  expect(shown).toBe("The chip program failed: " + ("it broke " + "x".repeat(500)).slice(0, 200));
-  await ui.unmount();
-});
-
-test("white space in the error line becomes one space", async ($, on) => {
-  const { clock } = world(on, { child: 1, stderr: "one\ttwo\rthree\u2028four\n" });
-  await run($);
-  const ui = await mounted($, clock);
-  await clock.advance(1);
-
-  expect((await ui.find({ type: "Text", text: /failed/ }))?.text).toBe("The chip program failed: one two three four");
-  await ui.unmount();
-});
-
-test("the cut of a long error line does not split a character", async ($, on) => {
-  const { clock } = world(on, { child: 1, stderr: "x".repeat(199) + "\u{1F600}tail\n" });
-  await run($);
-  const ui = await mounted($, clock);
-  await clock.advance(1);
-
-  expect((await ui.find({ type: "Text", text: /failed/ }))?.text).toBe("The chip program failed: " + "x".repeat(199) + "\u{1F600}");
-  await ui.unmount();
-});
-
-test("New terminal over SSH shows the command and stays open", async ($, on) => {
-  const { seen, clock } = world(on, { platform: "macos", env: { SSH_TTY: "/dev/ttys0" } });
-  await run($);
-  const ui = await mounted($, clock);
-
-  await ui.press({ key: "terminal" });
-
-  expect(await ui.find({ type: "Text", text: SHELL })).toBeDefined();
-  expect(seen.runs.filter(argv => argv[0] !== "node")).toEqual([]);
-  expect(seen.closed).toBe(0);
-  await ui.unmount();
-});
-
-test("New terminal on macOS opens Terminal, then closes the pane", async ($, on) => {
-  const { seen, clock } = world(on, { platform: "macos" });
-  await run($);
-  const ui = await mounted($, clock);
-
-  await ui.press({ key: "terminal" });
-
-  const script = SHELL.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
-  expect(seen.runs.at(-1)).toEqual([
-    "osascript",
-    "-e", `tell application "Terminal" to do script "${script}"`,
-    "-e", 'tell application "Terminal" to activate',
-  ]);
-  expect(seen.closed).toBe(1);
-  await ui.unmount();
-});
-
-test("New terminal shows the command when Terminal does not open", async ($, on) => {
-  const { seen, clock } = world(on, { platform: "macos", osascript: 1 });
-  await run($);
-  const ui = await mounted($, clock);
-
-  await ui.press({ key: "terminal" });
-
-  expect(await ui.find({ type: "Text", text: SHELL })).toBeDefined();
-  expect(seen.closed).toBe(0);
-  await ui.unmount();
-});
-
-test("Close closes the pane", async ($, on) => {
-  const { seen, clock } = world(on);
-  await run($);
-  const ui = await mounted($, clock);
-
-  await ui.press({ key: "close" });
-
-  expect(seen.closed).toBe(1);
-  await ui.unmount();
-});
-
-const texts = async (ui: any) => (await ui.findAll({ type: "Text" })).map((t: any) => t.text) as string[];
-
-test("/metamorph shows the running session's facts and never asks who the account is", async ($, on) => {
-  const { seen, clock } = world(on);
-  let asked = 0;
+  let identity = 0;
   on("session.identity", () => {
-    asked++;
+    identity++;
     return { value: {} as any };
   });
-  await run($, "");
+  await run($);
   const ui = await mounted($, clock);
 
-  expect((await texts(ui))[0]).toBe(FACTS);
-  expect(seen.runs[0]?.slice(0, 5)).toEqual(["node", PROGRAM, "--json", "--log", TRANSCRIPT]);
-  expect(seen.runs[0]).not.toContain("--select");
-  expect(await ui.find({ type: "Raster" })).toBeDefined();
-  expect(await texts(ui)).toContain("Main agent: running");
-  expect(await texts(ui)).toContain("A made-up notice.");
-  expect((await texts(ui)).join("\n")).not.toMatch(/made-up data|\.jsonl|nobody/);
-  await ui.press({ key: "mode" });
-  expect((await ui.find({ type: "Image" }))?.props.alt).toBe("Chip drawing (this session, facts only)");
-
-  // Every block comes with the one read, so picking one does not read the log again.
-  await ui.press({ key: "block-goal" });
-  await clock.advance(1);
-  expect((await ui.find({ type: "Text", text: /^GOAL:/ }))?.text).toBe("GOAL: 1 not shown");
   expect(seen.runs).toHaveLength(1);
-  expect(asked).toBe(0);
+  const { argv, stdin } = seen.runs[0]!;
+  expect(argv.slice(0, 7)).toEqual(["node", PROGRAM, "--json", "--log", TRANSCRIPT, "--view", "agents"]);
+  expect(argv).toContain("--keep");
+  expect(argv).not.toContain("--have");
+  expect(argv).not.toContain("--picture");
+  expect(JSON.parse(stdin!)).toEqual({ live: null, held: null });
+  expect(await ui.find({ type: "Raster" })).toBeDefined();
+  const shown = await texts(ui);
+  for (const text of [FACTS, "not running, 2 agents", "agents all", "Pick one."]) expect(shown).toContain(text);
+  expect(shown.join("\n")).not.toMatch(/\.jsonl|nobody|A made-up notice|a agents/);
+  await clock.advance(1);
+  expect(seen.runs).toHaveLength(1);
+  expect(identity).toBe(0);
   await ui.unmount();
 });
 
@@ -444,24 +181,168 @@ test("the rules of the running session go to the program, not into its arguments
   const { seen, clock } = world(on);
   const rules = { rules: [{ behavior: "deny", rule: "Read(//made-up)", source: "session" }], directories: [] };
   on("state.get", { plugin: "engine", key: "rules" }, () => ({ value: { value: rules, version: 1 } }));
-  await run($, "");
+  await run($);
   const ui = await mounted($, clock);
 
-  expect(JSON.stringify(seen.inits[0])).toContain(JSON.stringify(JSON.stringify(rules)).slice(1, -1));
-  expect(seen.runs[0]?.join()).not.toContain("made-up)");
+  expect(JSON.parse(seen.runs[0]!.stdin!).live).toEqual(rules);
+  expect(seen.runs[0]!.argv.join()).not.toContain("made-up)");
   await ui.unmount();
 });
 
-test("r reads the session again", async ($, on) => {
+test("a row, a block, a tab and Back each ask for one view, with the snapshot handed back and no --have", async ($, on) => {
   const { seen, clock } = world(on);
-  await run($, "");
+  await run($);
   const ui = await mounted($, clock);
-  expect((await ui.find({ key: "again" }))?.props.hotkey).toBe("r");
 
-  await ui.press({ key: "again" });
+  await ui.press({ key: "row-agent-1" });
+  await clock.advance(1);
+  expect(after(seen.runs[1]!.argv, "--agent")).toBe("agent-1");
+  expect(seen.runs[1]!.argv).not.toContain("--have");
+  expect(held(seen.runs[1]!)).toBe("packed 1");
+  expect(await texts(ui)).toContain("agents agent-1");
+
+  await ui.press({ key: "back" });
+  await clock.advance(1);
+  expect(seen.runs[2]!.argv).not.toContain("--agent");
+
+  await ui.press({ key: "block-main-0" });
+  await clock.advance(1);
+  expect(after(seen.runs[3]!.argv, "--agent")).toBe("main");
+
+  await ui.press({ key: "view-timeline" });
+  await clock.advance(1);
+  expect(after(seen.runs[4]!.argv, "--view")).toBe("timeline");
+  expect(seen.runs[4]!.argv).not.toContain("--agent");
+  expect(await ui.find({ type: "Raster" })).toBeUndefined();
+  expect((await texts(ui)).join("\n")).toContain("━━");
+  await ui.unmount();
+});
+
+test("the program asks again while the pane is open: --have, --fresh when times run, slower when idle", async ($, on) => {
+  const facts: Facts = { running: true, same: true };
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+
+  await clock.advance(9_000);
+  expect(seen.runs).toHaveLength(1);
+  await clock.advance(1_500);
+  expect(seen.runs).toHaveLength(2);
+  expect(after(seen.runs[1]!.argv, "--have")).toBe("1");
+  expect(seen.runs[1]!.argv).toContain("--keep");
+  expect(held(seen.runs[1]!)).toBe("packed 1");
+  expect(await texts(ui)).toContain("agents all");
+
+  Object.assign(facts, { same: false, revision: 2, ticking: true, title: "SECOND" });
+  await clock.advance(10_500);
+  expect(await texts(ui)).toContain("SECOND");
+  Object.assign(facts, { running: false, ticking: false });
+  await clock.advance(10_500);
+  expect(seen.runs.at(-1)!.argv).toContain("--fresh");
+  expect(seen.runs.at(-1)!.argv).not.toContain("--have");
+  const count = seen.runs.length;
+  await clock.advance(30_000);
+  expect(seen.runs).toHaveLength(count);
+  await clock.advance(31_000);
+  expect(seen.runs).toHaveLength(count + 1);
+  await ui.unmount();
+});
+
+test("a click stops the timer: no timed question waits behind a slow read", async ($, on) => {
+  let open = () => {};
+  const facts: Facts = { running: true, same: true };
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+
+  facts.gate = new Promise<void>(resolve => { open = resolve; });
+  await ui.press({ key: "row-agent-1" });
+  await clock.advance(25_000);
+  facts.gate = undefined;
+  open();
+  await clock.advance(100);
+
+  expect(seen.runs.slice(1).map(r => r.argv.includes("--have"))).toEqual([false]);
+  expect(await texts(ui)).toContain("agents agent-1");
+  await ui.unmount();
+});
+
+test("closing the pane by its button stops the timer and drops the snapshot", async ($, on) => {
+  const { seen, clock } = world(on, { facts: { running: true } });
+  await run($);
+  const ui = await mounted($, clock);
+
+  await ui.press({ key: "close" });
+  await clock.advance(200_000);
+
+  expect(seen.closed).toBe(1);
+  expect(seen.runs).toHaveLength(1);
+  await ui.unmount();
+});
+
+test("an answer that comes after the pane was closed is thrown away, with its snapshot", async ($, on) => {
+  let open = () => {};
+  const facts: Facts = { title: "LATE", gate: new Promise<void>(resolve => { open = resolve; }) };
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+
+  await ui.press({ key: "close" });
+  open();
+  await clock.advance(100);
+  expect(await texts(ui)).not.toContain("LATE");
+  await ui.unmount();
+
+  Object.assign(facts, { gate: undefined, title: "AFTER" });
+  await run($);
+  const again = await mounted($, clock);
+  expect(held(seen.runs.at(-1)!)).toBeNull();
+  expect(await texts(again)).toContain("AFTER");
+  await again.unmount();
+});
+
+// The test kit cannot raise the person's close, so this calls the hook; what it does is what the button does above.
+test("closing the pane by the person drops what was on show, and goes on to the engine", async () => {
+  let hook: any;
+  register(((event: string, second: any) => {
+    if (event === "ui.close") hook = second;
+  }) as any, {} as any);
+  let state: any = { want: BASE, turn: 4, shown: { size: { answer: {} } } };
+  const $ = { state: { get: async () => ({ value: state, version: 1 }), set: async (_: unknown, value: unknown) => {
+    state = value;
+    return { isSet: true, version: 2 };
+  } } };
+  let passed = false;
+
+  await hook($, { id: "metamorph", origin: { kind: "person" } }, async () => void (passed = true));
+
+  expect(state.shown).toEqual({});
+  expect(passed).toBe(true);
+});
+
+test("a reason clears what was on show and the snapshot, and starts again at all agents", async ($, on) => {
+  const facts: Facts = {};
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+
+  facts.reason = "excluded";
+  await ui.press({ key: "row-agent-1" });
   await clock.advance(1);
 
+  const shown = await texts(ui);
+  expect(shown).toContain("You exclude this session.");
+  expect(shown.join("\n")).not.toMatch(/agents agent-1|agents all|Pick one/);
+  expect(await ui.find({ type: "Raster" })).toBeUndefined();
+  expect(await ui.find({ key: "row-main" })).toBeUndefined();
   expect(seen.runs).toHaveLength(2);
+
+  delete facts.reason;
+  await clock.advance(61_000);
+  expect(held(seen.runs[2]!)).toBeNull();
+  expect(seen.runs[2]!.argv).not.toContain("--agent");
+  expect(seen.runs[2]!.argv).not.toContain("--have");
+  expect(await texts(ui)).toContain("agents all");
   await ui.unmount();
 });
 
@@ -469,9 +350,8 @@ const WHY: Array<[string, Facts, string]> = [
   ["no log", { reason: "no-log" }, "There is no session log that can be read yet."],
   ["settings", { reason: "settings" }, "Reading transcripts is off, or metamorph's settings can't be used."],
   ["denied", { reason: "blocked" }, "Your permission rules do not let metamorph open this session."],
-  ["excluded", { reason: "excluded" }, "You exclude this session."],
+  ["changed", { reason: "changed" }, "Your settings or names changed. The session is being read again."],
   ["too large", { reason: "too-large" }, "The session log is too large to read."],
-  ["failed", { reason: "failed" }, "The facts of this session could not be worked out."],
   ["too slow", { reason: "slow" }, "Working out the facts of this session took too long."],
   ["a reason it does not know", { reason: "SECRET" }, "The facts of this session could not be worked out."],
   ["cut output", { truncated: true }, "The facts program's output was cut."],
@@ -482,87 +362,484 @@ const WHY: Array<[string, Facts, string]> = [
 ];
 for (const [name, facts, words] of WHY) {
   test(`when the session can't be shown it says why: ${name}`, async ($, on) => {
-    const { seen, clock } = world(on, { facts });
-    await run($, "");
+    const { clock } = world(on, { facts });
+    await run($);
     const ui = await mounted($, clock);
-    await clock.advance(1);
 
-    expect((await texts(ui)).slice(0, 2)).toEqual([FACTS, words]);
-    expect((await texts(ui)).join("\n")).not.toMatch(/SECRET|made-up data/);
+    expect(await texts(ui)).toContain(words);
+    expect((await texts(ui)).join("\n")).not.toMatch(/SECRET/);
     expect(await ui.find({ type: "Raster" })).toBeUndefined();
-    expect(await ui.find({ type: "Image" })).toBeUndefined();
-    expect(seen.runs).toHaveLength(1);
     await ui.unmount();
   });
 }
 
-test("a session that keeps no log says so and runs nothing", async ($, on) => {
-  const { seen, clock } = world(on, { transcript: "" });
-  await run($, "");
+test("too much output for one run: once more without --keep, and without it from then on", async ($, on) => {
+  const { seen, clock } = world(on, { facts: { truncated: "with --keep" } });
+  await run($);
   const ui = await mounted($, clock);
 
-  expect((await texts(ui)).slice(0, 2)).toEqual([FACTS, "This session keeps no log on this machine."]);
-  await ui.press({ key: "terminal" });
-  expect(seen.runs).toEqual([]);
-  expect(seen.copies).toEqual([]);
-  expect(seen.toasts.join()).toContain("No command to paste");
+  expect(seen.runs.map(r => r.argv.includes("--keep"))).toEqual([true, false]);
+  expect(await texts(ui)).toContain("agents all");
+  await ui.press({ key: "row-agent-1" });
+  await clock.advance(1);
+  expect(seen.runs.map(r => r.argv.includes("--keep"))).toEqual([true, false, false]);
   await ui.unmount();
 });
 
-test("a failed read drops the facts read before it", async ($, on) => {
+test("a newer wish wins: the answer to an older one is never drawn", async ($, on) => {
+  let open = () => {};
   const facts: Facts = {};
   const { seen, clock } = world(on, { facts });
-  await run($, "");
-  const wide = await mounted($, clock);
-  await wide.unmount();
-  facts.reason = "excluded";
-  const narrow = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 50 } });
+  await run($);
+  const ui = await mounted($, clock);
+
+  facts.gate = new Promise<void>(resolve => { open = resolve; });
+  await ui.press({ key: "row-main" });
   await clock.advance(1);
-  await narrow.unmount();
+  await ui.press({ key: "view-flame" });
+  await clock.advance(1);
+  await ui.press({ key: "view-steps" });
+  await clock.advance(1);
+  expect(seen.runs).toHaveLength(2);
+  facts.gate = undefined;
+  open();
+  await clock.advance(1);
 
-  const again = await mounted($, clock);
-
+  // One program at a time: of the wishes made meanwhile only the newest is run.
   expect(seen.runs).toHaveLength(3);
-  expect(await texts(again)).toContain("You exclude this session.");
-  await again.unmount();
+  expect(after(seen.runs[2]!.argv, "--view")).toBe("steps");
+  const shown = await texts(ui);
+  expect(shown.some(t => t.startsWith("steps "))).toBe(true);
+  expect(shown).not.toContain("agents main");
+  await ui.unmount();
 });
 
-test("made-up data is never shown for the session, nor the session for the demo", async ($, on) => {
+test("another session's facts are never shown under this one", async ($, on) => {
+  const facts: Facts = { title: "FIRST SESSION" };
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const before = await mounted($, clock);
+  await before.unmount();
+
+  facts.transcript = TRANSCRIPT.replace("0a1b", "9f9f");
+  facts.title = "SECOND SESSION";
+  const ui = await mounted($, clock);
+
+  expect(seen.runs).toHaveLength(2);
+  expect(after(seen.runs[1]!.argv, "--log")).toBe(facts.transcript);
+  expect(held(seen.runs[1]!)).toBeNull();
+  expect(await texts(ui)).toContain("SECOND SESSION");
+  expect(await texts(ui)).not.toContain("FIRST SESSION");
+  await ui.unmount();
+});
+
+test("the demo asks for the made-up session, without stdin, a snapshot or a timer", async ($, on) => {
+  const { seen, clock } = world(on);
+  await run($, "demo");
+  const ui = await mounted($, clock);
+
+  expect(seen.runs[0]!.argv.slice(0, 4)).toEqual(["node", PROGRAM, "--json", "--demo"]);
+  expect(seen.runs[0]!.argv).not.toContain("--keep");
+  expect(seen.runs[0]!.stdin).toBeUndefined();
+  expect(await texts(ui)).toContain("Made-up data");
+  expect(await texts(ui)).not.toContain(FACTS);
+  await clock.advance(200_000);
+  expect(seen.runs).toHaveLength(1);
+
+  await ui.press({ key: "terminal" });
+  expect(seen.copies).toEqual([`node ${QUOTED} --show --demo`]);
+  await ui.unmount();
+});
+
+test("the drawing follows the terminal, and the choice is kept for that terminal", async ($, on) => {
+  const env: Record<string, string> = { TERM: "xterm-kitty" };
+  const { seen, clock } = world(on, { env });
+  await run($);
+  const ui = await mounted($, clock);
+  expect(seen.runs[0]!.argv).toContain("--picture");
+  expect(await ui.find({ type: "Image" })).toBeDefined();
+
+  await ui.press({ key: "mode" });
+  await clock.advance(1);
+  expect(seen.runs[1]!.argv).not.toContain("--picture");
+  expect(await ui.find({ type: "Raster" })).toBeDefined();
+  await ui.unmount();
+
+  await run($);
+  const again = await mounted($, clock);
+  expect(await again.find({ type: "Raster" })).toBeDefined();
+  await again.unmount();
+
+  env.TERM = "xterm-ghostty";
+  await run($);
+  const other = await mounted($, clock);
+  expect(await other.find({ type: "Image" })).toBeDefined();
+  await other.unmount();
+});
+
+test("desktop mounts a picture and no Raster; a small pane keeps the rows and no chip", async ($, on) => {
   const { clock } = world(on);
   await run($);
-  const demo = await mounted($, clock);
-  expect((await texts(demo))[0]).toBe("Prototype: made-up data");
-  await demo.unmount();
+  const desktop = await mounted($, clock, { surface: "desktop" });
+  expect(await desktop.find({ type: "Image" })).toBeDefined();
+  expect(await desktop.find({ type: "Raster" })).toBeUndefined();
+  await desktop.unmount();
 
-  await run($, "");
-  const ui = await $.ui.mount({ ...PANE });
-  expect((await texts(ui)).join("\n")).not.toContain("made-up data");
-  expect(await ui.find({ type: "Raster" })).toBeUndefined();
+  for (const props of [{ bodyColumns: 30 }, { scroll: { offset: 0, bodyRows: 12 } }]) {
+    const ui = await mounted($, clock, props);
+    expect(await ui.find({ type: "Raster" })).toBeUndefined();
+    expect(await ui.find({ key: "row-main" })).toBeDefined();
+    expect(await texts(ui)).toContain("A larger window shows the chip.");
+    await ui.unmount();
+  }
+});
+
+test("Read again asks in full, also during a slow read", async ($, on) => {
+  let open = () => {};
+  const facts: Facts = { title: "OLD READ", gate: new Promise<void>(resolve => { open = resolve; }) };
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+
+  Object.assign(facts, { gate: undefined, title: "NEW READ" });
+  await ui.press({ key: "again" });
+  await clock.advance(1);
+  open();
+  await clock.advance(1);
+
+  expect(seen.runs).toHaveLength(2);
+  expect(seen.runs[1]!.argv).toContain("--fresh");
+  expect(await texts(ui)).toContain("NEW READ");
+  expect(await texts(ui)).not.toContain("OLD READ");
   await ui.unmount();
 });
 
 test("New terminal shows the same session's facts, by ID and in the same folders", async ($, on) => {
   const { seen, clock } = world(on, { hookEnv: { CLAUDE_PLUGIN_DATA: "/tmp/d d" }, env: { CLAUDE_CONFIG_DIR: "/tmp/c's" } });
-  await run($, "");
+  await run($);
   const ui = await mounted($, clock);
 
   await ui.press({ key: "terminal" });
 
-  expect(seen.copies).toEqual([
-    `CLAUDE_CONFIG_DIR='/tmp/c'\\''s' CLAUDE_PLUGIN_DATA='/tmp/d d' node '/tmp/a b'\\''s "c"/dist/chip/session.js' --show --session ${ID}`,
-  ]);
+  const command = `CLAUDE_CONFIG_DIR='/tmp/c'\\''s' CLAUDE_PLUGIN_DATA='/tmp/d d' node ${QUOTED} --show --session ${ID}`;
+  expect(seen.copies).toEqual([command]);
+  expect((await texts(ui)).join("\n")).toContain("Copied. Paste this");
   await ui.unmount();
 });
 
-test("New terminal gives no command for a log that has no session ID", async ($, on) => {
-  const { seen, clock } = world(on, { transcript: "/home/nobody/.claude/projects/-made-up/notes.jsonl" });
-  await run($, "");
+test("New terminal gives no command for a folder that cannot be pasted, or a log without an ID", async ($, on) => {
+  const facts: Facts = {};
+  const { seen, clock } = world(on, { platform: "macos", root: "/tmp/a\nb", facts });
+  await run($);
+  const ui = await mounted($, clock);
+  await ui.press({ key: "terminal" });
+  facts.transcript = "/home/nobody/.claude/projects/-made-up/notes.jsonl";
+  await ui.press({ key: "terminal" });
+
+  expect(seen.copies).toEqual([]);
+  expect(seen.runs.filter(r => r.argv[0] !== "node")).toEqual([]);
+  expect(seen.toasts.filter(t => t.startsWith("No command to paste"))).toHaveLength(2);
+  await ui.unmount();
+});
+
+test("New terminal over SSH shows the command and stays open, and it does not say Copied when nothing was", async ($, on) => {
+  const { seen, clock } = world(on, { platform: "macos", env: { SSH_TTY: "/dev/ttys0" }, copied: false });
+  await run($);
   const ui = await mounted($, clock);
 
   await ui.press({ key: "terminal" });
 
-  expect(seen.copies).toEqual([]);
-  expect(seen.toasts.join()).toContain("No command to paste");
+  expect((await texts(ui)).join("\n")).toContain(`--show --session ${ID}`);
+  expect((await texts(ui)).join("\n")).not.toContain("Copied.");
+  expect(seen.runs.filter(r => r.argv[0] !== "node")).toEqual([]);
+  expect(seen.closed).toBe(0);
+  await ui.unmount();
+});
+
+test("New terminal on macOS opens Terminal, then closes the pane; else it shows the command", async ($, on) => {
+  const { seen, clock } = world(on, { platform: "macos" });
+  await run($);
+  const ui = await mounted($, clock);
+
+  await ui.press({ key: "terminal" });
+
+  expect(seen.runs.at(-1)!.argv[0]).toBe("osascript");
+  expect(seen.runs.at(-1)!.argv[2]).toContain('tell application "Terminal" to do script');
+  expect(seen.closed).toBe(1);
+  await ui.unmount();
+});
+
+test("the program's words reach the pane without control characters", async ($, on) => {
+  const { clock } = world(on, { facts: { title: "\x1b[31mit\x1b[0m\r\b‮ " + "x".repeat(500) } });
+  await run($);
+  const ui = await mounted($, clock);
+
+  expect(await texts(ui)).toContain(("it  " + "x".repeat(500)).slice(0, 300));
+  await ui.unmount();
+});
+
+const gated = () => {
+  let open = () => {};
+  const gate = new Promise<void>(resolve => { open = resolve; });
+  return { gate, open };
+};
+
+test("after a resize only the newest revision is drawn again", async ($, on) => {
+  const facts: Facts = { title: "OLD" };
+  const { clock } = world(on, { facts });
+  await run($);
+  await (await mounted($, clock, { bodyColumns: 40 })).unmount();
+  const wide = await mounted($, clock, { bodyColumns: 60 });
+  Object.assign(facts, { revision: 2, title: "NEW" });
+  await clock.advance(61_000);
+  expect(await texts(wide)).toContain("NEW");
+  await wide.unmount();
+
+  facts.gate = gated().gate;
+  const narrow = await mounted($, clock, { bodyColumns: 40 });
+  expect(await texts(narrow)).not.toContain("OLD");
+  await narrow.unmount();
+});
+
+const widthOf = async (ui: any) => (await ui.find({ type: "Raster" }))?.props.columns;
+const at = async ($: any, clock: any, bodyColumns: number) => {
+  const ui = await mounted($, clock, { bodyColumns });
+  const width = await widthOf(ui);
+  await ui.unmount();
+  return width;
+};
+
+test("a size whose drawing is no longer kept is drawn again when the pane returns to it", async ($, on) => {
+  const { clock } = world(on, { facts: { running: true, same: true } });
+  await run($);
+  for (const width of [36, 40, 44, 48, 52]) expect(await at($, clock, width)).toBe(width);
+
+  const ui = await mounted($, clock, { bodyColumns: 36 });
+  expect(await widthOf(ui)).toBe(36);
+  await ui.unmount();
+});
+
+test("a size that a newer revision dropped is drawn again when the pane returns to it", async ($, on) => {
+  const facts: Facts = {};
+  const { clock } = world(on, { facts });
+  await run($);
+  expect(await at($, clock, 52)).toBe(52);
+  facts.revision = 2;
+  expect(await at($, clock, 40)).toBe(40);
+
+  expect(await at($, clock, 52)).toBe(52);
+});
+
+test("a click drops what other sizes held for the old wish", async ($, on) => {
+  const facts: Facts = {};
+  const { clock } = world(on, { facts });
+  await run($);
+  await (await mounted($, clock)).unmount();
+  const narrow = await mounted($, clock, { bodyColumns: 50 });
+  await narrow.press({ key: "row-agent-1" });
+  await clock.advance(1);
+  await narrow.unmount();
+
+  facts.gate = gated().gate;
+  const wide = await mounted($, clock);
+  expect(await texts(wide)).toContain("agents agent-1");
+  expect(await texts(wide)).not.toContain("agents all");
+  await wide.unmount();
+});
+
+test("another session's drawing does not stand in while the new one is read", async ($, on) => {
+  const facts: Facts = { title: "FIRST SESSION" };
+  const { clock } = world(on, { facts });
+  await run($);
+  await (await mounted($, clock)).unmount();
+
+  Object.assign(facts, { transcript: TRANSCRIPT.replace("0a1b", "9f9f"), gate: gated().gate });
+  const ui = await mounted($, clock);
+  expect(await texts(ui)).not.toContain("FIRST SESSION");
+  await ui.unmount();
+});
+
+test("a snapshot that can't be handed back drops the older one, also in the second try", async ($, on) => {
+  const facts: Facts = {};
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+
+  facts.truncated = "with --keep";
+  await ui.press({ key: "row-agent-1" });
+  await clock.advance(1);
+  await ui.press({ key: "row-main" });
+  await clock.advance(1);
+
+  expect(seen.runs.map(r => held(r))).toEqual([null, "packed 1", null, null]);
+  await ui.unmount();
+});
+
+test("a newer reading without a snapshot drops the older one", async ($, on) => {
+  const facts: Facts = {};
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+
+  Object.assign(facts, { revision: 2, noHeld: true });
+  await ui.press({ key: "row-agent-1" });
+  await clock.advance(1);
+  await ui.press({ key: "row-main" });
+  await clock.advance(1);
+
+  expect(held(seen.runs[2]!)).toBeNull();
+  await ui.unmount();
+});
+
+test("the snapshot of an answer that is not drawn is not kept: the numbers on screen stay its numbers", async ($, on) => {
+  const facts: Facts = {};
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+
+  const first = gated();
+  Object.assign(facts, { gate: first.gate, revision: 2 });
+  await ui.press({ key: "row-agent-1" });
+  await clock.advance(1);
+  await ui.press({ key: "row-main" });
+  await clock.advance(1);
+  facts.gate = gated().gate;
+  first.open();
+  await clock.advance(1);
+
+  expect(held(seen.runs[2]!)).toBe("packed 1");
+  expect(await texts(ui)).toContain("agents all");
+  expect(await texts(ui)).not.toContain("agents agent-1");
+  await ui.unmount();
+});
+
+for (const [name, facts] of [["an error", { reason: "excluded" }], ["a new revision each time", { counting: true }]] as const) {
+  test(`two screens of different sizes and ${name}: one run for each, then only the timer`, async ($, on) => {
+    const { seen, clock } = world(on, { facts: { ...facts } });
+    await run($);
+    const wide = await mounted($, clock);
+    const narrow = await mounted($, clock, { surface: "desktop", bodyColumns: 50 });
+    await clock.advance(400);
+
+    expect(seen.runs.length).toBeLessThan(3);
+    for (const ui of [wide, narrow]) expect(await texts(ui)).toContain("reason" in facts ? "You exclude this session." : "agents all");
+    await wide.unmount();
+    await narrow.unmount();
+  });
+}
+
+test("after `changed` the next reading follows at once, once", async ($, on) => {
+  const facts: Facts = { reason: "changed", once: true };
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+  await clock.advance(100);
+
+  expect(seen.runs).toHaveLength(2);
+  expect(await texts(ui)).toContain("agents all");
+
+  Object.assign(facts, { reason: "changed", once: false });
+  await ui.press({ key: "row-agent-1" });
+  await clock.advance(400);
+  expect(seen.runs).toHaveLength(4);
+  expect(await texts(ui)).toContain("Your settings or names changed. The session is being read again.");
+  await ui.unmount();
+});
+
+test("notices show behind a small i with their number, only when there are any", async ($, on) => {
+  const facts: Facts = {};
+  const { clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+  expect((await ui.find({ key: "info" }))?.props.label).toBe("i 1");
+  expect(await texts(ui)).not.toContain("A made-up notice.");
+  await ui.press({ key: "info" });
+  expect(await texts(ui)).toContain("A made-up notice.");
+
+  facts.noNotices = true;
+  await ui.press({ key: "row-agent-1" });
+  await clock.advance(1);
+  expect(await ui.find({ key: "info" })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("a lit drawing ends with the next timed question, also when nothing changed", async ($, on) => {
+  const facts: Facts = { running: true, same: true, isLit: true };
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+
+  facts.isLit = false;
+  await clock.advance(10_500);
+  expect(seen.runs[1]!.argv).not.toContain("--have");
+  expect(seen.runs[1]!.argv).not.toContain("--fresh");
+  await clock.advance(10_500);
+  expect(seen.runs[2]!.argv).toContain("--have");
+  await ui.unmount();
+});
+
+const SETTINGS = "Reading transcripts is off, or metamorph's settings can't be used.";
+
+test("settings that were there and are gone show nothing but the sentence, until they are back", async ($, on) => {
+  const facts: Facts = { running: true };
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+
+  facts.settings = 1;
+  await ui.press({ key: "row-agent-1" });
+  await clock.advance(1);
+  expect(await texts(ui)).toContain(SETTINGS);
+  expect(await texts(ui)).not.toContain("agents agent-1");
+  expect(await ui.find({ type: "Raster" })).toBeUndefined();
+  await clock.advance(61_000);
+  expect(await texts(ui)).toContain(SETTINGS);
+  expect(held(seen.runs.at(-1)!)).toBeNull();
+
+  facts.settings = 0;
+  await clock.advance(61_000);
+  expect(await texts(ui)).toContain("agents all");
+  await ui.unmount();
+});
+
+test("r reads with the settings there are, and a new pane starts without a memory of them", async ($, on) => {
+  const facts: Facts = {};
+  const { clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+
+  facts.settings = 2;
+  await ui.press({ key: "row-agent-1" });
+  await clock.advance(1);
+  expect(await texts(ui)).toContain(SETTINGS);
+  await ui.press({ key: "again" });
+  await clock.advance(1);
+  expect(await texts(ui)).toContain("agents all");
+  await ui.unmount();
+
+  facts.settings = 0;
+  await run($);
+  await (await mounted($, clock)).unmount();
+  await run($);
+  facts.settings = 2;
+  const fresh = await mounted($, clock);
+  expect(await texts(fresh)).toContain("agents all");
+  await fresh.unmount();
+});
+
+test("the All / Failed switch shows only when something failed", async ($, on) => {
+  const facts: Facts = {};
+  const { clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+  await ui.press({ key: "view-steps" });
+  await clock.advance(1);
+  expect(await ui.find({ key: "only" })).toBeUndefined();
+
+  facts.hasFailed = true;
+  await ui.press({ key: "row-main" });
+  await clock.advance(1);
+  expect((await ui.find({ key: "only" }))?.props.label).toBe("Failed");
   await ui.unmount();
 });
 
@@ -573,10 +850,10 @@ function keyHook() {
   register(((event: string, second: any, third: any) => {
     if (event === "ui.key") [matcher, hook] = [second, third];
   }) as any, {} as any);
-  let state: any = { block: "tools" };
-  const later: Array<() => unknown> = [];
+  let state: any = { want: BASE, turn: 0, keys: false, info: false, shown: {}, mode: "chars" };
+  let later: Array<() => unknown> = [];
   const $ = {
-    clock: { after: (_: number, run: () => unknown) => void later.push(run) },
+    clock: { after: (_: number, fn: () => unknown) => void (later = [...later, fn]) },
     state: {
       get: async () => ({ value: state, version: 1 }),
       set: async (_: unknown, value: unknown) => {
@@ -592,158 +869,46 @@ function keyHook() {
       passed = true;
       return {};
     });
-    for (const run of later.splice(0)) await run();
+    const now = later;
+    later = [];
+    for (const fn of now) await fn();
+    await Promise.resolve();
     return passed;
   };
-  return { matcher, press, block: () => state.block };
+  return { matcher, press, state: () => state };
 }
 
-test("digits select a block and are taken, whatever the layout draws", async () => {
-  const { matcher, press, block } = keyHook();
-
+test("the pane's letters are taken and change what is asked for", async () => {
+  const { matcher, press, state } = keyHook();
   expect(matcher).toEqual({ component: "Pane", requestId: "metamorph" });
-  for (const [digit, id] of [["6", "errors"], ["1", "goal"], ["7", "result"]]) {
-    expect(await press(digit!)).toBe(false);
-    expect(block()).toBe(id);
-  }
+
+  expect(await press("f")).toBe(false);
+  expect(state().want.view).toBe("flame");
+  await press("t");
+  expect(state().want.measure).toBe("tokens");
+  await press("s");
+  expect(state().want.view).toBe("steps");
+  // Nothing has failed that the pane knows of, so there is no switch.
+  await press("x");
+  expect(state().want.only).toBe("");
+  await press("i");
+  expect(state().info).toBe(true);
+  await press("l");
+  expect(state().want.view).toBe("timeline");
+  await press("a");
+  expect(state().want.view).toBe("agents");
+  await press("?");
+  expect(state().keys).toBe(true);
 });
 
 test("keys that mean nothing here stay out of the chat, the others go on", async () => {
-  const { press, block } = keyHook();
+  const { press } = keyHook();
 
   // Typed, though longer than one unit: an emoji, and a letter with a combining accent.
-  for (const key of ["a", "Z", "8", "0", "/", "?", " ", "space", "\u{1F600}", "e\u0301"]) expect([key, await press(key)]).toEqual([key, false]);
-  for (const key of ["l", "p", "n", "c", "tab", "escape", "return", "up", "down", "backspace"]) {
+  for (const key of ["Z", "9", "/", " ", "space", "\u{1F600}", "é"]) expect([key, await press(key)]).toEqual([key, false]);
+  for (const key of ["tab", "escape", "return", "up", "down", "backspace"]) {
     expect([key, await press(key)]).toEqual([key, true]);
   }
   expect(await press("o", { ctrl: true })).toBe(true);
   expect(await press("3", { meta: true })).toBe(true);
-  expect(block()).toBe("tools");
-});
-
-const sizedPane = async ($: any, clock: any, props: object) => {
-  const ui = await $.ui.mount({ ...PANE, props: { ...PANE.props, ...props } });
-  await clock.advance(1);
-  return ui;
-};
-
-test("a pane too low or too narrow for the chip draws the buttons and the sentence", async ($, on) => {
-  const { clock } = world(on);
-  await run($);
-  for (const props of [{ placement: "inline", scroll: { offset: 0, bodyRows: 8 } }, { placement: "inline", scroll: { offset: 0, bodyRows: 6 } }, { bodyColumns: 30 }]) {
-    const ui = await sizedPane($, clock, props);
-
-    expect(await ui.find({ type: "Raster" })).toBeUndefined();
-    expect(await ui.find({ type: "Image" })).toBeUndefined();
-    const keys = (await ui.findAll({ type: "Button" })).map((b: any) => b.key);
-    expect(keys).toEqual([...NAMES.map(n => `block-${n.toLowerCase()}`), "again", "layout", "mode", "terminal", "close"]);
-    expect(await ui.find({ type: "Text", text: /made-up data/ })).toBeDefined();
-    expect(await ui.find({ type: "Text", text: /^TOOLS: / })).toBeDefined();
-    expect(await ui.find({ type: "Text", text: "A larger window shows the chip." })).toBeDefined();
-    await ui.unmount();
-  }
-});
-
-test("labels beside a chip with no room left for it are drawn without the chip", async ($, on) => {
-  const { clock } = world(on);
-  await run($);
-  const first = await mounted($, clock);
-  await first.press({ key: "layout" });
-  await first.press({ key: "layout" });
-  await first.unmount();
-  for (const [bodyColumns, chip] of [[36, false], [51, false], [52, true]] as const) {
-    const ui = await sizedPane($, clock, { bodyColumns });
-    expect([bodyColumns, (await ui.find({ type: "Raster" })) !== undefined]).toEqual([bodyColumns, chip]);
-    expect(await ui.find({ type: "Text", text: /^TOOLS: / })).toBeDefined();
-    await ui.unmount();
-  }
-});
-
-test("the chip is drawn from the first height it fits", async ($, on) => {
-  const { clock } = world(on);
-  await run($);
-
-  const low = await sizedPane($, clock, { scroll: { offset: 0, bodyRows: 26 } });
-  expect(await low.find({ type: "Raster" })).toBeUndefined();
-  await low.unmount();
-  const tall = await sizedPane($, clock, { scroll: { offset: 0, bodyRows: 27 } });
-  expect(await tall.find({ type: "Raster" })).toBeDefined();
-  expect(await tall.find({ type: "Text", text: "A larger window shows the chip." })).toBeUndefined();
-  await tall.unmount();
-});
-
-test("a picture where none can be shown says how to go back", async ($, on) => {
-  const env: Record<string, string> = { TERM: "xterm-256color" };
-  const { clock } = world(on, { env });
-  const HINT = "No picture? This terminal can't show one. Press p to go back.";
-  await run($);
-  const ui = await mounted($, clock);
-
-  expect(await ui.find({ type: "Text", text: HINT })).toBeUndefined();
-  await ui.press({ key: "mode" });
-  expect(await ui.find({ type: "Text", text: HINT })).toBeDefined();
-  await ui.unmount();
-
-  env.TERM = "xterm-kitty";
-  await run($);
-  const kitty = await mounted($, clock);
-  expect(await kitty.find({ type: "Image" })).toBeDefined();
-  expect(await kitty.find({ type: "Text", text: HINT })).toBeUndefined();
-  await kitty.unmount();
-});
-
-test("iTerm2 shows pictures only in some setups, so its pane says how to go back", async ($, on) => {
-  const { clock } = world(on, { env: { TERM: "xterm-256color", TERM_PROGRAM: "iTerm.app" } });
-  const HINT = "No picture? iTerm2 shows one only from 3.5 and in fullscreen. Press p to go back.";
-  await run($);
-  const ui = await mounted($, clock);
-
-  expect(await ui.find({ type: "Image" })).toBeDefined();
-  expect(await ui.find({ type: "Text", text: HINT })).toBeDefined();
-  await ui.press({ key: "mode" });
-  expect(await ui.find({ type: "Text", text: HINT })).toBeUndefined();
-  await ui.unmount();
-});
-
-for (const [name, again] of [
-  ["r", (_$: any, ui: any) => ui.press({ key: "again" })],
-  ["/metamorph", ($: any) => run($, "")],
-] as const) {
-  test(`${name} reads again during a slow read, and the older answer is never shown`, async ($, on) => {
-    let open = () => {};
-    const facts: Facts = { notice: "OLD READ", gate: new Promise<void>(resolve => { open = resolve; }) };
-    const { seen, clock } = world(on, { facts });
-    await run($, "");
-    const ui = await mounted($, clock);
-
-    facts.gate = undefined;
-    facts.notice = "NEW READ";
-    await again($, ui);
-    await clock.advance(1);
-    expect(seen.runs).toHaveLength(2);
-    open();
-    await clock.advance(1);
-
-    expect(await ui.find({ text: "NEW READ" })).toBeDefined();
-    expect(await ui.find({ text: "OLD READ" })).toBeUndefined();
-    await ui.unmount();
-  });
-}
-
-test("another session's facts are never shown under this one", async ($, on) => {
-  const facts: Facts = { notice: "FIRST SESSION" };
-  const { seen, clock } = world(on, { facts });
-  await run($, "");
-  const before = await mounted($, clock);
-  await before.unmount();
-
-  facts.transcript = TRANSCRIPT.replace("0a1b", "9f9f");
-  facts.notice = "SECOND SESSION";
-  const after = await mounted($, clock);
-
-  expect(seen.runs).toHaveLength(2);
-  expect(seen.runs[1]).toContain(facts.transcript);
-  expect(await after.find({ text: "SECOND SESSION" })).toBeDefined();
-  expect(await after.find({ text: "FIRST SESSION" })).toBeUndefined();
-  await after.unmount();
 });

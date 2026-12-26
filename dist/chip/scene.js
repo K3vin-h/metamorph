@@ -1,309 +1,339 @@
 "use strict";
-// One agent of an overview as the seven blocks of the chip. Runs in Node and as a plain browser script.
-(() => {
-    const MAX_MARKS = 60;
-    const SLOT = 100 / MAX_MARKS; // fixed, so a quiet agent looks sparse
-    const TOKENS_PER_LINE = 10000;
-    const SHORT = 80;
-    const LONG = 300;
-    const ID = 255; // an id cut shorter could make two agents one
-    const UNKNOWN = "unknown";
-    const NOTES = { excluded: "Hidden by you", denied: "Blocked by your permission rules" };
-    // The table in docs/contracts.md.
-    const BLOCKS = [
-        ["goal", "GOAL", [0, 0, 63, 16]],
-        ["context", "CONTEXT", [0, 19, 31, 46]],
-        ["skills", "SKILLS", [66, 0, 34, 30]],
-        ["tools", "TOOLS", [34, 19, 29, 46]],
-        ["files", "FILES", [66, 33, 34, 32]],
-        ["errors", "ERRORS", [0, 68, 39, 32]],
-        ["result", "RESULT", [42, 68, 58, 32]],
-    ];
+// What one view of one snapshot holds, for the pane and the separate terminal: State, flame.js, layout.js and
+// words.js put together. Every row and block carries the state it leads to, so a view only draws.
+const flameApi = require("./flame.js");
+const layout = require("./layout.js");
+const words = require("./words.js");
 
-    // Log text is never trusted: one line, nothing that cannot be seen or reorders text, no tall stacks
-    // of marks, cut by code points. Joined emoji may come apart.
-    function text(value, max = SHORT) {
-        if (typeof value !== "string")
-            return null;
-        const clean = value.slice(0, max * 4).replace(/\s+/g, " ")
-            .replace(/[\p{C}\p{Default_Ignorable_Code_Point}\u2800]/gu, "")
-            .replace(/(\p{M}{2})\p{M}+/gu, "$1").trim();
-        if (!/[^\p{M} ]/u.test(clean))
-            return null;
-        const points = Array.from(clean);
-        return points.length > max ? points.slice(0, max - 1).join("") + "…" : clean;
+const VIEWS = ["agents", "flame", "timeline", "steps"];
+const BASE = Object.freeze({ view: "agents", agent: null, part: "", step: 0, measure: "time", only: "", at: 0 });
+const PARTS = ["Tools", "Context", "Files", "Skills", "Errors", "Checks"];
+// Rows on a page: below the chip in Agents, else the whole list.
+const PAGE = { agents: 6, flame: 8, timeline: 8, steps: 8 };
+const WORDS_PAGE = 8; // words.js pages the lists of several agents by this, through State.at
+const NAME_MOST = 16; // columns of a name before a line of the timeline
+const SPARKS = "▁▂▃▄▅▆▇█";
+
+// A room's `most` decides which blocks share one. A path made in another room is followed with a `most` that makes its
+// blocks; 0 and less are no room.
+const MOSTS = [64, 48, 32, 24, 16, 12, 8, 6, 4, 3, 2, 1];
+
+// The blocks that a path of keys opens, as far as it can be followed.
+function opened(flame, overview, part, room) {
+    const keys = part ? part.split("/") : [];
+    let best = { only: null, label: "", path: "", depth: 0, most: room };
+    for (const most of keys.length ? [room, ...MOSTS] : []) {
+        if (most < 1)
+            continue;
+        let only = null;
+        let label = "";
+        let depth = 0;
+        for (const key of keys) {
+            const found = flameApi.agentsOf(flame, overview, { most, only }).find((b) => b.key === key);
+            if (!found || found.agents.length < 2)
+                break;
+            only = found.agents;
+            label = found.label;
+            depth++;
+        }
+        if (depth > best.depth)
+            best = { only, label, path: keys.slice(0, depth).join("/"), depth, most };
+        if (depth === keys.length)
+            break;
     }
-    // Only the exact "main" is main: one that merely reads the same has no ID of its own.
-    const idOf = (value) => {
-        const id = text(value, ID);
-        return id === "main" && value !== "main" ? null : id;
+    return best;
+}
+
+// The agents of a running session with more steps than in `before`, the overview of the reading before this one.
+// `before` can come from stdin: only its numbers are compared.
+function steppedSince(overview, before) {
+    if (!before || !overview.session.running)
+        return new Set();
+    const had = new Map(before.agents.map((a) => [a?.id, a?.steps]));
+    return new Set(overview.agents.filter((a) => a.steps > (had.get(a.id) ?? Infinity)).map((a) => a.id));
+}
+
+// The chip of the Agents view: places in character cells inside a frame, their words, and where each block leads.
+function chipOf({ flame, overview }, state, { columns, rows }, stepped) {
+    const space = layout.cellsSpace(columns, rows);
+    const row = state.agent && overview.agents.find((a) => a.id === state.agent);
+    let places;
+    let blocks;
+    let lit = []; // the blocks whose art is drawn brighter, once
+    if (row) {
+        const parts = words.partsOf(row);
+        places = layout.partsChip(parts, space);
+        blocks = parts.map((p) => ({ key: p.key, label: p.name, go: { ...BASE, agent: row.id, part: p.key } }));
+    }
+    else {
+        const most = layout.most(space);
+        const { only, path } = opened(flame, overview, state.part, most);
+        const made = flameApi.agentsOf(flame, overview, { most, only });
+        places = layout.chipOf(made, space);
+        lit = made.filter((b) => b.agents.some((id) => stepped.has(id))).map((b) => b.key);
+        blocks = made.map((b) => ({
+            key: b.key, label: b.label,
+            go: b.agents.length > 1 ? { ...BASE, part: path ? `${path}/${b.key}` : b.key } : { ...BASE, agent: b.agents[0] },
+        }));
+    }
+    const selected = row && state.part ? state.part : null;
+    places = places.map((p) => ({
+        ...p, x: p.x + 1, y: p.y + 1, isLit: lit.includes(p.key),
+        art: p.art.map((a) => ({ ...a, x: a.x + 1, y: a.y + 1 })),
+        words: p.words.map((w) => ({ ...w, x: w.x + 1, y: w.y + 1 })),
+    }));
+    return {
+        columns, rows, places, selected, isLit: lit.length > 0,
+        words: places.flatMap((p) => p.words.map((w) => ({
+            key: p.key, text: w.text, col: w.x, row: w.y,
+            tone: selected && p.key !== selected ? "dim" : w.tone, isBold: w.isBold,
+        }))),
+        // In a very small room a block can have no place.
+        blocks: blocks.flatMap((b) => {
+            const at = places.find((p) => p.key === b.key);
+            return at ? [{ ...b, col: at.x, row: at.y, w: at.w, h: at.h }] : [];
+        }),
     };
+}
 
-    // One rule for long numbers, here and on the page: 1,234 reads 1.2k, and there is never a "1000k".
-    function short(n) {
-        if (!Number.isFinite(n) || n < 0)
-            return UNKNOWN;
-        if (n < 1000)
-            return String(n);
-        const units = ["k", "M", "G", "T"];
-        let of = n / 1000;
-        let unit = 0;
-        while (Number(of.toFixed(1)) >= 1000 && unit < units.length - 1) {
-            of /= 1000;
-            unit++;
+const paneRow = (row) => ({ ...row, detail: [] });
+
+// Every row of a view, also of the lists that words.js pages itself.
+function allRows(data, state) {
+    let made = words.detailsOf(data, { ...state, at: 0 });
+    const rows = [...made.rows];
+    const first = made;
+    for (let at = WORDS_PAGE; made.more.some((m) => m.go.view === state.view && m.go.at === at); at += WORDS_PAGE) {
+        made = words.detailsOf(data, { ...state, at });
+        rows.splice(rows.length, 0, ...made.rows);
+    }
+    // One agent's list past eight: what follows is in its Steps.
+    const beyond = first.more.find((m) => m.go.view !== state.view);
+    return { details: first, rows: rows.map(paneRow), beyond };
+}
+
+// ---- the timeline ----
+
+const nameColumns = (columns) => Math.min(NAME_MOST, Math.max(8, Math.floor(columns / 3)));
+
+function lineSegments(cells) {
+    const out = [];
+    for (const [text, tone] of cells) {
+        const last = out[out.length - 1];
+        if (last && last.tone === tone)
+            last.text += text;
+        else
+            out.push({ text, tone });
+    }
+    return out;
+}
+
+// One agent's row of the graph as characters.
+function graph(line, row, width, chosen) {
+    const cells = Array.from({ length: width }, () => [" ", "gray"]);
+    const column = (x) => Math.max(0, Math.min(width - 1, Math.round(x)));
+    for (const w of line.waits)
+        cells[column(w.x + w.w / 2)] = ["┊", "gray"];
+    // Tool bars go last, so that they win over thinking in the same column.
+    for (const bar of [...row.bars].sort((a, b) => (a.gray ? 0 : 1) - (b.gray ? 0 : 1))) {
+        const tone = chosen ? (bar.key === chosen ? "white" : "dim") : bar.gray ? "gray" : "white";
+        const from = column(Math.floor(bar.x));
+        for (let x = from; x < Math.max(from + 1, column(Math.round(bar.x + bar.w))); x++)
+            cells[x] = [bar.gray ? "─" : "━", tone];
+    }
+    for (const fail of row.fails)
+        cells[column(Math.floor(fail.x))] = ["x", "bad"];
+    return cells;
+}
+
+// The time axis: a time at each mark, and below it what the waits were.
+function axis(line, width, left) {
+    const place = (list) => {
+        const chars = Array(width).fill(" ");
+        let free = 0;
+        for (const { x, text } of list) {
+            const at = Math.max(free, Math.min(width - text.length, Math.round(x)));
+            if (at < 0 || at + text.length > width)
+                continue;
+            chars.splice(at, text.length, ...text);
+            free = at + text.length + 1;
         }
-        return of.toFixed(1).replace(/\.0$/, "") + units[unit];
-    }
-    const counted = (n, word) => `${short(n)} ${word}${n === 1 ? "" : "s"}`;
+        return [{ text: " ".repeat(left) + chars.join(""), tone: "gray" }];
+    };
+    const out = [place(line.marks.map((m) => ({ x: m.x, text: words.at(m.ms) })))];
+    if (line.waits.length)
+        out.push(place(line.waits.map((w) => ({ x: w.x + w.w / 2 - w.what.length / 2, text: w.what }))));
+    return out;
+}
 
-    const count = (n) => Number.isSafeInteger(n) && n >= 0 ? n : null;
-    const list = (value) => Array.isArray(value) ? value.filter((x) => x && typeof x === "object") : null;
-    const total = (numbers) => numbers.includes(null) ? null : numbers.reduce((sum, n) => sum + n, 0);
+function timelineLines(line, rows, columns, chosen) {
+    const left = nameColumns(columns);
+    const width = columns - left;
+    const out = rows.map((row) => {
+        const name = `${"  ".repeat(Math.min(2, row.depth))}${row.name}`;
+        const short = name.length > left - 1 ? `${name.slice(0, left - 3)}..` : name;
+        return [{ text: short.padEnd(left), tone: "name" }, ...lineSegments(graph(line, row, width, chosen))];
+    });
+    return [...out, ...axis(line, width, left)];
+}
 
-    // Anything but "open" is closed.
-    const accessOf = (a) => a.access === "open" || a.access === "excluded" ? a.access : "denied";
+// The growth of the context, one column per request or per few of them.
+function spark(contexts, columns) {
+    const width = Math.min(columns, contexts.length);
+    const top = contexts.reduce((n, v) => Math.max(n, v || 0), 1);
+    return Array.from({ length: width }, (_, i) => {
+        const part = contexts.slice(Math.floor(i * contexts.length / width), Math.floor((i + 1) * contexts.length / width));
+        const value = part.reduce((n, v) => Math.max(n, v ?? -1), -1);
+        return value < 0 ? " " : SPARKS[Math.min(7, Math.floor(value * 8 / top))];
+    }).join("");
+}
 
-    function agentsOf(overview) {
-        const byId = new Map();
-        for (const a of list(overview?.agents) || []) {
-            const id = idOf(a.id);
-            if (id !== null && !byId.has(id))
-                byId.set(id, { ...a, id, parentId: idOf(a.parentId) });
+// ---- one view ----
+
+// Takes out of the state what the snapshot no longer holds, and says whether something was lost.
+function settle(snapshot, asked, size, line) {
+    const { flame, overview } = snapshot;
+    const state = { ...BASE, ...asked };
+    let isGone = false;
+    const lost = (o) => { Object.assign(state, o); isGone = true; };
+    if (!VIEWS.includes(state.view))
+        state.view = "agents";
+    if (state.agent !== null && !overview.agents.some((a) => a.id === state.agent))
+        lost({ agent: null, part: "", step: 0 });
+    const trace = snapshot.traces.find((t) => t.agent === (state.agent || "main")) || null;
+    if (state.step && !(trace && trace.steps || []).some((s) => s.n === state.step))
+        lost({ step: 0 });
+    if (state.part) {
+        if (state.view === "agents" && state.agent) {
+            if (!PARTS.includes(state.part))
+                lost({ part: "" });
         }
-        return [...byId.values()];
-    }
-
-    // Agents whose ID can't be read, or reads the same as another's (agentsOf keeps one of those).
-    const leftOut = (overview) => (Array.isArray(overview?.agents) ? overview.agents.length : 0)
-        - agentsOf(overview).length;
-
-    function labelOf(a) {
-        if (a.id === "main")
-            return "main";
-        const name = (accessOf(a) === "open" && (text(a.description) || text(a.type))) || text(a.id) || a.id;
-        // A subagent may not pass for main.
-        const reads = name.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
-        return reads === "main" ? `${name} (${a.id})` : name;
-    }
-
-    // How many conflicts and contradicted claims name each agent, counted once per overview.
-    const named = new WeakMap();
-    function namedIn(overview) {
-        let counts = named.get(overview);
-        if (counts)
-            return counts;
-        counts = new Map();
-        const cleaned = new Map();
-        const clean = (id) => {
-            if (!cleaned.has(id))
-                cleaned.set(id, idOf(id));
-            return cleaned.get(id);
-        };
-        const add = (id) => counts.set(id, (counts.get(id) || 0) + 1);
-        for (const conflict of list(overview.conflicts) || [])
-            if (Array.isArray(conflict.agents))
-                new Set(conflict.agents.map(clean)).forEach(add);
-        for (const claim of list(overview.claims) || [])
-            if (claim.verdict === "contradicted")
-                add(clean(claim.agentId));
-        named.set(overview, counts);
-        return counts;
-    }
-
-    // null: the errors are not known, so neither is the number.
-    function warningsOf(overview, a) {
-        if (accessOf(a) !== "open")
-            return 0;
-        const errors = list(a.errors);
-        return errors && errors.length + (namedIn(overview).get(a.id) || 0);
-    }
-
-    const round = (n) => Math.round(n * 100) / 100;
-    const mark = (x, y, w, h, tone) => ({ x: round(x), y: round(y), w: round(w), h, tone, broken: tone === "failed" });
-    const across = (i, tone) => mark(i * SLOT, 20, 1, 60, tone);
-    const down = (i, tone) => mark(4, i * SLOT, 92, 1, tone);
-
-    // One mark for every `per` units; `tone` gets the first unit of the mark and the one after its last.
-    function run(units, place, tone = () => "line", per = Math.max(1, Math.ceil(units / MAX_MARKS))) {
-        const marks = [];
-        for (let from = 0; from < units; from += per)
-            marks.push(place(marks.length, tone(from, Math.min(units, from + per))));
-        return { marks, perMark: per };
-    }
-
-    // The worst of the items a mark stands for wins.
-    function worst(items, toneOf, place) {
-        return run(items.length, place, (from, to) => {
-            const tones = items.slice(from, to).map(toneOf);
-            return ["failed", "bright"].find((t) => tones.includes(t)) || "line";
-        });
-    }
-
-    // A column per tool, a tick per call from the bottom up, the failed and denied ones on top.
-    function columns(tools) {
-        const bad = (t) => (count(t.errors) || 0) + (count(t.denials) || 0);
-        const byCalls = (a, b) => b.calls - a.calls;
-        // Past 60 tools the failing ones are kept first; what is kept stands in order of calls.
-        const used = tools.filter((t) => t.calls > 0).sort((a, b) => Boolean(bad(b)) - Boolean(bad(a)) || byCalls(a, b))
-            .slice(0, MAX_MARKS).sort(byCalls);
-        if (!used.length)
-            return { marks: [], perMark: 1 };
-        const fits = (per) => used.reduce((sum, t) => sum + Math.ceil(t.calls / per), 0) <= MAX_MARKS;
-        let low = 1;
-        let high = used[0].calls;
-        while (low < high) {
-            const middle = low + Math.floor((high - low) / 2); // the sum of the two may not be exact
-            if (fits(middle))
-                high = middle;
+        else if (state.view === "agents") {
+            const most = layout.most(layout.cellsSpace(size.columns, size.rows));
+            const { path } = opened(flame, overview, state.part, most);
+            if (path !== state.part)
+                lost({ part: path });
+        }
+        else if (state.view === "flame") {
+            const root = flameApi.totalsOf(flame, overview, state.measure);
+            if (!flameApi.findBox(root, state.part))
+                lost({ part: "" });
+            else if (state.part === root.key)
+                state.part = "";
+        }
+        else if (state.view === "timeline") {
+            const found = /^(.+)@(\d+)$/.exec(state.part);
+            const bar = found && flameApi.barOf(line, found[1], Number(found[2]));
+            if (bar)
+                Object.assign(state, { agent: found[1], part: bar.key });
             else
-                low = middle + 1;
+                lost({ part: "" });
         }
-        const width = 100 / Math.max(6, used.length);
-        const marks = used.flatMap((t, i) => {
-            const ticks = Math.ceil(t.calls / low);
-            const failed = Math.ceil(Math.min(t.calls, bad(t)) / low);
-            return Array.from({ length: ticks }, (_, j) => mark((i + 0.15) * width, 100 - (j + 1) * SLOT, width * 0.7, 1,
-                j >= ticks - failed ? "failed" : "line"));
+        else
+            state.part = "";
+    }
+    if (state.view === "flame") {
+        const box = state.part && flameApi.findBox(flameApi.totalsOf(flame, overview, state.measure), state.part);
+        state.agent = box && box.kind !== "small" && !box.key.startsWith("all") ? box.agents[0] : null;
+    }
+    return { state, isGone };
+}
+
+// `size` is the room of the chip and of the lines. Without it the program that shows them has no room for a chip.
+function answerOf(snapshot, asked, size, before) {
+    const { flame, overview } = snapshot;
+    // Lines of the timeline need a name and a column or two; a narrower screen cuts them.
+    const columns = Math.max(11, size.columns);
+    const line = flameApi.inOrder(flame, overview, { width: columns - nameColumns(columns), smallest: 1, gap: 3 });
+    const { state, isGone } = settle(snapshot, asked, size, line);
+    const trace = snapshot.traces.find((t) => t.agent === (state.agent || "main")) || null;
+    const room = size.rows ? layout.most(layout.cellsSpace(columns, size.rows)) : Infinity;
+    // words.js follows an open group's path with this `most`.
+    const most = state.view === "agents" && !state.agent ? opened(flame, overview, state.part, room).most : room;
+    const data = { flame, overview, trace, line, most,
+        box: state.view === "flame" ? flameApi.totalsOf(flame, overview, state.measure) : null };
+    let { details, rows, beyond } = allRows(data, state);
+    let { title, sub } = details;
+    let back = details.back ? details.back.go : null;
+    let lines = null;
+    const links = [];
+    const notes = [details.note];
+    let pageSize = PAGE[state.view];
+    const agent = overview.agents.find((a) => a.id === state.agent) || null;
+
+    if (state.view === "timeline") {
+        const chosen = state.part ? line.rows.find((r) => r.agent === state.agent) : null;
+        if (chosen) {
+            lines = timelineLines(line, [chosen], columns, state.part);
+            back = { ...BASE, view: "timeline", agent: chosen.agent };
+        }
+        else if (agent) {
+            const own = line.rows.find((r) => r.agent === agent.id);
+            title = agent.name;
+            back = { ...BASE, view: "timeline" };
+            rows = own.bars.map((bar) => ({ key: bar.key, label: words.barLine(bar, agent.name), text: "", end: "", bar: null,
+                tone: bar.failed ? "bad" : "plain", go: { ...BASE, view: "timeline", agent: agent.id, part: bar.key }, detail: [] }));
+            lines = timelineLines(line, [own], columns);
+        }
+        else {
+            rows = overview.agents.map((a) => ({ key: a.id, label: a.name, text: "", end: "", bar: null, tone: "plain",
+                go: { ...BASE, view: "timeline", agent: a.id }, detail: [] }));
+            const from = Math.floor(Math.min(state.at, Math.max(0, rows.length - 1)) / pageSize) * pageSize;
+            state.at = from;
+            lines = timelineLines(line, line.rows.slice(from, from + pageSize), columns);
+        }
+    }
+    else if (state.view === "steps") {
+        back = agent ? { ...BASE, agent: agent.id } : null;
+        const open = state.step ? rows.findIndex((r) => r.label === String(state.step)) : -1;
+        if (open >= 0) {
+            const bits = words.bits(trace, state.step).map((b) => `${b.label} ${b.value}`).join(", ");
+            rows[open].detail = [...words.meaning(trace, state.step, overview), bits].filter(Boolean);
+            links.splice(0, 0, ...words.links(trace, state.step, overview).map((l, i) => (
+                { key: `link ${i}`, label: l.label, text: "", end: "", bar: null, tone: "plain", go: l.go, detail: [] })));
+            pageSize -= links.length;
+            if (open < state.at || open >= state.at + pageSize)
+                state.at = open - open % pageSize;
+        }
+        const turns = new Map((trace && trace.steps || []).map((s) => [String(s.n), s.turn]));
+        rows.forEach((r, i) => {
+            const turn = turns.get(r.label);
+            if (turn > 1 && i > 0 && turns.get(rows[i - 1].label) !== turn && state.only !== "failed")
+                r.head = words.turn(turn);
         });
-        return { marks, perMark: low };
     }
+    else if (state.view === "agents" && state.part === "Context" && agent && agent.contexts && agent.contexts.length)
+        lines = [[{ text: spark(agent.contexts, columns), tone: "name" }]];
 
-    // "Bash 14, Agent 9"
-    const tally = (pairs) => pairs.filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1])
-        .map(([name, n]) => `${isolated(text(name) || UNKNOWN)} ${short(n)}`);
-    // A name with right-to-left letters is isolated, so that it cannot move its number.
-    const RTL = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u;
-    const isolated = (name) => RTL.test(name) ? `\u2068${name}\u2069` : name;
-    // Only whole parts are kept, so a cut never falls between the two marks of an isolate.
-    function joined(parts) {
-        let out = "";
-        for (const part of parts) {
-            const next = out ? `${out}, ${part}` : part;
-            if (Array.from(next).length > LONG - 3)
-                return `${out}, …`;
-            out = next;
-        }
-        return out || "none";
+    const total = rows.length;
+    const at = Math.max(0, Math.min(state.at, total - 1));
+    state.at = at;
+    let shown = rows.slice(at, at + pageSize);
+    if (state.view === "steps") {
+        // The open step's links stand under it, and a page holds them too.
+        shown = shown.map((r) => ({ ...r, go: { ...r.go, at } }));
+        const open = shown.findIndex((r) => r.detail.length);
+        if (open >= 0)
+            shown.splice(open + 1, 0, ...links);
     }
-
-    const block = (number, sentence, drawn = { marks: [], perMark: 1 }) =>
-        ({ number, sentence: text(sentence, LONG) || UNKNOWN, ...drawn });
-
-    // Facts only (a real session): no text from the log, so what is left out is said to be not shown, never "none".
-    const BUILD = {
-        goal(a, overview) {
-            const steps = count(a.steps);
-            return block(steps, overview.factsOnly === true ? "not shown" : a.goal, run(steps || 0, across));
-        },
-        context(a) {
-            const tokens = count(a.context?.totalTokens);
-            const per = TOKENS_PER_LINE * Math.max(1, Math.ceil((tokens || 0) / TOKENS_PER_LINE / MAX_MARKS));
-            // No scale for a number nobody knows.
-            const drawn = tokens === null ? undefined : run(tokens, down, undefined, per);
-            return block(tokens, tokens === null ? null : "tokens in the last request", drawn);
-        },
-        skills(a, overview) {
-            const skills = Array.isArray(a.skills) ? a.skills : null;
-            const names = skills && (overview.factsOnly === true ? `${short(skills.length)} used; names are not shown`
-                : skills.map((s) => text(s) || UNKNOWN).join(", ") || "none");
-            return block(skills && skills.length, names, run(skills?.length || 0, down));
-        },
-        tools(a) {
-            const tools = list(a.tools);
-            const calls = tools && total(tools.map((t) => count(t.calls)));
-            if (calls === null)
-                return block(null, null);
-            const top = joined(tally(tools.map((t) => [t.name, t.calls])).slice(0, 3));
-            // Set behind block(), which would clean the isolates away.
-            return { ...block(calls, null, columns(tools)), sentence: top };
-        },
-        files(a) {
-            const files = list(a.files);
-            if (!files)
-                return block(null, null);
-            const edited = (f) => f.action === "edited";
-            return block(files.length, `${short(files.filter(edited).length)} edited; the list may be incomplete`,
-                worst(files, (f) => edited(f) ? "bright" : "line", down));
-        },
-        errors(a) {
-            const errors = list(a.errors);
-            if (!errors)
-                return block(null, null);
-            const perTool = (list(a.tools) || []).map((t) => [t.name, count(t.errors)]);
-            const rest = errors.length - perTool.reduce((sum, [, n]) => sum + n, 0);
-            const parts = tally(perTool);
-            if (rest > 0)
-                parts.push(`other ${short(rest)}`);
-            return { ...block(errors.length, null, run(errors.length, down, () => "failed")), sentence: joined(parts) };
-        },
-        // main draws a line per subagent instead of one per check. A result nobody knows is never a pass,
-        // and never a 0: the number is null when no check has one.
-        result(a, overview) {
-            const checks = list(a.checks);
-            const known = (checks || []).filter((c) => typeof c.ok === "boolean");
-            const parts = [];
-            if (checks) {
-                const all = counted(checks.length, "check");
-                const unknown = checks.length - known.length;
-                const line = !checks.length ? "no checks logged" : known.length ? `of ${all} passed` : `${all} logged`;
-                parts.push(unknown ? `${line}, ${counted(unknown, "result")} unknown` : line);
-            }
-            const toneOf = (c) => c.ok === true ? "bright" : c.ok === false ? "failed" : "line";
-            const drawn = a.id === "main" ? subagents(overview, parts) : worst(checks || [], toneOf, down);
-            return block(known.length ? known.filter((c) => c.ok).length : null, parts.join("; "), drawn);
-        },
+    const move = (to) => ({ ...state, at: to, step: 0 });
+    let down = at + pageSize < total ? move(at + pageSize) : null;
+    if (beyond) {
+        notes.splice(notes.length, 0, beyond.label);
+        down = down || beyond.go;
+    }
+    return {
+        revision: overview.revision, running: overview.session.running, ticking: Boolean(snapshot.ticking),
+        state, gone: isGone ? words.GONE : "", status: words.status(overview), title, sub, nums: details.nums, rows: shown,
+        more: total > pageSize ? { at, shown: Math.min(pageSize, total - at), total } : null,
+        note: notes.filter(Boolean).join(" "),
+        // An open step closes first.
+        back: state.view === "steps" && state.step ? { ...state, step: 0 } : back, up: at > 0 ? move(Math.max(0, at - pageSize)) : null, down,
+        // Too small a room holds no block beside main, and so no chip.
+        chip: state.view === "agents" && size.rows && room > 0 ? chipOf(data, state, size, steppedSince(overview, before)) : null,
+        lines, notices: words.info(overview),
+        hasFailed: state.view === "steps" && (state.only === "failed" || Boolean(trace && (trace.steps || []).some(words.isFailed))),
     };
+}
 
-    // main's lines, one per subagent; adds what the sentence says about them. Only a finished, open
-    // subagent without warnings gets a whole line that is not failed.
-    function subagents(overview, parts) {
-        const subs = agentsOf(overview).filter((s) => s.id !== "main");
-        const warned = (s) => warningsOf(overview, s) > 0;
-        const unsure = (s) => warningsOf(overview, s) === null;
-        const open = (s) => accessOf(s) === "open";
-        const many = (test) => subs.filter(test).length;
-        // Facts only counts no conflicts or claims, so what is counted there are errors.
-        const word = overview.factsOnly === true ? "errors" : "warnings";
-        // One whose errors are unknown is in neither number; with facts only, nor is one that was not opened.
-        const known = many((s) => !unsure(s) && (overview.factsOnly !== true || open(s)));
-        if (known)
-            parts.push(`${short(many(warned))} of ${counted(known, "subagent")} ${known === 1 ? "has" : "have"} ${word}`);
-        const closed = many((s) => !open(s));
-        const running = many((s) => open(s) && s.status === "running");
-        const unknown = many(unsure);
-        const rest = [closed && `${short(closed)} not opened`, running && `${short(running)} still running`,
-            unknown && `${short(unknown)} with unknown ${word}`]
-            .filter(Boolean).join(", ");
-        if (rest)
-            parts.push(rest);
-        const { marks, perMark } = worst(subs, (s) => warned(s) ? "failed" : "line", down);
-        const done = (s) => open(s) && s.status === "finished" && !unsure(s);
-        return { perMark, marks: marks.map((m, i) =>
-            m.broken || subs.slice(i * perMark, (i + 1) * perMark).every(done) ? m : { ...m, w: m.w / 2 }) };
-    }
-
-    // null: no such agent.
-    function sceneOf(overview, agentId) {
-        const a = agentsOf(overview).find((x) => x.id === agentId);
-        if (!a)
-            return null;
-        const access = accessOf(a);
-        const note = NOTES[access] || null;
-        return {
-            id: a.id, label: labelOf(a), status: (!note && text(a.status)) || UNKNOWN, access, note,
-            warnings: warningsOf(overview, a), factsOnly: overview.factsOnly === true,
-            blocks: BLOCKS.map(([id, name, at]) => {
-                const { number, sentence, marks, perMark } = note ? block(null, note) : BUILD[id](a, overview);
-                const state = note ? "closed" : number === null ? "unknown" : "known";
-                return { id, name, at: [...at], state, number, value: number === null ? UNKNOWN : String(number),
-                    sentence, marks, perMark };
-            }),
-        };
-    }
-
-    const api = { sceneOf, agentsOf, idOf, leftOut, accessOf, labelOf, warningsOf, text, short, NOTES };
-    if (typeof module === "object")
-        module.exports = api;
-    else
-        globalThis.metamorphChip = Object.assign(globalThis.metamorphChip || {}, api);
-})();
+module.exports = { answerOf, BASE, VIEWS };

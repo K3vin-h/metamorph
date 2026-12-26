@@ -1,29 +1,33 @@
-// The pane: the running session's facts, or made-up data for /metamorph demo. No model
-// call and no hook on tools or prompts. The mod reads no log or settings itself; its program does.
+// The pane: four views of the running session's facts, or of made-up data for /metamorph demo. No model call and no
+// hook on tools or prompts. The mod reads no log or settings itself; its program does (dist/chip/session.js), one view
+// at a time, and everything drawn here is that program's answer.
 import { atom, read, update } from "claude-code";
-import type { EngineInterface, Register, RenderSurface } from "claude-code";
+import type { EngineInterface, Register, RenderSurface, Timer } from "claude-code";
 
-import type { Drawing, Frame, Label, View } from "../types";
+import type { Answer, PaneRow, Shown, Tone, View, Want } from "../types";
 
 const PANE = "metamorph";
-const LAYOUTS = ["text on picture", "buttons on picture", "labels beside"];
-const BLOCKS = ["goal", "context", "skills", "tools", "files", "errors", "result"];
-// Keys the pane draws a button for; digits pick a block.
-const KEYS = ["r", "l", "p", "n", "c"];
 const PICTURE_TERMS = ["xterm-ghostty", "xterm-kitty", "ghostty", "kitty", "iTerm.app"];
-// Columns the labels take beside the picture.
-const SIDE = 16;
+const TABS: [Want["view"], string][] = [["agents", "Agents"], ["flame", "Flame graph"], ["timeline", "Timeline"], ["steps", "Steps"]];
+const VIEW_KEYS: Record<string, Want["view"]> = { a: "agents", f: "flame", l: "timeline", s: "steps" };
+const BASE: Want = { view: "agents", agent: null, part: "", step: 0, measure: "time", only: "", at: 0 };
+const KEYS = "a agents  f flame  l timeline  s steps  1-8 open  b back  j k more  t time/tokens  x all/failed  "
+  + "r read again  p picture  n new terminal  c close  i notices  ? keys";
+const COLORS: Record<Tone, string> = { name: "#ffffff", value: "#9a9ca4", bad: "#ff5c48", dim: "#55575e", gray: "#777b87", white: "#e6e8ec" };
+// Behind the words on the chip, so that they show on a light theme too.
+const DIE = "#000000";
 const KEPT = 4;
-// Rows of a full pane that are not the chip.
-const AROUND = 9;
-// Below this, two names on the chip touch (tests/chipDemo.test.js).
+// Below this, the chip holds no names.
 const MIN_COLUMNS = 36;
-// The colour of a block, so a white name shows on a light theme too.
-const UNDER_NAME = "#15181f";
+const MAX_COLUMNS = 72;
+// Rows of a full pane that are not the chip.
+const AROUND = 14;
+const BAR = 12;
 
-// The program gives up at 20 s (dist/chip/session.js); this is for one that cannot.
+// The program gives up at 20 s; this is for one that cannot.
 const TIMEOUT_MS = 30_000;
-const FACTS = "This session: facts only, no text from the log";
+const RUNNING_MS = 10_000;
+const IDLE_MS = 60_000;
 const NO_LOG = "This session keeps no log on this machine.";
 const FAILED = "The facts program failed.";
 // The program's reason codes. Nothing else it says, and no error's words, reach the pane.
@@ -35,16 +39,19 @@ const WHY: Record<string, string> = {
   "too-large": "The session log is too large to read.",
   failed: "The facts of this session could not be worked out.",
   slow: "Working out the facts of this session took too long.",
+  changed: "Your settings or names changed. The session is being read again.",
+  "no-agent": "This agent isn't in the session.",
 };
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const view = atom({ plugin: "metamorph", key: "view" } as const, {
   source: "session",
   mode: "chars",
-  layout: 1,
-  block: "tools",
-  drawings: {},
-  reads: 0,
+  want: BASE,
+  turn: 0,
+  keys: false,
+  info: false,
+  shown: {},
   command: "",
   copied: false,
 } as View);
@@ -52,48 +59,111 @@ const CELL = { plugin: "engine", key: "cellPixels" } as const;
 // The permission rules in force now, which can hold ones that are in no settings file.
 const RULES = { plugin: "engine", key: "rules" } as const;
 
-// Drawings being made right now. Nothing on screen reads it.
-const pending = new Set<string>();
+// One run of the program: what for, and at which size.
+type Job = {
+  turn: number;
+  source: View["source"];
+  log: string;
+  want: Want;
+  size: string;
+  columns: number;
+  rows: number;
+  pixels: string;
+  picture: boolean;
+  fresh?: boolean;
+  have?: number;
+  timed?: boolean; // asked by the timer
+  again?: boolean; // the one reading that follows "changed"
+};
 
-type Size = { columns: number; rows: number; pixels: string; block: string };
+// Memory of this process. The snapshot is never put in $.state, and closing the pane drops all of it.
+let held: { log: string; revision: number; value: string } | null = null; // the program's packed text
+let wished: Job | null = null; // the newest wish that no run has taken yet
+let onScreen: Job | null = null; // what was drawn last
+let answered: Answer | null = null; // and the answer in it, for the keys
+let timer: Timer | null = null;
+// One run for each wish and size; only a timer or a key asks for one again.
+const ran = new Set<string>();
+// The size each surface drew last: coming back to one whose drawing is gone asks for it again.
+const sizeOn = new Map<RenderSurface, string>();
+let isRunning = false;
+let isFresh = false; // "Read again" was pressed
+let epoch = 0; // closing and reopening: what was asked before is thrown away
+let took = 0; // ms of the last reading of the logs
+let settingsSeen: number | null = null; // the best settings file an answer found while the pane is open
+let surfaceNow: RenderSurface = "terminal";
+let noKeep = ""; // the log whose snapshot is too large to hand back
+
+function forget() {
+  epoch++;
+  held = null;
+  wished = null;
+  onScreen = null;
+  answered = null;
+  isFresh = false;
+  took = 0;
+  settingsSeen = null;
+  timer?.cancel();
+  timer = null;
+}
 
 // Text from another program: no escape sequences and no control or invisible characters, which Text refuses, and cut.
 const ESCAPES = /(\x1b\]|\x9d)[^\x07\x1b\x9c]*(\x07|\x9c|\x1b\\)?|(\x1b\[|\x9b)[0-?]*[ -\/]*[@-~]|\x1b[ -\/]*[0-~]/g;
 // Cut by character: half of a pair is refused too.
 const plain = (text: string) =>
-  Array.from(text.replace(ESCAPES, "").replace(/(?!\s)\p{C}/gu, "").replace(/\s+/g, " ")).slice(0, 200).join("");
+  Array.from(String(text).replace(ESCAPES, "").replace(/(?!\s)\p{C}/gu, "").replace(/[\r\n\t\v\f\u2028\u2029]/g, " ")).slice(0, 300).join("");
 
-async function script($: EngineInterface, name: "demo" | "session") {
+const session = (log: string) => log.slice(log.lastIndexOf("/") + 1);
+const wishOf = (turn: number, log: string, want: Want) => `${turn}:${session(log)}:${JSON.stringify(want)}`;
+
+const runOf = (job: Job) => `${job.size}:${wishOf(job.turn, job.log, job.want)}`;
+
+async function script($: EngineInterface) {
   const env = await $.process.hookEnv();
-  return { env, path: `${env.CLAUDE_PLUGIN_ROOT}/dist/chip/${name}.js` };
+  return { env, path: `${env.CLAUDE_PLUGIN_ROOT}/dist/chip/session.js` };
 }
 
-async function demoDrawing($: EngineInterface, size: Size): Promise<Drawing> {
-  try {
-    const { env, path } = await script($, "demo");
-    const out = await $.process.run(
-      ["node", path, "--json", "--columns", String(size.columns), "--rows", String(size.rows), "--pixels", size.pixels, "--select", size.block],
-      { env },
-    );
-    if (out.exitCode !== 0 || out.isStdoutTruncated) {
-      throw new Error(out.stderr.split("\n")[0] || `exit code ${out.exitCode}`);
-    }
-    return JSON.parse(out.stdout);
-  } catch (err) {
-    return { error: plain(String(err instanceof Error ? err.message : err)) };
-  }
+function argsOf(job: Job, isKeep: boolean) {
+  const { want } = job;
+  return [
+    "--json", ...(job.source === "demo" ? ["--demo"] : ["--log", job.log]),
+    "--view", want.view, "--columns", String(job.columns), "--rows", String(job.rows), "--pixels", job.pixels,
+    ...(want.agent ? ["--agent", want.agent] : []),
+    ...(want.part ? ["--part", want.part] : []),
+    ...(want.step ? ["--step", String(want.step)] : []),
+    ...(want.measure === "tokens" ? ["--measure", "tokens"] : []),
+    ...(want.only ? ["--only", "failed"] : []),
+    ...(want.at ? ["--at", String(want.at)] : []),
+    ...(job.picture ? ["--picture"] : []),
+    ...(isKeep ? ["--keep"] : []),
+    ...(job.fresh ? ["--fresh"] : job.have !== undefined ? ["--have", String(job.have)] : []),
+  ];
 }
 
-async function sessionDrawing($: EngineInterface, size: Size, log: string): Promise<Drawing> {
+type Made = (Answer & { held?: string | null; same?: undefined }) | { same: true; settings?: number };
+
+// The program's answer, or why there is none, in our own words.
+async function ask($: EngineInterface, job: Job): Promise<Made | { error: string; isChanged?: boolean }> {
+  const isSession = job.source === "session";
+  if (isSession && !job.log) return { error: NO_LOG };
   let out;
   try {
-    if (!log) return { error: NO_LOG };
-    const { env, path } = await script($, "session");
-    const { value: rules } = await $.state.get(RULES);
-    out = await $.process.run(
-      ["node", path, "--json", "--log", log, "--columns", String(size.columns), "--rows", String(size.rows), "--pixels", size.pixels],
-      { env, timeoutMs: TIMEOUT_MS, stdin: JSON.stringify(rules ?? null) },
-    );
+    const { env, path } = await script($);
+    const live = isSession ? (await $.state.get(RULES)).value ?? null : null;
+    const start = (isKeep: boolean) => $.process.run(["node", path, ...argsOf(job, isKeep)], {
+      env,
+      timeoutMs: TIMEOUT_MS,
+      ...(isSession ? { stdin: JSON.stringify({ live, held: held?.log === job.log ? held.value : null }) } : {}),
+    });
+    const isKeep = isSession && noKeep !== job.log;
+    out = await start(isKeep);
+    // Too much for one run: once more without a snapshot, and no more of it for this session. An older one would
+    // not hold what is newer, so it is dropped too.
+    if (out.isStdoutTruncated && isKeep) {
+      noKeep = job.log;
+      held = null;
+      out = await start(false);
+    }
   } catch {
     return { error: "The facts program could not be run, or took too long." };
   }
@@ -101,32 +171,126 @@ async function sessionDrawing($: EngineInterface, size: Size, log: string): Prom
   if (out.exitCode !== 0) return { error: FAILED };
   try {
     const made = JSON.parse(out.stdout);
-    if (typeof made.reason === "string") return { error: WHY[made.reason] ?? WHY.failed! };
-    return made.frames && made.labels && made.notices ? made : { error: FAILED };
+    if (typeof made.reason === "string") return { error: WHY[made.reason] ?? WHY.failed!, isChanged: made.reason === "changed" };
+    return made.same === true || (made.state && Array.isArray(made.rows) && Array.isArray(made.notices)) ? made : { error: FAILED };
   } catch {
     return { error: FAILED };
   }
 }
 
-async function draw($: EngineInterface, key: string, source: View["source"], size: Size, log: string) {
-  const drawing = await (source === "session" ? sessionDrawing($, size, log) : demoDrawing($, size));
-  // A few sizes are kept, so two screens of different widths don't take turns redrawing.
-  const keep = (made: Drawing) =>
-    update($, view, v => {
-      // Asked for before the last "Read again": too old to keep, or to drop what was read since.
-      if (source === "session" && !key.startsWith(`session:${v.reads}:`)) return v;
-      // A read that failed may mean the session is now excluded: what was read before goes too.
-      const old = Object.entries(v.drawings).filter(([k]) => !(made.error !== undefined && source === "session" && k.startsWith("session:")));
-      return { ...v, drawings: Object.fromEntries([...old, [key, made]].slice(-KEPT)) };
+// While the pane is open it asks again for exactly what is on screen, at a calm pace.
+function later($: EngineInterface, answer: Answer | null) {
+  timer?.cancel();
+  timer = null;
+  if (onScreen?.source !== "session") return;
+  const wait = answer?.running ? Math.max(RUNNING_MS, 10 * took) : IDLE_MS;
+  timer = $.clock.after(wait, () => {
+    if (!onScreen) return;
+    // A lit drawing is drawn again from the kept snapshot: `same` would leave it lit.
+    const again = answered?.ticking ? { fresh: true } : answered && !answered.chip?.isLit ? { have: answered.revision } : {};
+    wished = { ...onScreen, ...again, timed: true };
+    return void pump($);
+  });
+}
+
+async function run($: EngineInterface, job: Job) {
+  const mine = epoch;
+  const start = Date.now();
+  let made: Awaited<ReturnType<typeof ask>> = await ask($, job);
+  // Closed or reopened since: nothing of it is kept. Another session's answer is never drawn: see ui.render.
+  if (mine !== epoch) return;
+  // Settings that were there and are gone: what the program then read without them is not shown.
+  if (!("error" in made) && made.settings !== undefined) {
+    if (settingsSeen !== null && made.settings > settingsSeen) made = { error: WHY.settings! };
+    else settingsSeen = made.settings;
+  }
+
+  if ("error" in made) {
+    held = null;
+    answered = null;
+    let turn = job.turn;
+    await update($, view, (v): View => {
+      turn = v.turn;
+      const wish = wishOf(v.turn, job.log, BASE);
+      // Another size shows this one too until its timer: each wish and size is run once.
+      const entry: Shown = { session: session(job.log), wish, error: made.error };
+      return { ...v, want: BASE, shown: { [job.size]: entry } };
     });
+    ran.add(runOf({ ...job, turn, want: BASE }));
+    // The settings changed under the reading: the next one follows at once, one time.
+    if (made.isChanged && !job.again && !wished) wished = { ...job, turn, want: BASE, have: undefined, fresh: false, again: true };
+    else later($, null);
+    return;
+  }
+  if (made.same) return later($, answered);
+
+  const { held: packed, ...answer } = made;
+  // A reading of the logs: it came with a snapshot, or there is none to use.
+  if (packed || held?.revision !== answer.revision) took = Date.now() - start;
+  // A newer wish wins.
+  let isDrawn = false;
+  await update($, view, (v): View => {
+    isDrawn = v.turn === job.turn && (wished === null || wished.turn === job.turn);
+    if (!isDrawn) return v;
+    const wish = wishOf(v.turn, job.log, answer.state);
+    const entry: Shown = { session: session(job.log), wish, answer };
+    // Only the newest reading of what is on screen is kept, for a few sizes, so two screens don't take turns.
+    const others = Object.entries(v.shown).filter(([size, s]) => size !== job.size && s.wish === wish && s.answer?.revision === answer.revision);
+    return { ...v, want: answer.state, shown: Object.fromEntries([...others, [job.size, entry]].slice(-KEPT)) };
+  });
+  // The numbers on screen are those of the kept snapshot: that of an answer not drawn does not take its place.
+  if (!isDrawn && (held || answered)) return;
+  // A newer reading without a snapshot leaves no older one.
+  if (packed) held = { log: job.log, revision: answer.revision, value: packed };
+  else if (held?.revision !== answer.revision) held = null;
+  if (!isDrawn) return;
+  // The timer brought something new: the other sizes may ask for it once.
+  if (job.timed) ran.clear();
+  ran.add(runOf({ ...job, want: answer.state }));
+  answered = answer;
+  later($, answer);
+}
+
+// One program runs at a time; while it runs only the newest wish is remembered.
+async function pump($: EngineInterface) {
+  if (isRunning) return;
+  isRunning = true;
   try {
-    await keep(drawing);
-  } catch {
-    await keep({ error: "the drawing could not be kept" });
+    while (wished) {
+      const job = wished;
+      wished = null;
+      ran.add(runOf(job));
+      await run($, job);
+    }
   } finally {
-    pending.delete(key);
+    isRunning = false;
   }
 }
+
+// Closed by the person or by us: nothing is kept, and nothing asks again. The wish stays as it is, so that a last
+// drawing of the closing pane asks for nothing; /metamorph starts a new one.
+async function closed($: EngineInterface) {
+  forget();
+  await update($, view, (v): View => ({ ...v, shown: {} }));
+}
+
+// Forgotten here too, so that it does not rest on a plugin hearing its own close.
+async function close($: EngineInterface) {
+  await closed($);
+  await $.ui.close({ id: PANE });
+}
+
+// A click: the next drawing is made by a run, with the snapshot in memory.
+async function open($: EngineInterface, go: Want | null | undefined) {
+  if (!go) return;
+  await update($, view, (v): View => ({ ...v, want: go, turn: v.turn + 1 }));
+}
+
+const readAgain = async ($: EngineInterface) => {
+  isFresh = true;
+  settingsSeen = null; // asked for by hand: what there is now counts
+  await update($, view, (v): View => ({ ...v, turn: v.turn + 1 }));
+};
 
 // The drawing this terminal can show, and where its own choice is stored.
 async function terminal($: EngineInterface) {
@@ -138,9 +302,14 @@ async function terminal($: EngineInterface) {
   return { first, key: `drawing:${term}:${program}:${tmux ? "tmux" : ""}` };
 }
 
+async function changeMode($: EngineInterface) {
+  const next = await update($, view, (v): View => ({ ...v, mode: v.mode === "picture" ? "chars" : "picture", turn: v.turn + 1 }));
+  await $.store.set((await terminal($)).key, next.mode);
+}
+
 async function newTerminal($: EngineInterface, surface: RenderSurface) {
   const { source } = await read($, view);
-  const { env, path } = await script($, source === "session" ? "session" : "demo");
+  const { env, path } = await script($);
   const { platform, transcriptPath } = await $.session.info();
   // The session goes by ID, so the command never shows the log's path.
   const id = transcriptPath?.split(/[\\/]/).pop()?.replace(/\.jsonl$/, "") ?? "";
@@ -158,7 +327,7 @@ async function newTerminal($: EngineInterface, surface: RenderSurface) {
   }
   const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
   const command = folders.map(([name, value]) => `${name}=${quoted(value)} `).join("")
-    + `node ${quoted(path)} --show${source === "session" ? ` --session ${id}` : ""}`;
+    + `node ${quoted(path)} --show${source === "session" ? ` --session ${id}` : " --demo"}`;
   const overSsh = Boolean((await $.env.get("SSH_CONNECTION")) || (await $.env.get("SSH_TTY")));
   if (platform === "macos" && !overSsh) {
     const escaped = command.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
@@ -169,7 +338,7 @@ async function newTerminal($: EngineInterface, surface: RenderSurface) {
         "-e", 'tell application "Terminal" to activate',
       ]);
       if (out.exitCode === 0) {
-        await $.ui.close({ id: PANE });
+        await close($);
         return;
       }
     } catch {
@@ -182,7 +351,44 @@ async function newTerminal($: EngineInterface, surface: RenderSurface) {
   } catch {
     // The command is on screen either way.
   }
-  await update($, view, v => ({ ...v, command, copied }));
+  await update($, view, (v): View => ({ ...v, command, copied }));
+}
+
+async function press($: EngineInterface, key: string) {
+  const v = await read($, view);
+  const now = answered;
+  const { want } = v;
+  if (Object.hasOwn(VIEW_KEYS, key)) {
+    const to = VIEW_KEYS[key]!;
+    // Each view opens on the whole session, except Steps, which opens on one agent.
+    await open($, { ...BASE, view: to, measure: want.measure, agent: to === "steps" ? want.agent : null });
+  } else if (/^[1-8]$/.test(key)) await open($, now?.rows[Number(key) - 1]?.go);
+  else if (key === "b") await open($, now?.back);
+  else if (key === "j") await open($, now?.down);
+  else if (key === "k") await open($, now?.up);
+  else if (key === "t" && want.view === "flame") await open($, { ...want, measure: want.measure === "tokens" ? "time" : "tokens", part: "", at: 0 });
+  else if (key === "x" && want.view === "steps" && now?.hasFailed) await open($, { ...want, only: want.only ? "" : "failed", step: 0, at: 0 });
+  else if (key === "r") await readAgain($);
+  else if (key === "p") await changeMode($);
+  else if (key === "n") await newTerminal($, surfaceNow);
+  else if (key === "c") await close($);
+  else if (key === "i") await update($, view, (s): View => ({ ...s, info: !s.info }));
+  else if (key === "?") await update($, view, (s): View => ({ ...s, keys: !s.keys }));
+}
+
+// A row as one line: its number, what it is, a bar and its end. Cut to the pane.
+function rowText(row: PaneRow, n: number, labelWide: number, width: number) {
+  const fit = (text: string, max: number) => (text.length <= max ? text : max < 3 ? "" : `${text.slice(0, max - 2)}..`);
+  if (!row.text && !row.end && row.bar === null) return [`${n} ${row.label}`];
+  const label = fit(row.label, labelWide).padEnd(labelWide);
+  let room = width - label.length - 3;
+  const end = fit(row.end, room);
+  room -= end.length + 1;
+  const bar = row.bar === null || room < 8 ? 0 : Math.min(BAR, row.text ? room >> 1 : room);
+  const filled = bar ? Math.round((row.bar ?? 0) * bar) : 0;
+  const rest = Math.max(0, room - bar - (bar ? 1 : 0));
+  const text = fit(row.text, rest).padEnd(rest);
+  return [`${n} ${label} `, text ? `${text}${bar ? " " : ""}` : "", "━".repeat(filled), "─".repeat(bar - filled), ` ${end}`];
 }
 
 export const register: Register = on => {
@@ -205,9 +411,17 @@ export const register: Register = on => {
     const saved = await $.store.get(key);
     const mode = saved === "picture" || saved === "chars" ? saved : first;
     const source = args === "demo" ? "demo" : "session";
-    await update($, view, (v): View => ({ ...v, source, mode, drawings: {}, reads: v.reads + 1, command: "" }));
+    forget();
+    ran.clear();
+    sizeOn.clear();
+    await update($, view, (v): View => ({ ...v, source, mode, want: BASE, shown: {}, turn: v.turn + 1, command: "", keys: false, info: false }));
     await $.ui.open({ id: PANE, title: "metamorph", focus: true, columns: 64, rows: 40 });
     return {};
+  });
+
+  on("ui.close", async ($, e, next) => {
+    if (e.id === PANE) await closed($);
+    return next(e);
   });
 
   // A character the pane has no use for would go to the chat input, and the rest
@@ -215,154 +429,164 @@ export const register: Register = on => {
   on("ui.key", { component: "Pane", requestId: PANE }, ($, e, next) => {
     // Named keys are ASCII words, so anything else is typed, however long.
     const typed = e.key.length === 1 || e.key === "space" || /[^\x00-\x7f]/.test(e.key);
-    if (!typed || e.ctrl || e.meta || KEYS.includes(e.key)) return next(e);
-    // Layout 2 has no room for digit hotkeys, so the digits are read here.
-    const block = BLOCKS[Number(e.key) - 1];
+    if (!typed || e.ctrl || e.meta) return next(e);
     // Not awaited: an answer later than 50 ms lets the key through.
-    if (block) $.clock.after(0, () => update($, view, v => ({ ...v, block })));
+    $.clock.after(0, () => press($, e.key));
     return {};
   });
 
   on("ui.render", { component: "Pane", requestId: PANE }, async ($, e) => {
     const { Box, Text, Button, Image } = $.ui.resolve(e);
     const Raster = e.surface === "terminal" ? $.ui.resolve(e).Raster : undefined;
+    surfaceNow = e.surface;
     const v = await read($, view);
     const { value: cell } = await $.state.get(CELL);
     const cellWidth = cell?.width || 8;
     const cellHeight = cell?.height || 16;
 
-    // A square die: as wide as the pane allows, and no taller than its body.
-    const room = e.props.bodyColumns - (v.layout === 3 ? SIDE : 0);
+    const width = e.props.bodyColumns;
     const tall = e.props.scroll.bodyRows - AROUND;
+    // A square die: as wide as the pane allows, and no taller than its body.
+    const wide = Math.max(MIN_COLUMNS, Math.min(MAX_COLUMNS, width, Math.floor((tall * cellHeight) / cellWidth)));
     // A short inline pane, under the chat in a small terminal, holds no chip.
-    // room, not the whole body: labels beside must not be left to wrap under the chip.
-    const compact = room < MIN_COLUMNS || tall < Math.round((MIN_COLUMNS * cellWidth) / cellHeight);
-    const columns = Math.max(MIN_COLUMNS, Math.min(72, room, Math.floor((tall * cellHeight) / cellWidth)));
-    const rows = Math.max(8, Math.round((columns * cellWidth) / cellHeight));
+    const compact = width < MIN_COLUMNS || tall < Math.round((MIN_COLUMNS * cellWidth) / cellHeight);
+    // A line of the timeline stands behind the number of its row.
+    const columns = Math.max(8, Math.min(255, v.want.view === "agents" ? wide : width - 3));
+    const rows = Math.max(8, Math.min(255, Math.round((wide * cellWidth) / cellHeight)));
     const scale = Math.min(1, 768 / Math.max(columns * cellWidth, rows * cellHeight));
     const pixels = `${Math.round(columns * cellWidth * scale)}x${Math.round(rows * cellHeight * scale)}`;
-    const session = v.source !== "demo";
-    // Only session.info: $.session.identity is the account. The log's path goes to the program; the key holds only
-    // its file name, the session, so another session's facts are never shown as this one's.
-    const log = session ? (await $.session.info().then(info => info.transcriptPath, () => undefined)) ?? "" : "";
-    // A session's one read covers every block; the demo draws each selection.
-    const of = session ? `session:${v.reads}:${log.slice(log.lastIndexOf("/") + 1)}` : "demo";
-    const shape = `${of}:${columns}x${rows}:${pixels}:`;
-    const key = session ? shape : shape + v.block;
+    const picture = v.want.view === "agents" && !(Raster !== undefined && v.mode === "chars");
 
-    if (!v.drawings[key] && !pending.has(key)) {
-      pending.add(key);
+    // Only session.info: $.session.identity is the account. The log's path goes to the program; what is kept holds
+    // only its file name, the session.
+    const log = v.source === "demo" ? "" : (await $.session.info().then(info => info.transcriptPath, () => undefined)) ?? "";
+    const size = `${columns}x${rows}:${pixels}:${picture ? "picture" : "chars"}`;
+    const wish = wishOf(v.turn, log, v.want);
+    const job: Job = { turn: v.turn, source: v.source, log, want: v.want, size, columns, rows, pixels, picture };
+    onScreen = job;
+    const entry = v.shown[size];
+    const isNewHere = !ran.has(runOf(job)) || sizeOn.get(e.surface) !== size;
+    sizeOn.set(e.surface, size);
+    if (entry?.wish !== wish && isNewHere && !(wished && runOf(wished) === runOf(job))) {
+      // A timed question must not take the place of this one: its `same` would leave this undrawn.
+      timer?.cancel();
+      wished = isFresh ? { ...job, fresh: true } : job;
+      isFresh = false;
       // A render hook may not write state, so the program runs from a timer.
-      $.clock.after(0, () => draw($, key, session ? "session" : "demo", { columns, rows, pixels, block: v.block }, log));
+      $.clock.after(0, () => void pump($));
     }
-    // While a new selection is drawn, the last picture of this size stays up.
-    const drawing = v.drawings[key] ?? Object.entries(v.drawings).findLast(([k]) => k.startsWith(shape))?.[1];
-    const labels: Label[] = drawing && drawing.error === undefined ? drawing.labels : [];
-    const frame: Frame | undefined = drawing && drawing.error === undefined ? (drawing.frames ? drawing.frames[v.block] : drawing) : undefined;
-    const chosen = labels.find(label => label.id === v.block);
-    const asText = Raster !== undefined && v.mode === "chars";
-    const spot = (label: Label) => (asText ? label : label.picture);
+    // While the new one is made, the old drawing of this session stays.
+    const last = entry?.session === session(log) ? entry : Object.values(v.shown).findLast(s => s.session === session(log));
+    const answer = last?.answer;
+    answered = answer ?? null;
 
     // iTerm2 shows pictures only from 3.5 and in fullscreen; elsewhere, only where picture was chosen by hand.
     let hint = "";
-    if (e.surface === "terminal" && v.mode === "picture") {
+    if (e.surface === "terminal" && v.mode === "picture" && answer?.chip) {
       if ((await $.env.get("TERM_PROGRAM")) === "iTerm.app") hint = "iTerm2 shows one only from 3.5 and in fullscreen.";
       else if ((await terminal($)).first === "chars") hint = "This terminal can't show one.";
     }
 
-    const pick = (block: string) => () => update($, view, now => ({ ...now, block }));
-    const blockButton = (label: Label, n: number) => (
-      <Button
-        key={`block-${label.id}`}
-        label={label.name}
-        hotkey={String(n + 1)}
-        {...(label.id === v.block ? { variant: "primary" as const } : {})}
-        onPress={pick(label.id)}
-      />
+    // One standing in from another screen may hold only the drawing this one can't show.
+    const drawn = answer?.chip && (Raster && answer.chip.cells !== undefined || answer.chip.png !== undefined) ? answer.chip : null;
+    const chip = compact ? null : drawn;
+    const isOverview = answer?.state.view === "timeline" && !answer.state.agent && !answer.state.part;
+    const segments = (line: { text: string; tone: Tone }[]) => line.map(s => <Text color={COLORS[s.tone]}>{plain(s.text)}</Text>);
+    const labelWide = Math.min(
+      Math.floor(width * 0.4),
+      Math.max(1, ...(answer?.rows ?? []).filter(r => r.text || r.end || r.bar !== null).map(r => r.label.length)),
     );
+    const paneRow = (row: PaneRow, i: number) => (
+      <Box flexDirection="column">
+        {row.head !== undefined && <Text dimColor>{plain(row.head)}</Text>}
+        <Button key={`row-${row.key}`} plain label={plain(`${i + 1} ${row.label}`)} onPress={() => open($, row.go)}>
+          <Text {...(row.tone === "bad" ? { color: COLORS.bad } : {})}>{rowText(row, i + 1, labelWide, width).map(plain).join("")}</Text>
+        </Button>
+        {row.detail.map(text => <Text dimColor>{`  ${plain(text)}`}</Text>)}
+      </Box>
+    );
+    const control = (key: string, label: string, press: () => unknown) => <Button key={key} plain label={label} onPress={() => void press()} />;
 
     return (
       <Box flexDirection="column">
-        <Text dimColor>{session ? FACTS : "Prototype: made-up data"}</Text>
+        <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
+          {TABS.map(([to, name]) => (
+            <Button key={`view-${to}`} plain label={name} dimColor={v.want.view !== to} onPress={() => press($, Object.keys(VIEW_KEYS).find(k => VIEW_KEYS[k] === to)!)} />
+          ))}
+          {answer && <Text dimColor>{plain(answer.status)}</Text>}
+        </Box>
+        {answer && <Text dimColor>{plain(answer.head)}</Text>}
         {v.command !== "" && (
           <Box flexDirection="column">
             <Text>{v.copied ? "Copied. " : ""}Paste this into a terminal on this machine:</Text>
             <Text>{v.command}</Text>
           </Box>
         )}
-        {!drawing && <Text>Drawing...</Text>}
-        {drawing?.error !== undefined && <Text color="error">{session ? drawing.error : `The chip program failed: ${drawing.error}`}</Text>}
-        {compact && <Text dimColor>A larger window shows the chip.</Text>}
-        {compact && (
-          <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
-            {labels.map(blockButton)}
+        {!last && <Text>Drawing...</Text>}
+        {last?.error !== undefined && <Text color="error">{last.error}</Text>}
+        {compact && v.want.view === "agents" && <Text dimColor>A larger window shows the chip.</Text>}
+        {chip && (
+          <Box flexDirection="column" width={chip.columns} height={chip.rows} flexShrink={0}>
+            {chip.cells !== undefined && Raster ? (
+              <Raster key="chip" columns={chip.columns} rows={chip.rows} cells={chip.cells} />
+            ) : (
+              <Image source={{ png: chip.png! }} columns={chip.columns} rows={chip.rows} alt={plain(`Chip drawing: ${answer!.head}`)} />
+            )}
+            {chip.words.map((word, i) => {
+              const block = word.isBold ? chip.blocks.find(b => b.key === word.key) : undefined;
+              const text = <Text bold={word.isBold} color={COLORS[word.tone]} backgroundColor={DIE}>{plain(word.text)}</Text>;
+              return (
+                <Box position="absolute" top={word.row} left={word.col}>
+                  {block ? <Button key={`block-${block.key}-${i}`} plain label={plain(block.label)} onPress={() => open($, block.go)}>{text}</Button> : text}
+                </Box>
+              );
+            })}
           </Box>
         )}
-        {!compact && frame && (
-          <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
-            <Box flexDirection="column" width={columns} height={rows} flexShrink={0}>
-              {asText && Raster ? (
-                <Raster key="chip" columns={columns} rows={rows} cells={frame.cells} />
-              ) : (
-                <Image source={{ png: frame.png }} columns={columns} rows={rows} alt={`Chip drawing (${session ? "this session, facts only" : "made-up data"})`} />
-              )}
-              {v.layout === 1 &&
-                labels.map(label => (
-                  <Box position="absolute" top={spot(label).row} left={spot(label).col + 1}>
-                    <Text bold color="#ffffff" backgroundColor={UNDER_NAME}>{label.name}</Text>
-                  </Box>
-                ))}
-              {v.layout === 2 &&
-                labels.map(label => (
-                  <Box position="absolute" top={spot(label).row} left={spot(label).col}>
-                    <Button
-                      key={`block-${label.id}`}
-                      label={label.name}
-                      {...(columns < 50 ? { plain: true as const } : {})}
-                      onPress={pick(label.id)}
-                    >
-                      <Text color="#ffffff" backgroundColor={UNDER_NAME}>{label.name}</Text>
-                    </Button>
-                  </Box>
-                ))}
+        {chip && hint !== "" && <Text>No picture? {hint} Press p to go back.</Text>}
+        {answer && (
+          <Box flexDirection="column">
+            {answer.back && control("back", "< Back", () => open($, answer.back))}
+            <Text bold>{plain(answer.title)}</Text>
+            {answer.sub !== "" && <Text dimColor>{plain(answer.sub)}</Text>}
+            <Box flexDirection="row" flexWrap="wrap" columnGap={3}>
+              {answer.nums.map(num => (
+                <Text><Text bold>{plain(num.value)}</Text> <Text dimColor>{plain(num.label)}</Text></Text>
+              ))}
             </Box>
-            {v.layout === 3 && <Box flexDirection="column">{labels.map(blockButton)}</Box>}
+            {answer.state.view === "timeline" && (answer.lines ?? []).map((line, i) => {
+              const row = isOverview ? answer.rows[i] : undefined;
+              return row ? (
+                <Button key={`row-${row.key}`} plain label={plain(`${i + 1} ${row.label}`)} onPress={() => open($, row.go)}>
+                  <Text><Text dimColor>{`${i + 1}  `}</Text>{segments(line)}</Text>
+                </Button>
+              ) : (
+                <Text>{"   "}{segments(line)}</Text>
+              );
+            })}
+            {!isOverview && answer.rows.map(paneRow)}
+            {answer.state.view !== "timeline" && (answer.lines ?? []).map(line => <Text>{"   "}{segments(line)}</Text>)}
+            {answer.more && <Text dimColor>{`${answer.more.at + 1}-${answer.more.at + answer.more.shown} of ${answer.more.total}`}</Text>}
+            <Box flexDirection="row" columnGap={2}>
+              {answer.up && control("up", "Previous", () => open($, answer.up))}
+              {answer.down && control("down", "Next", () => open($, answer.down))}
+              {v.want.view === "flame" && control("measure", v.want.measure === "tokens" ? "Show time" : "Show tokens", () => press($, "t"))}
+              {answer.state.view === "steps" && answer.hasFailed && control("only", v.want.only ? "All" : "Failed", () => press($, "x"))}
+            </Box>
+            {answer.note !== "" && <Text dimColor>{plain(answer.note)}</Text>}
+            {answer.gone !== "" && <Text>{plain(answer.gone)}</Text>}
           </Box>
         )}
-        {!compact && hint !== "" && <Text>No picture? {hint} Press p to go back.</Text>}
-        {chosen && (
-          <Text>
-            <Text bold>{chosen.name}: {String(chosen.number)}</Text> {chosen.sentence}
-          </Text>
-        )}
-        {!compact && v.layout === 1 && (
-          <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
-            {labels.map(blockButton)}
-          </Box>
-        )}
-        <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
-          <Button key="again" hotkey="r" label="Read again" onPress={() => update($, view, now => ({ ...now, drawings: {}, reads: now.reads + 1 }))} />
-          <Button
-            key="layout"
-            hotkey="l"
-            label={compact ? `Layout ${v.layout}` : `Layout ${v.layout}: ${LAYOUTS[v.layout - 1]}`}
-            onPress={() => update($, view, now => ({ ...now, layout: ((now.layout % 3) + 1) as View["layout"] }))}
-          />
-          <Button
-            key="mode"
-            hotkey="p"
-            label={v.mode === "picture" ? "Picture" : "Characters"}
-            onPress={async () => {
-              const next = await update($, view, (now): View => ({ ...now, mode: now.mode === "picture" ? "chars" : "picture" }));
-              await $.store.set((await terminal($)).key, next.mode);
-            }}
-          />
-          <Button key="terminal" hotkey="n" label="New terminal" onPress={press => newTerminal($, press.surface)} />
-          <Button key="close" hotkey="c" role="dismiss" label="Close" onPress={() => $.ui.close({ id: PANE })} />
+        <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
+          {control("again", "Read again", () => readAgain($))}
+          {control("mode", v.mode === "picture" ? "Picture" : "Characters", () => changeMode($))}
+          <Button key="terminal" plain label="New terminal" onPress={p => newTerminal($, p.surface)} />
+          <Button key="close" plain role="dismiss" label="Close" onPress={() => close($)} />
+          {control("keys", "?", () => press($, "?"))}
+          {answer && answer.notices.length > 0 && control("info", `i ${answer.notices.length}`, () => press($, "i"))}
         </Box>
-        <Text dimColor>Keys: r read again, l layout, p drawing, n new terminal, c close, 1-7 block</Text>
-        {drawing?.status !== undefined && <Text dimColor>Main agent: {drawing.status}</Text>}
-        {drawing?.notices?.map(notice => <Text dimColor>{notice}</Text>)}
+        {v.keys && <Text dimColor>{KEYS}</Text>}
+        {(v.info || v.keys) && answer?.notices.map(notice => <Text dimColor>{plain(notice)}</Text>)}
       </Box>
     );
   });

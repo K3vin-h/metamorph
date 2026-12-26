@@ -1,10 +1,10 @@
 {
   "name": "metamorph",
   "version": "1.2.8",
-  "description": "See what your Claude Code agents did, understand it, then improve them",
+  "description": "See where your Claude Code agents spent their time and tokens, and what failed",
   "main": "dist/index.js",
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=18.2.0"
   },
   "scripts": {
     "lint": "node scripts/check-syntax.mjs",
@@ -25,7 +25,8 @@
     "config.jsonc",
     "backups/manifest.json",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "SECURITY.md"
   ],
   "license": "MIT"
 }

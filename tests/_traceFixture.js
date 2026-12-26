@@ -43,9 +43,6 @@ function writeSession(projectsRoot, rows, id = SESSION_ID) {
     return file;
 }
 
-// What followTrace() returns, for a trace that never changes.
-const still = (trace) => ({ trace: () => trace, version: () => 1, poll: () => ({ version: 1, reason: null, running: false }) });
-
 const RULE = "Always write the failing test before the code in this repository.";
 const BODY = "Base directory for this skill: /skills/planner\n\nPlan carefully before editing anything.";
 
@@ -103,5 +100,51 @@ function heavySession({ requests = 10, skills = 25, tools } = {}) {
     return rows;
 }
 
-module.exports = { still, heavySession, SESSION_ID, BODY, RULE, text, toolUse, toolResultBlock, user, prompt, toolResult, assistant,
-    attachment, summaryBoundary, blob, request, shape, writeSession, skillSession };
+// A made-up home with a repo, a data folder and a session, in a temp folder that is removed after run.
+async function world(run) {
+    const { mkTemp, rmTemp } = require("./_setup.js");
+    const top = mkTemp("mm-facts-");
+    const at = (...names) => path.join(top, ...names);
+    for (const dir of ["home/.claude/projects/-repo", "repo/.git/HEAD", "repo/src", "data", "plugin", "managed"])
+        fs.mkdirSync(at(dir), { recursive: true });
+    const env = { HOME: at("home"), CLAUDE_CONFIG_DIR: at("home/.claude"), CLAUDE_PLUGIN_DATA: at("data") };
+    const before = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+    Object.assign(process.env, env);
+    const facts = require("../dist/trace/facts.js");
+    const w = {
+        at, env,
+        projects: at("home/.claude/projects"),
+        options: { dataRoot: at("data"), pluginRoot: at("plugin"), env, home: at("home"), root: at("home/.claude"),
+            managedDir: at("managed"), profileDirs: [], windowsDir: at("windows") },
+        write(file, value) {
+            fs.mkdirSync(path.dirname(file), { recursive: true });
+            fs.writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value));
+            return file;
+        },
+        log: (file, rows) => w.write(file, rows.map((r) => typeof r === "string" ? r : JSON.stringify(r)).join("\n") + "\n"),
+        main: at("home/.claude/projects/-repo", `${SESSION_ID}.jsonl`),
+        agent: (raw, ext = "jsonl") => at("home/.claude/projects/-repo", SESSION_ID, "subagents", `agent-${raw}.${ext}`),
+        flow: (run, raw, ext = "jsonl") => at("home/.claude/projects/-repo", SESSION_ID, "subagents", "workflows", run,
+            `agent-${raw}.${ext}`),
+        config: (value) => w.write(at("data", "config.jsonc"), value),
+        settings: (value) => w.write(at("home/.claude/settings.json"), value),
+        snapshot: (more) => facts.buildSnapshot(w.main, w.projects, { ...w.options, ...more }),
+        build: (more) => facts.buildFacts(w.main, w.projects, { ...w.options, ...more }),
+        trace: (more) => facts.buildFactsTrace(w.main, w.projects, { ...w.options, ...more }),
+    };
+    try {
+        return await run(w);
+    }
+    finally {
+        for (const [key, value] of Object.entries(before)) {
+            if (value === undefined)
+                delete process.env[key];
+            else
+                process.env[key] = value;
+        }
+        rmTemp(top);
+    }
+}
+
+module.exports = { world, heavySession, SESSION_ID, BODY, RULE, text, toolUse, toolResultBlock, user, prompt,
+    toolResult, assistant, attachment, summaryBoundary, blob, request, shape, writeSession, skillSession };

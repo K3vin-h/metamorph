@@ -167,7 +167,7 @@ function refusal(value) {
         process.env.CLAUDE_PROJECT_DIR,
         process.env.CLAUDE_CODE_PROJECT_DIR,
         cwd,
-    ].filter((dir) => dir && dir.trim());
+    ].filter(Boolean);
     // A "project" at or above the home folder would cover the user's own folders.
     // A deleted working folder cannot say which project it was in: any marked one on the way counts.
     return (standing === null && steps.some(isPartOfProject))
@@ -230,7 +230,7 @@ function resolveDataRoot(pluginRoot) {
 function missingSettingsNote(pluginRoot, dataRoot) {
     if (!process.env.CLAUDE_PLUGIN_DATA || isSameDir(dataRoot, defaultDataRoot(pluginRoot)) || statOrNull(path.join(dataRoot, "config.jsonc")))
         return null;
-    return `metamorph: no config.jsonc in ${shown(dataRoot)} (CLAUDE_PLUGIN_DATA): no settings of yours were found there, so the defaults apply, deny rules included`;
+    return `metamorph: no config.jsonc in ${shown(dataRoot)} (CLAUDE_PLUGIN_DATA): no settings of yours were found there, so the defaults apply`;
 }
 const isValidEntry = (e) => e && typeof e === "object" && typeof e.originalPath === "string" && typeof e.runId === "string" &&
     (typeof e.backupPath === "string" || e.backupPath === null);

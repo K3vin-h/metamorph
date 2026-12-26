@@ -501,7 +501,7 @@ test("a link in the project to the plugin, as plugin root or data folder, leaves
 
 
 const READ_COMMANDS = ["paths", "rollback-list", "improve-list", "trace"];
-const NO_SETTINGS = /^metamorph: no config\.jsonc in "[^\n]*" \(CLAUDE_PLUGIN_DATA\)[^\n]*defaults apply, deny rules included$/m;
+const NO_SETTINGS = /^metamorph: no config\.jsonc in "[^\n]*" \(CLAUDE_PLUGIN_DATA\)[^\n]*defaults apply$/m;
 
 test("a named data folder without settings is said on stderr by the commands that only read", (t) => {
   const box = sandbox(t);
@@ -562,4 +562,11 @@ test("from a deleted working directory a data folder under a project is still re
   fs.rmSync(path.join(box.top, "gone"), { recursive: true, force: true });
   const own = path.join(box.home, "mydata");
   assert.equal(paths(runWithoutCwd(box, { CLAUDE_PLUGIN_DATA: own }, "paths")).dataRoot, own);
+});
+
+test("a project folder variable holding only spaces still counts as a folder", (t) => {
+  const box = sandbox(t);
+  const value = path.join(box.home, " ", "data");
+  fs.mkdirSync(value, { recursive: true });
+  assertRefused(box, run(box, { CLAUDE_PLUGIN_DATA: value, CLAUDE_PROJECT_DIR: " " }, { cwd: box.home }), value, /inside the current project/);
 });

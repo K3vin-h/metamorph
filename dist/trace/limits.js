@@ -25,19 +25,20 @@ const WINDOWS_FILES = ["managed-settings.json", "managed-settings.d"];
 // These close the logs too: a rule that can't be read may be about them.
 const CLOSES_LOGS = ["user", "project", "local", "rule", "many", "managed", "profile", "config"];
 const NOTICE = {
-    user: "Your user settings file could not be used, so logs and file contents are hidden. Fix that file to see them.",
-    project: "This project's settings file could not be used, so logs and file contents are hidden. Fix that file to see them.",
-    local: "This project's local settings file could not be used, so logs and file contents are hidden. Fix that file to see them.",
-    rule: "A Read rule could not be understood, so logs and file contents are hidden. Fix the rule in your settings file: Read(path), with a plain gitignore pattern.",
-    many: "Your settings hold more extra folders and rules than metamorph can follow, so logs and file contents are hidden. Remove some of them to see them.",
-    managed: "Your organization's settings could not be read, so logs and file contents are hidden. Ask your administrator to fix the managed settings file.",
-    profile: "Your organization sets rules in a way metamorph can't read, so logs and file contents are hidden. Sessions that run with metamorph installed save their rules and can be shown.",
-    live: "The rules of this session are missing or damaged, so file contents are hidden.",
-    folder: "The folder this session ran in is gone, and its rules with it, so file contents are hidden.",
-    unknown: "The folder this session ran in first is not known, so its rules may be missing and file contents are hidden.",
-    main: "This session ran in a git worktree whose main checkout can't be found, so its rules may be missing and file contents are hidden.",
-    config: "CLAUDE_CONFIG_DIR is not a full path, so your settings can't be found and logs and file contents are hidden. Set it to a full path.",
+    user: "Your user settings file could not be used, so logs are hidden and your agent and skill names are not shown. Fix that file to see them.",
+    project: "This project's settings file could not be used, so logs are hidden and your agent and skill names are not shown. Fix that file to see them.",
+    local: "This project's local settings file could not be used, so logs are hidden and your agent and skill names are not shown. Fix that file to see them.",
+    rule: "A Read rule could not be understood, so logs are hidden and your agent and skill names are not shown. Fix the rule in your settings file: Read(path), with a plain gitignore pattern.",
+    many: "Your settings hold more extra folders and rules than metamorph can follow, so logs are hidden and your agent and skill names are not shown. Remove some of them to see them.",
+    managed: "Your organization's settings could not be read, so logs are hidden and your agent and skill names are not shown. Ask your administrator to fix the managed settings file.",
+    profile: "Your organization sets rules in a way metamorph can't read, so logs are hidden and your agent and skill names are not shown. Sessions that run with metamorph installed save their rules and can be shown.",
+    live: "The rules of this session are missing or damaged, so your agent and skill names are not shown.",
+    folder: "The folder this session ran in is gone, and its rules with it, so your agent and skill names are not shown.",
+    unknown: "The folder this session ran in first is not known, so its rules may be missing and your agent and skill names are not shown.",
+    main: "This session ran in a git worktree whose main checkout can't be found, so its rules may be missing and your agent and skill names are not shown.",
+    config: "CLAUDE_CONFIG_DIR is not a full path, so your settings can't be found and logs and your agent and skill names are not shown. Set it to a full path.",
     logs: "A Read rule covers Claude Code's logs, so they are not opened.",
+    names: "Your agent and skill names are not shown, because this session's rules can't all be read.",
     past: "Only the rules in settings files are known for this session, not ones set on the command line.",
     evidence: "Hooks or mods are turned off, or metamorph can't tell, so the pane and run records stay off.",
 };
@@ -87,12 +88,12 @@ function readExclude(dataRoot, pluginRoot) {
         throw new TraceError(`trace.exclude in ${found.file} can't be used: ${problem[0]} must be ${problem[1]}`);
     const { agents = [], projects = [], sessions = [] } = trace?.exclude ?? {};
     const [a, p, s] = [agents, projects, sessions].map((list) => list.map((v) => v.trim()));
-    return { agents: a, projects: p, sessions: s };
+    return { agents: a, projects: p, sessions: s, names: trace?.names !== false };
 }
 
 const fold = (name) => name.trim().normalize("NFC").toLowerCase();
 
-function exclusions({ agents, projects, sessions }, { expand, home }) {
+function exclusions({ agents, projects, sessions, names: isNamed }, { expand, home }) {
     const names = new Set(agents.map(fold));
     const roots = withReal(projects.map(expand)).map(foldedNames);
     const homes = withReal([home]);
@@ -111,6 +112,8 @@ function exclusions({ agents, projects, sessions }, { expand, home }) {
         }
     };
     return {
+        // trace.names: may the user's own agent and skill names be read from the disk?
+        names: isNamed,
         // An unknown type counts as excluded while the user excludes any agent.
         excludesAgent({ id, type }) {
             if (id === "main" || names.size === 0)
@@ -320,6 +323,8 @@ function loadLimits({ dataRoot, pluginRoot, folders, sessionId, live, isCurrent 
     const keys = [...why];
     if (!isClosed && !mayOpenLog(path.join(userRoot, "projects", "-metamorph-any", "metamorph-any.jsonl")))
         keys.push("logs");
+    if (!contents && exclude.names)
+        keys.push("names");
     if (contents && known.length === 0)
         keys.push("past");
     if (!evidence)
