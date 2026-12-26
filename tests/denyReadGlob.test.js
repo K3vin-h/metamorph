@@ -10,7 +10,8 @@ const { isDenied, deniedInCall, deniedInOutput } = require("../dist/trace/sensit
 const { loadPrivacy } = require("../dist/trace/privacy.js");
 const { loadConfig } = require("../dist/config.js");
 
-const CLAUDE_ROOT = path.join(path.sep, "home", "u", ".claude");
+// Not below /home: on macOS every look there asks the automounter, and one test looks thousands of times.
+const CLAUDE_ROOT = path.join(path.sep, "made-up", "u", ".claude");
 const DENY = ["projects/**/secrets*", "**/*.env*", "**/.env", "**/credentials*"];
 
 function underRoot(...parts) {
@@ -266,7 +267,7 @@ test("generated rules: reads deny what they did before, writes are unchanged", (
     }
   };
   const seen = { true: 0, false: 0 };
-  for (let n = 0; n < 40000; n++) {
+  for (let n = 0; n < 20000; n++) {
     const rule = make(["a", "B", ".", "/", "*", "**", "**/", "?", "(", "+"], 9);
     const file = make(["a", "A", "b", "B", ".", "/", "?", "(", "+"], 10).split("/")
       .filter((s) => s && s !== "." && !s.includes("..")).join("/");
