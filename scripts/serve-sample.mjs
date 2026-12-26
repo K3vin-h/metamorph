@@ -24,7 +24,7 @@ if (!SAMPLES.has(wanted)) {
 const { names, snapshot } = require(SAMPLES.get(wanted));
 const held = { ...snapshot, names: { agents: new Set(names.agents), skills: new Set(names.skills) } };
 const live = { snapshot: () => held, check: () => null, revision: () => held.revision,
-    poll: () => ({ revision: held.revision, reason: null, running: held.overview.session.running, retrying: false }) };
+    poll: () => ({ revision: held.revision, reason: null, retrying: false }) };
 
 const { startServer } = require("../dist/trace/server.js");
 console.log((await startServer(live, { port })).url);

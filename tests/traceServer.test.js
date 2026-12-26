@@ -20,7 +20,7 @@ const CHANGED = "Your settings or names changed. The session is being read again
 const names = { agents: new Set(demo.names.agents), skills: new Set(demo.names.skills) };
 const snapshot = () => ({ ...structuredClone(demo.snapshot), names });
 const still = (held = snapshot(), refused = null) => ({ snapshot: () => held, check: () => refused,
-    poll: () => ({ revision: 1, reason: null, running: false, retrying: false }), revision: () => 1 });
+    poll: () => ({ revision: 1, reason: null, retrying: false }), revision: () => 1 });
 
 function assertSafeHeaders(headers) {
     assert.match(headers["content-security-policy"], /default-src 'none'; script-src 'self';/);
@@ -192,6 +192,25 @@ test("a busy port is reported with the --port hint; binds 127.0.0.1 only", () =>
         assert.equal(server.address, "127.0.0.1");
         await assert.rejects(startServer(still(), { port: server.port }), /--port/);
     }));
+
+test("a connection that never finishes its headers is closed after 5 seconds", { timeout: 20000 }, async () => {
+    const server = await startServer(still(), { port: 0 });
+    const socket = net.connect(server.port, "127.0.0.1");
+    try {
+        socket.on("error", () => {});
+        socket.resume();
+        await new Promise((resolve) => socket.on("connect", resolve));
+        const start = Date.now();
+        socket.write("GET / HTTP/1.1\r\n");
+        await new Promise((resolve) => socket.on("close", resolve));
+        const took = Date.now() - start;
+        assert.ok(took >= 4500 && took < 9000, `${took} ms`);
+    }
+    finally {
+        socket.destroy();
+        await server.close();
+    }
+});
 
 test("close() ends a connection that is still open", { timeout: 5000 }, async () => {
     const server = await startServer(still(), { port: 0 });

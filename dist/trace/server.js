@@ -2,6 +2,7 @@
 const crypto = require("crypto");
 const fs = require("fs");
 const http = require("http");
+const net = require("net");
 const path = require("path");
 const { TraceError } = require("./findSession.js");
 // Read through the module when used.
@@ -13,6 +14,7 @@ const STATIC = [["/", "index.html", "text/html"], ["/style.css", "style.css", "t
     // The code that Node shares with the page.
     ...["flame", "words", "layout", "pattern"]
         .map((name) => [`/chip/${name}.js`, `../../chip/${name}.js`, "text/javascript"])];
+const HEADERS_MS = 5000;
 const HOST = /^(localhost|127\.0\.0\.1)(:\d{1,5})?$/i;
 const HEADERS = {
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
@@ -82,16 +84,28 @@ function createHandler(live, expected, files) {
     };
 }
 
-// live: what followTrace() returns.
-async function startServer(live, { port }) {
-    const token = crypto.randomBytes(32).toString("hex");
-    const files = new Map(STATIC.map(([url, name, type]) => [url, { type, body: fs.readFileSync(path.join(PUBLIC, name)) }]));
-    const server = http.createServer(createHandler(live, digest(`Bearer ${token}`), files));
+async function listen(server, port) {
     await new Promise((resolve, reject) => {
         server.once("error", (err) => reject(err.code === "EADDRINUSE"
             ? new TraceError(`Port ${port} is in use. Pick another with --port N`) : err));
         server.listen(port, "127.0.0.1", resolve);
     });
+}
+
+// Said before the first reading, which can take long. Nothing is answered: a connection is dropped at once.
+async function checkPort(port) {
+    const probe = net.createServer((socket) => socket.destroy());
+    await listen(probe, port);
+    await new Promise((resolve) => probe.close(resolve));
+}
+
+// live: what followTrace() returns.
+async function startServer(live, { port }) {
+    const token = crypto.randomBytes(32).toString("hex");
+    const files = new Map(STATIC.map(([url, name, type]) => [url, { type, body: fs.readFileSync(path.join(PUBLIC, name)) }]));
+    // A request that never finishes its headers is closed after 5 s; Node looks only every 30 s unless told.
+    const server = http.createServer({ headersTimeout: HEADERS_MS, connectionsCheckingInterval: 1000 }, createHandler(live, digest(`Bearer ${token}`), files));
+    await listen(server, port);
     const { address, port: actual } = server.address();
     const close = () => new Promise((resolve) => {
         server.close(() => resolve());
@@ -100,4 +114,4 @@ async function startServer(live, { port }) {
     return { address, port: actual, token, url: `http://127.0.0.1:${actual}/#token=${token}`, close };
 }
 
-module.exports = { startServer, HEADERS, HOST };
+module.exports = { startServer, checkPort, HEADERS, HOST };

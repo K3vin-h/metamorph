@@ -753,7 +753,7 @@ check() -> null | { status, error }          // null: the snapshot may be answer
 
 | Route (GET) | `data` |
 |---|---|
-| `/api/ping` | `{ revision, reason, running, retrying }` |
+| `/api/ping` | `{ revision, reason, retrying }`, see below |
 | `/api/overview` | `Overview` |
 | `/api/flame` | `Flame` |
 | `/api/agents/main/trace`, `/api/agents/agent-N/trace` (N: 1 to 6 digits) | `Trace`. Found by comparing ids among the snapshot's traces; never made into a path |
@@ -769,7 +769,19 @@ checks come in this order: Host name, static file, token, route, method. `/api/t
 | 403 | the sentence of the `FactsError` | nothing may be shown (`settings`, `blocked`, `excluded`), or the build after a drop failed (`no-log`, `too-large`, `failed`) |
 | 409 | `Your settings or names changed. The session is being read again.` | the facts were dropped and are not built again yet |
 
-Two `FactsError` reasons come from these routes: `changed` (the 409 sentence) and `no-agent` (`This agent isn't in the session.`). The pane also has `slow`.
+These routes answer with one more `FactsError` reason, `changed` (the 409 sentence). An agent that isn't in the session is `404` `Not found` here;
+the reason `no-agent` (`This agent isn't in the session.`) is only `buildFactsTrace`'s. The pane also has `slow`.
+
+**The ping.** `reason` is a sentence without its full stop, or null. `retrying` is true whenever nothing is held, and after a failure that will be
+tried again.
+
+| State | `reason` | `retrying` |
+|---|---|---|
+| following | null | false |
+| reading again after a change | null | true |
+| nothing may be shown, still watched | the 403 sentence | true |
+| following ended, the last snapshot shown | `this log is too large to follow` | false |
+| the log or the settings can't be read, the last snapshot shown | what can't be read | true |
 
 **`live.check()` runs before every answer with facts and in every ping:**
 
@@ -778,12 +790,14 @@ Two `FactsError` reasons come from these routes: `changed` (the 409 sentence) an
 | a snapshot | `same` | null: answer |
 | a snapshot | `changed` | drop it and the numbers **first**, remember 409, start a build at once |
 | a snapshot | `settings`, `blocked`, `excluded` | drop it and the numbers, remember 403 with that sentence |
+| a snapshot | `no-log`: the main log was deleted | the same |
 | none | not asked | what was remembered. Nothing is dropped or counted again |
 
 - **At most one build runs.** Its result is used only when nothing was dropped since it began and `stillAllowed(result)` is `same`. Else it is thrown
   away, and the next one begins after the usual pause.
 - A build that fails while nothing is held changes what is remembered to its own sentence, and is tried again on a growing schedule (2 seconds, doubling to
-  60). **So a failed rebuild after a drop leaves nothing on show.** With a snapshot held, `no-log`, `too-large` and `failed` keep it.
+  60). **So a failed rebuild after a drop leaves nothing on show.** With a snapshot held, `no-log`, `too-large` and `failed` keep it, unless the main log
+  no longer exists (`ENOENT`): a deleted log is gone, and `stillAllowed` says `no-log`.
 - `revision` goes up by one whenever the routes begin to answer something else: a new snapshot, a drop, another remembered sentence. It never comes back.
 
 **`stillAllowed`** makes new limits and compares `policy`, a string made when the snapshot was built. It can be made without reading a log: whether the session is
@@ -795,7 +809,8 @@ subagent log is a reason to rebuild, not a change of limits. A change of setting
 - **Watched files** (`snapshot.watch`): the main log, the `subagents` folder and every file in it (with `subagents/workflows/<run>/`), metamorph's `config.jsonc` in
   the data and plugin folders and what a link leads to, `settings.json` in the config folder, `settings.json` and
   `settings.local.json` in each project folder's `.claude`, and `nameFolders`. After a build the next one waits at least 2 seconds, or five times as long as the build took; two
-  builds over 4 seconds end the following. A ping still checks the limits after following has ended.
+  builds in a row over 4 seconds end the following, the first build of the command not counted, and the terminal says so once:
+  `trace: this log is too large to follow. Run the command again to update.` A ping still checks the limits after following has ended.
 - **While a snapshot is `ticking`,** it is also rebuilt 10 seconds after the last build began, with the usual pauses, so running times go on when no file changes.
 
 **The page never mixes two revisions, and never shows an answer nobody asked for.**

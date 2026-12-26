@@ -240,13 +240,30 @@ function source(given, facts) {
         return { head: MADE_UP, build: async () => demo(), check: () => "same" };
     const { file, projects, options: folders } = session(given);
     const numbers = facts.newNumbers?.();
+    // As `trace` does: a config that was in use and is gone would take its exclusions with it.
+    const settings = require("../trace/cli.js").followedPrivacy(folders.dataRoot, folders.pluginRoot, configRoot());
+    const isOff = () => {
+        try {
+            settings();
+            return false;
+        }
+        catch {
+            return true;
+        }
+    };
+    const guard = () => {
+        if (isOff())
+            throw new facts.FactsError("settings");
+    };
     return {
         head: HEAD,
         build: async ({ have }) => {
+            guard();
             const snapshot = await facts.buildSnapshot(file, projects, { ...folders, numbers, have });
+            guard();
             return snapshot.same ? snapshot : checked(facts, snapshot);
         },
-        check: (snapshot) => facts.stillAllowed(snapshot),
+        check: (snapshot) => isOff() ? "settings" : facts.stillAllowed(snapshot),
     };
 }
 
