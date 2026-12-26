@@ -28,7 +28,8 @@ function canvas(columns, rows) {
 }
 
 // The colour of a cell of the chip comes from where it is.
-const colorAt = (chip, x, y, strength = 1) => rgb(hue(turnOf((x + 0.5) / chip.columns - 0.5, (y + 0.5) / chip.rows - 0.5), strength));
+const turnAt = (chip, x, y) => turnOf((x + 0.5) / chip.columns - 0.5, (y + 0.5) / chip.rows - 0.5);
+const colorAt = (chip, x, y, strength = 1) => rgb(hue(turnAt(chip, x, y), strength));
 
 function chipCells(chip, { words = false } = {}) {
     const { columns, rows, places, selected } = chip;
@@ -57,7 +58,7 @@ function chipCells(chip, { words = false } = {}) {
             const from = art.x > 1 ? art.x + 1 : art.x;
             for (let y = art.y; y < art.y + art.h; y++)
                 for (let x = from; x < art.x + art.w; x++)
-                    draw(x, y, TEXTURE[art.kind][(x - from) % 2], strength);
+                    put(x, y, TEXTURE[art.kind][(x - from) % 2], rgb(hue(turnAt(chip, x, y), strength, place.isLit)));
         }
     }
     const chosen = places.find((p) => p.key === selected);

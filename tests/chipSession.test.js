@@ -124,6 +124,15 @@ test("after a rebuild an open agent is found under its new number", async () => 
     assert.strictEqual(out.gone, "");
 });
 
+test("the kept snapshot says which agents have new steps", async () => {
+    const running = () => revised(snapshot({}, (t) => t.replaceAll('"running":false', '"running":true')), 9);
+    const before = heldOf(snapshot());
+    before.overview.agents[0].steps -= 1;
+    const { facts } = stand({ built: running });
+    const out = await ask(["--fresh"], { facts, stdin: { held: before } });
+    assert.strictEqual(out.chip.isLit, true);
+});
+
 test("a kept snapshot of other rules or of another session is thrown away", async () => {
     const other = heldOf(snapshot());
     other.overview = { ...other.overview, session: { ...other.overview.session, id: "11111111-2222-3333-4444-555555555555" } };

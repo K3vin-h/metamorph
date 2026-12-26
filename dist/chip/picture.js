@@ -10,19 +10,22 @@ const STOPS = [[255, 154, 118], [255, 196, 138], [30, 167, 255], [52, 110, 240],
     [255, 45, 114], [255, 100, 116], [255, 154, 118]];
 // How far round the frame a point is (0 to 1, 0 at the top left), seen from the centre.
 const turnOf = (dx, dy) => (Math.atan2(dy, dx) / (2 * Math.PI) + 1.375) % 1;
-// The colour at a turn around the frame, at a strength (0 to 1).
-function hue(turn, strength) {
+// The colour at a turn around the frame, at a strength (0 to 1); a lit one is halfway to white.
+function hue(turn, strength, isLit = false) {
     const at = turn * (STOPS.length - 1);
     const from = STOPS[Math.floor(at)];
     const to = STOPS[Math.floor(at) + 1];
-    return from.map((c, k) => Math.round((c + (to[k] - c) * (at - Math.floor(at))) * strength));
+    const color = from.map((c, k) => Math.round((c + (to[k] - c) * (at - Math.floor(at))) * strength));
+    return isLit ? color.map((c) => Math.round((c + 255) / 2)) : color;
 }
 
 const [BLACK, WHITE, FIRST] = [0, 1, 2];
-const HUES = 84;
+const HUES = 63; // four sets of these fit a palette
 const LEVELS = [1, 0.65, 0.3]; // full, thin and dimmed
 const PALETTE = [[0, 0, 0], [255, 255, 255],
-    ...LEVELS.flatMap((level) => Array.from({ length: HUES }, (_, i) => hue(i / HUES, level)))];
+    ...LEVELS.flatMap((level) => Array.from({ length: HUES }, (_, i) => hue(i / HUES, level))),
+    ...Array.from({ length: HUES }, (_, i) => hue(i / HUES, 1, true))];
+const LIT = LEVELS.length;
 const UNIT = 400; // pattern.js draws for a chip this wide
 
 const MIN_SIDE = 64;
@@ -68,7 +71,7 @@ function paint(chip, width, height) {
                 const left = Math.max(x0, Math.round(Math.min(ax, bx) / k - (ax === bx ? t / 2 : 0)));
                 const top = Math.max(y0, Math.round(Math.min(ay, by) / k - (ay === by ? t / 2 : 0)));
                 fill(left, top, ax === bx ? left + t : Math.round(Math.max(ax, bx) / k),
-                    ay === by ? Math.min(y1, top + t) : Math.round(Math.max(ay, by) / k), isDim ? 2 : w < 1 ? 1 : 0);
+                    ay === by ? Math.min(y1, top + t) : Math.round(Math.max(ay, by) / k), isDim ? 2 : place.isLit ? LIT : w < 1 ? 1 : 0);
             }
         }
     }

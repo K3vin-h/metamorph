@@ -47,3 +47,12 @@ test("a chosen part is outlined in white and the rest dims", () => {
     assert.strictEqual(count(paint(chip({ agent: "main" }), 480, 480)), 0);
     assert.ok(count(paint(chip({ agent: "main", part: "Tools" }), 480, 480)) > 200);
 });
+
+test("a lit block's art is lighter in the picture", () => {
+    const drawn = chip({});
+    const light = () => [...paint(drawn, 480, 480)].reduce((n, i) => n + PALETTE[i][0] + PALETTE[i][1] + PALETTE[i][2], 0);
+    const before = light();
+    drawn.places[0].isLit = true;
+    assert.ok(light() > before * 1.05);
+    assert.ok(PALETTE.length <= 256);
+});
