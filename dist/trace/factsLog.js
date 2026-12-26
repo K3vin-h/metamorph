@@ -17,6 +17,9 @@ const MAX_COMMAND = 10000;
 const MAX_CALLS = 100000;
 // And of the files and checks of those calls: one command can name hundreds.
 const MAX_PARTS = 200000;
+// Of steps, of the rows that say who had the time, and of rows of any kind: millions of tiny ones would fill the memory.
+const MAX_STEPS = 200000;
+const MAX_ROWS = 500000;
 // How a command that ran and failed says so; 124 and up are a time limit, a command that can't run, or a signal.
 const EXIT_CODE = /^Exit code (?:[1-9]\d?|1[01]\d|12[0-3])(?!\d)/;
 const SILENT = "(?: -s| --silent)*";
@@ -196,9 +199,9 @@ function finalRequest(request) {
 // they point at their steps, which get their numbers only when the whole log is read.
 function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
     const log = { steps: [], moments: [], calls: [], requests: new Set(), spawns: new Map(), children: new Map(),
-        runs: new Set(), model: null, first: null, parts: 0, isOver: false };
+        runs: new Set(), model: null, first: null, parts: 0, isOver: false, ids: new Set() };
     const open = new Map(); // id -> the call a result with that id answers
-    const usedIds = new Set();
+    const usedIds = log.ids;
     const seenRows = new Set();
     const requestsByName = new Map(); // message.id, requestRef or requestId -> the request it names
     let rows = 0;
@@ -414,6 +417,9 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
     };
     const onRow = (row) => {
         if (isMain && row.isSidechain)
+            return;
+        log.isOver ||= log.steps.length >= MAX_STEPS || log.moments.length >= MAX_STEPS || rows >= MAX_ROWS;
+        if (log.isOver)
             return;
         const uuid = keyOf(row.uuid);
         if (uuid && seenRows.has(uuid))

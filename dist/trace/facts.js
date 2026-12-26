@@ -183,12 +183,13 @@ const metaFileOf = (log) => log.replace(/\.jsonl$/, ".meta.json");
 
 // What an info file says about where an agent belongs: the part of it that decides what may be shown.
 const placeOf = (meta) => ({ type: textOrNull(meta.agentType), toolUseId: keyOf(meta.toolUseId),
-    metaParent: keyOf(meta.parentAgentId) });
+    metaParent: keyOf(meta.parentAgentId), isDeep: typeof meta.spawnDepth === "number" && meta.spawnDepth > 1 });
 
 // The size and time of a file, "" when there is none.
 function stampOf(file) {
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-    return stat ? `${stat.size}:${stat.mtimeMs}` : "";
+    // The change time too: the other two can be kept when a file is rewritten.
+    return stat ? `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}` : "";
 }
 
 // What each agent's info file says. Its texts stay here: the type is shown only when it is a name metamorph knows.
@@ -233,7 +234,8 @@ const isAnyExcluded = (limits) => limits.excludesAgent({ id: "metamorph-probe", 
 // Everything that decides what may be shown, made without reading a log. It holds names, so it is never sent.
 function policyOf(limits, file, agents, names) {
     return JSON.stringify([sha256(file), isAnyExcluded(limits), limits.mayOpenLog(file),
-        agents.map((a) => [a.key, a.run, keyOf(a.type), a.toolUseId, a.metaParent, limits.excludesAgent({ id: a.raw, type: a.type }),
+        agents.map((a) => [a.key, a.run, keyOf(a.type), a.toolUseId, a.metaParent, a.isDeep,
+            limits.excludesAgent({ id: a.raw, type: a.type }),
             limits.mayOpenLog(a.file), limits.mayOpenLog(metaFileOf(a.file))]),
         limits.contents, limits.notices, limits.names, [...names.agents].sort(), [...names.skills].sort()]);
 }
@@ -314,6 +316,7 @@ async function subagents(session, main, agents, names, anyExcluded) {
     const byRun = groupBy(agents, (a) => a.run);
     // What the opened logs say: who made a call, named an agent or ran a workflow. The first log to say it counts.
     const proof = { calls: new Map(), children: new Map(), runs: new Map() };
+    const ids = new Set(); // of every call in the opened logs
     const queue = [];
     const waiting = new Map(); // an unsettled parent -> the agents that wait for it
     const lookAt = (list) => {
@@ -321,6 +324,8 @@ async function subagents(session, main, agents, names, anyExcluded) {
             queue.push(agent);
     };
     const note = (owner) => {
+        for (const id of owner.log?.ids ?? [])
+            ids.add(id);
         const said = [[proof.calls, owner.log?.spawns, byCall], [proof.children, owner.log?.children, null],
             [proof.runs, owner.log?.runs, byRun]];
         for (const [known, told, group] of said) {
@@ -332,14 +337,18 @@ async function subagents(session, main, agents, names, anyExcluded) {
             }
         }
     };
-    // A call in an opened log is the best proof of a parent, then the row that names the agent, then the result of the
-    // workflow that ran it, then the info file. A workflow agent that nothing places is main's, but stays unplaced while
-    // an exclusion is active: a hidden agent may have started it.
+    // A call in an opened log is the best proof of a parent, then the row that names the agent. Else the parent the info
+    // file names, and no other. Without one, the workflow that ran it, and then main; but an agent that is deeper down, or
+    // that was started by a call no opened log holds, has a parent nobody knows. With an exclusion active an agent that
+    // nothing places stays unplaced: a hidden one may have started it.
     const parentOf = (agent) => {
         const other = (found) => found === agent ? undefined : found;
-        return other(proof.calls.get(agent.toolUseId)) ?? other(proof.children.get(agent.key))
-            ?? other(proof.runs.get(agent.run)) ?? other(byKey.get(agent.metaParent))
-            ?? (agent.run && !agent.metaParent && !anyExcluded ? main : null);
+        const said = other(proof.calls.get(agent.toolUseId)) ?? other(proof.children.get(agent.key));
+        if (said || agent.metaParent)
+            return said ?? other(byKey.get(agent.metaParent)) ?? null;
+        if (agent.isDeep || (agent.toolUseId && !ids.has(agent.toolUseId)))
+            return null;
+        return other(proof.runs.get(agent.run)) ?? (agent.run && !anyExcluded ? main : null);
     };
     const settle = (agent, access) => {
         agent.access = access;
@@ -745,8 +754,8 @@ async function snapshot(mainFile, projectsRoot, options) {
     const list = agentFiles(session.file);
     const agents = await describe(session, list.found);
     // What stillAllowed needs of an agent, taken now: the agents get their logs later, and those are not kept.
-    const known = agents.map(({ key, raw, file, run, type, toolUseId, metaParent, stamp }) => (
-        { key, raw, file, run, type, toolUseId, metaParent, stamp }));
+    const known = agents.map(({ key, raw, file, run, type, toolUseId, metaParent, isDeep, stamp }) => (
+        { key, raw, file, run, type, toolUseId, metaParent, isDeep, stamp }));
     const policy = policyOf(session.limits, session.file, known, names);
     const watch = watchList(session, list, options);
     // Asked again before an answer: the same limits, folders, types and names as when this was built.
