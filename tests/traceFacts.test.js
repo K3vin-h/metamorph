@@ -10,7 +10,8 @@ const { spawnSync } = require("child_process");
 const { buildFacts, buildFactsTrace, buildSnapshot, checkFacts, stillAllowed, FactsError } = require("../dist/trace/facts.js");
 const { checksOf } = require("../dist/trace/factsLog.js");
 const { REASONS } = require("../dist/trace/factsCheck.js");
-const { sessionFolders } = require("../dist/trace/findSession.js");
+const { findSession, sessionFolders } = require("../dist/trace/findSession.js");
+const { saveLiveRules } = require("../dist/trace/limits.js");
 const f = require("./_traceFixture.js");
 
 const { world } = f;
@@ -842,4 +843,42 @@ test("a config folder link that goes away closes the logs", () => world(async (w
     const kept = await w.snapshot();
     fs.rmSync(w.at("home/.claude"));
     assert.notStrictEqual(stillAllowed(kept), "same");
+}));
+
+// ---- the path as given
+
+const given = (w, arg) => buildSnapshot(findSession(arg, w.projects), w.projects, w.options);
+
+test("a rule on the name of a link inside projects/ covers the path given through it", () => world(async (w) => {
+    const repo = w.at("repo");
+    w.log(w.main, [at(0, f.prompt("go"), repo)]);
+    w.log(w.agent("aaa"), agentRows(repo));
+    w.write(w.agent("aaa", "meta.json"), metaOf({}));
+    fs.symlinkSync("-repo", path.join(w.projects, "-secret-app"));
+    const through = path.join(w.projects, "-secret-app", `${ID}.jsonl`);
+    const file = path.join(w.projects, "-repo", "secret.jsonl");
+    fs.symlinkSync(`${ID}.jsonl`, file);
+    const kept = await given(w, through);
+    assert.strictEqual(stillAllowed(kept), "same");
+    w.settings({ permissions: { deny: ["Read(//**/-secret-*/**/agent-*.jsonl)"] } });
+    assert.strictEqual(stillAllowed(kept), "changed");
+    assert.strictEqual((await given(w, through)).overview.hidden, 1);
+    w.settings({ permissions: { deny: ["Read(//**/-secret-*/**)"] } });
+    assert.strictEqual(stillAllowed(kept), "blocked");
+    await assert.rejects(given(w, through), { reason: "blocked" });
+    // The same process follows the session by the real path it was given back.
+    await assert.rejects(given(w, w.main), { reason: "blocked" });
+    w.settings({ permissions: { deny: ["Read(//**/secret*.jsonl)"] } });
+    await assert.rejects(given(w, file), { reason: "blocked" });
+}));
+
+test("unusable saved rules are named, and saving them again helps", () => world(async (w) => {
+    w.log(w.main, [at(0, f.prompt("go"), w.at("repo"))]);
+    const kept = await w.snapshot();
+    w.write(w.at("data/data/limits", `${ID}.json`), "{");
+    assert.strictEqual(stillAllowed(kept), "saved");
+    await assert.rejects(w.build(), { reason: "saved", message: REASONS.saved });
+    assert.match(REASONS.saved, /saved rules.*\/metamorph/);
+    saveLiveRules(w.at("data"), ID, CURRENT.live);
+    await w.build();
 }));

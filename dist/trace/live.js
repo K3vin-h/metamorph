@@ -17,7 +17,7 @@ const TICK_MS = 10000;
 // File times come from a coarser clock, which can be some milliseconds behind.
 const CLOCK_MARGIN_MS = 50;
 // Failures that mean the facts held so far may not be shown any more.
-const CLOSING = new Set(["excluded", "blocked", "settings", "changed"]);
+const CLOSING = new Set(["excluded", "blocked", "saved", "settings", "changed"]);
 
 // A watched file's part of the stamp. It also changes when the file has gone quiet, and again when an open call in it
 // stops counting, since what was running then no longer is.

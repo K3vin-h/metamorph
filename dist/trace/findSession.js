@@ -39,6 +39,10 @@ function matchesById(id, projectsRoot) {
         .map((f) => path.join(projectsRoot, d.name, f)));
 }
 
+// A log's real path -> the other paths this process was given for it. Rules must allow those too, also when the
+// log is asked for again by the real path.
+const GIVEN = new Map();
+
 // Resolve a session ID (8+ characters) or a path to one readable log inside projectsRoot. No message quotes a folder
 // or file name; a session ID is hex, so quoting the one asked for is safe.
 function findSession(arg, projectsRoot) {
@@ -66,12 +70,25 @@ function findSession(arg, projectsRoot) {
     }
     if (!stat.isFile())
         throw new TraceError("The session file is not a regular file");
+    if (candidate !== real)
+        GIVEN.set(real, (GIVEN.get(real) ?? new Set()).add(candidate));
     return real;
 }
 
-// May a log be opened? Rules must allow its real path and the name Claude Code gives it, under projectsRoot as
-// written, which may lie behind a link. A log whose name can't be worked out may not.
-function mayOpenByBothNames(mayOpenLog, projectsRoot) {
+// A file of a session (its log, or one below its folder) as it is named under each path given for the log.
+function givenNames(file) {
+    return [...GIVEN].flatMap(([real, paths]) => {
+        const folder = real.slice(0, -".jsonl".length);
+        if (file === real)
+            return [...paths];
+        return file.startsWith(folder + path.sep)
+            ? [...paths].map((given) => given.slice(0, -".jsonl".length) + file.slice(folder.length)) : [];
+    });
+}
+
+// May a log be opened? Rules must allow its real path, the name Claude Code gives it, under projectsRoot as written,
+// which may lie behind a link, and the paths it was given by. A log whose name can't be worked out may not.
+function mayOpenByEveryName(mayOpenLog, projectsRoot) {
     let real = null;
     try {
         real = fs.realpathSync(projectsRoot);
@@ -81,7 +98,8 @@ function mayOpenByBothNames(mayOpenLog, projectsRoot) {
     }
     return (file) => {
         const inside = real === null ? ".." : path.relative(real, file);
-        return inside.split(path.sep)[0] !== ".." && mayOpenLog(file) && mayOpenLog(path.join(projectsRoot, inside));
+        return inside.split(path.sep)[0] !== ".." && [file, path.join(projectsRoot, inside), ...givenNames(file)]
+            .every((name) => mayOpenLog(name));
     };
 }
 
@@ -121,4 +139,4 @@ async function sessionFolders(mainFile) {
     return isFirstUnknown ? [undefined, ...found] : [...found];
 }
 
-module.exports = { findSession, sessionFolders, mayOpenByBothNames, RUNNING_MS, OPEN_CALL_MS, TraceError, usage };
+module.exports = { findSession, sessionFolders, mayOpenByEveryName, RUNNING_MS, OPEN_CALL_MS, TraceError, usage };

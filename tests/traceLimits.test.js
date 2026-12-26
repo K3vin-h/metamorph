@@ -358,7 +358,8 @@ test("saved rules that are there and can't be used close the logs; missing ones 
         w.write(`data/data/limits/${ID}.json`, bad);
         const limits = w.load({ isCurrent: true, live: live() });
         assert.equal(limits.mayOpenLog(log), false, JSON.stringify(bad));
-        assert.match(limits.notices.join(" "), /saved rules/i);
+        assert.equal(limits.isSavedUnusable, true);
+        assert.ok(limits.notices.every((n) => typeof n === "string"));
     }
     fs.rmSync(saved);
     fs.mkdirSync(saved);

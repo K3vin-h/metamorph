@@ -5,7 +5,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { confinePath, sha256 } = require("../security.js");
-const { sessionFolders, mayOpenByBothNames, RUNNING_MS, OPEN_CALL_MS } = require("./findSession.js");
+const { sessionFolders, mayOpenByEveryName, RUNNING_MS, OPEN_CALL_MS } = require("./findSession.js");
 const { openSession } = require("./readSession.js");
 const { configRoot, loadLimits } = require("./limits.js");
 const { settingsDirs } = require("./limitSources.js");
@@ -27,6 +27,8 @@ const LIMIT_OPTIONS = ["dataRoot", "pluginRoot", "live", "isCurrent", "env", "ho
 // snapshot -> what stillAllowed asks again about it.
 const KEPT = new WeakMap();
 
+const refusal = (limits) => limits.isSavedUnusable ? "saved" : "blocked";
+
 // Everything that comes before a log may be read.
 async function open(mainFile, projectsRoot, options) {
     const file = confinePath(mainFile, [projectsRoot]);
@@ -39,7 +41,7 @@ async function open(mainFile, projectsRoot, options) {
         try {
             const limits = loadLimits({ ...given, folders, sessionId: id });
             // Every question about a log or an info file is asked about both of its names.
-            return { ...limits, mayOpenLog: mayOpenByBothNames(limits.mayOpenLog, projectsRoot) };
+            return { ...limits, mayOpenLog: mayOpenByEveryName(limits.mayOpenLog, projectsRoot) };
         }
         catch {
             throw new FactsError("settings");
@@ -50,7 +52,7 @@ async function open(mainFile, projectsRoot, options) {
     if (limitsNow().excludesSession({ id, folder: path.parse(file).root }))
         throw new FactsError("excluded");
     if (!limitsNow().mayOpenLog(file))
-        throw new FactsError("blocked");
+        throw new FactsError(refusal(limitsNow()));
     try {
         folders = await sessionFolders(file);
     }
@@ -62,7 +64,7 @@ async function open(mainFile, projectsRoot, options) {
     if (limits.excludesSession({ id, folder: folders[0] }))
         throw new FactsError("excluded");
     if (!limitsNow().mayOpenLog(file))
-        throw new FactsError("blocked");
+        throw new FactsError(refusal(limitsNow()));
     const now = options.now ?? Date.now();
     const changedWithin = (log, ms) => now - (fs.statSync(log, { throwIfNoEntry: false })?.mtimeMs ?? 0) < ms;
     const isRecent = (log) => changedWithin(log, RUNNING_MS);
@@ -799,7 +801,7 @@ async function snapshot(mainFile, projectsRoot, options) {
         if (limits.excludesSession({ id: session.id, folder: session.folders[0] }))
             return "excluded";
         if (!limits.mayOpenLog(session.file))
-            return "blocked";
+            return refusal(limits);
         const placed = known.map((agent) => placedNow(limits, agent));
         return policyOf(limits, session.file, placed, namesOf(limits)) === policy ? "same" : "changed";
     };

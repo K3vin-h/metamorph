@@ -312,7 +312,7 @@ test("changed limits or names: dropped with the numbers before any answer, and b
     }));
 
 test("facts that may not be shown: dropped, with the sentence, also from the ping", async () => {
-    for (const reason of ["settings", "blocked", "excluded"]) {
+    for (const reason of ["settings", "blocked", "saved", "excluded"]) {
         await following(async ({ live, world, later }) => {
             world.said = () => reason;
             const state = live.poll();
@@ -407,8 +407,8 @@ test("a failed rebuild after a drop leaves nothing on show, and is tried again",
 });
 
 test("a held snapshot stays when the log can't be read or worked out, and goes when it may not be shown", async () => {
-    for (const reason of ["no-log", "too-large", "failed", "excluded", "blocked", "settings", "closes"]) {
-        const closes = ["excluded", "blocked", "settings", "closes"].includes(reason);
+    for (const reason of ["no-log", "too-large", "failed", "excluded", "blocked", "saved", "settings", "closes"]) {
+        const closes = ["excluded", "blocked", "saved", "settings", "closes"].includes(reason);
         let refuse = false;
         await following(async ({ live, file, later }) => {
             refuse = true;
@@ -538,4 +538,11 @@ test("the main log rebuilds again at 15 minutes, when an open call stops countin
         await later(6 * 60000);
         await later();
         assert.equal(count.builds, 3);
+    }));
+
+test("saved rules that can't be used take the facts away", () =>
+    following(async ({ live, world }) => {
+        world.said = () => "saved";
+        assert.deepEqual(live.check(), { status: 403, error: REASONS.saved });
+        assert.equal(live.snapshot(), null);
     }));
