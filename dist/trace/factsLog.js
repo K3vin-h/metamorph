@@ -8,7 +8,7 @@ const { textOf, SKILL_BODY, INTERRUPTED, LOCAL_OUTPUT, isErrorObject, pathsOf, c
 const { blocksOf, isObject } = require("./requests.js");
 const { toolLabel, modelLabel, SKILL_NAME } = require("./factsCheck.js");
 const { tokenize } = require("./shellFiles.js");
-const { commandOf } = require("./commands.js");
+const commands = require("./commands.js");
 const { match, wholeSkill } = require("./names.js");
 
 const EDITORS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
@@ -199,7 +199,7 @@ function finalRequest(request) {
 // they point at their steps, which get their numbers only when the whole log is read.
 function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
     const log = { steps: [], moments: [], calls: [], requests: new Set(), spawns: new Map(), children: new Map(),
-        runs: new Set(), model: null, first: null, parts: 0, isOver: false, ids: new Set() };
+        runs: new Set(), model: null, first: null, started: null, firstQueued: null, parts: 0, isOver: false, ids: new Set() };
     const open = new Map(); // id -> the call a result with that id answers
     const usedIds = log.ids;
     const seenRows = new Set();
@@ -207,18 +207,22 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
     let rows = 0;
     let lastAt = -Infinity; // a step without a time stands behind the step before it
     let time = null; // of the row being read
-    let isAfterFinished = false; // the last row that says who had the time was a finished reply
+    let isQueued = false; // the row being read is an attachment
+    let isAfterFinished = false; // no reply since the last one that finished
     const add = (type) => {
         lastAt = time ?? lastAt;
         const step = { n: 0, type, time, at: lastAt, made: log.steps.length, call: null, skill: null, request: null,
-            isDropped: false };
+            isDropped: false, isQueued };
         log.steps.push(step);
         return step;
     };
     const moment = (kind, block = 0, extra = {}) => {
-        isAfterFinished = extra.finishes === true;
+        // Queued notices and prompts don't change it: an agent that has finished stays so until it replies.
+        if (kind === "reply" || kind === "result")
+            isAfterFinished = extra.finishes === true;
         if (time !== null)
-            log.moments.push({ kind, at: time, order: [rows, block], step: null, request: null, finishes: false, ...extra });
+            log.moments.push({ kind, at: time, order: [rows, block], step: null, request: null, finishes: false, isQueued,
+                ...extra });
     };
     const skillStep = (step, logged) => {
         const name = match(names.skills, logged);
@@ -246,7 +250,10 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
         const files = new Map(pathsOf(name, input, row.cwd).map((f) => [sha256(f.path), f.label]));
         call.files = [...files].map(([hash, label]) => ({ hash, action, label }));
         if (name === "Bash") {
-            ({ command: call.command, program: call.program } = commandOf(input.command));
+            // The words for a command that worked, and for one that failed or whose end nobody knows. The second holds
+            // until a result says which it is.
+            call.words = [commands.commandOf(input.command, false), commands.commandOf(input.command, true)];
+            Object.assign(call, call.words[1]);
             // Hashed once for the call: once for each check of a long command would take quadratic time.
             const text = typeof input.command === "string" ? input.command.trim() : "";
             const hash = sha256(JSON.stringify([row.cwd, text]));
@@ -266,8 +273,11 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
             log.spawns.set(id, call);
     };
     const finish = (row, block, index) => {
-        moment("result", index);
         const call = open.get(keyOf(block.tool_use_id));
+        const denied = Boolean(row.toolDenialKind);
+        const failed = !denied && Boolean(block.is_error || isErrorObject(block.content));
+        // An agent that handed in its report has finished: what comes next, it waited for.
+        moment("result", index, { finishes: call?.tool === "SubagentHandback" && !denied && !failed });
         const agentKey = keyOf(row.toolUseResult?.agentId);
         // Only a call that starts agents shows whose an agent is; a message to one names it too.
         if (agentKey && call?.step.type === "subagent" && !log.children.has(agentKey))
@@ -284,13 +294,13 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
         call.done = true;
         if (time !== null)
             call.result = { at: time, order: [rows, index] };
-        const denied = Boolean(row.toolDenialKind);
-        const failed = !denied && Boolean(block.is_error || isErrorObject(block.content));
         const toBackground = Boolean(row.toolUseResult?.backgroundTaskId);
         // Moved to the background or interrupted: the command had not finished.
         const isUnfinished = toBackground || Boolean(row.toolUseResult?.interrupted);
         call.background = !denied && !failed && (call.background || toBackground);
         call.outcome = denied ? "denied" : failed ? "failed" : call.background || isUnfinished ? "unknown" : "ok";
+        if (call.words)
+            Object.assign(call, call.words[call.outcome === "failed" || call.outcome === "unknown" ? 1 : 0]);
         // A cancelled, refused or hook-blocked call is an error too, but no command ran.
         const hasExitCode = block.is_error === true && EXIT_CODE.test(textOf(block.content));
         for (const check of call.checks)
@@ -314,7 +324,10 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
                     request = other;
             }
             else if (!other.id && log.requests.delete(other)) {
-                request.usage ??= other.usage;
+                if (other.usageRow > request.usageRow) {
+                    request.usage = other.usage;
+                    request.usageRow = other.usageRow;
+                }
                 // One request, one reply step: the earlier one stays. Its names follow it through "into".
                 other.into = request;
                 const [kept, dropped] = [request.step, other.step].sort((a, b) => a.made - b.made);
@@ -322,7 +335,7 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
                 dropped.isDropped = true;
             }
         }
-        request ??= { id: null, usage: null, step: null, into: null };
+        request ??= { id: null, usage: null, usageRow: 0, step: null, into: null }; // usageRow: where the usage stands
         request.id ??= id;
         log.requests.add(request);
         for (const name of [id, ...refs]) {
@@ -348,7 +361,11 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
                 request.step.request = request;
             }
             // Rows of one request repeat its usage; the last one that can be read counts.
-            request.usage = usageOf(message.usage) ?? request.usage;
+            const usage = usageOf(message.usage);
+            if (usage) {
+                request.usage = usage;
+                request.usageRow = rows;
+            }
             step = request.step;
             log.model = modelLabel(message.model);
         }
@@ -427,8 +444,14 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
         seenRows.add(uuid);
         rows += 1;
         time = timeOf(row.timestamp);
-        if (time !== null)
-            log.first = Math.min(log.first ?? time, time);
+        isQueued = row.type === "attachment";
+        if (time !== null) {
+            // An attachment's time counts apart: see dropEarlier.
+            const key = isQueued ? "firstQueued" : "first";
+            log[key] = Math.min(log[key] ?? time, time);
+            if (row.type === "user" || row.type === "assistant")
+                log.started = Math.min(log.started ?? time, time);
+        }
         if (row.type === "assistant")
             onAssistant(row);
         else if (row.type === "user")
@@ -439,6 +462,25 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
             add("summary");
     };
     return { log, onRow };
+}
+
+// A new agent's log can begin with messages queued hours before it existed. They are its parent's: an attachment from
+// before the first user or assistant row makes no step, no moment and no start.
+function dropEarlier(log) {
+    if (log.started === null) {
+        const times = [log.first, log.firstQueued].filter((t) => t !== null);
+        log.first = times.length > 0 ? Math.min(...times) : null;
+        return;
+    }
+    const isEarlier = (isQueued, time) => isQueued && time !== null && time < log.started;
+    log.moments = log.moments.filter((m) => !isEarlier(m.isQueued, m.at));
+    log.steps = log.steps.filter((s) => !isEarlier(s.isQueued, s.time));
+    // A step without a time stands behind the step before it, which may be another one now.
+    let at = -Infinity;
+    for (const step of log.steps) {
+        at = step.time ?? at;
+        step.at = at;
+    }
 }
 
 // null when the log can't be read; broken counts its damaged lines. isRecent: it may still be being written.
@@ -477,6 +519,7 @@ async function readLog(file, { isMain = false, isRecent = false, names } = {}) {
     catch {
         return null;
     }
+    dropEarlier(log);
     // A last line without its end is still being written. After a line's end comes one more, empty, which resets this.
     log.broken = broken - (isRecent && isLastBroken ? 1 : 0);
     return log;

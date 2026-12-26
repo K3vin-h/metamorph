@@ -9,6 +9,8 @@ const BOUNDARY = new Set(["prompt", "notice", "cut"]);
 
 // A real log needs far less: this is the last net against a log made to be slow.
 const MAX_WORK = 2e7;
+// A notice comes whether or not the model is working. Past this long a silence before one, nothing shows that it was.
+const MAX_SILENT_MS = 10 * 60 * 1000;
 
 const byPlace = (at, a, b) => at || a.order[0] - b.order[0] || a.order[1] - b.order[1];
 const byTime = (a, b) => byPlace(a.at - b.at, a, b) || (a.isAfter || 0) - (b.isAfter || 0);
@@ -135,17 +137,34 @@ function sharing(length) {
     };
 }
 
-// What an interval without any call was.
-function answer(state, finished, closing, isTail) {
-    if (state === "owed")
-        return isTail || closing.kind === "reply" || closing.kind === "notice" || closing.kind === "cut" ? "model" : "unknown";
+// What an interval without any call was. idle: no reply since the last one that finished, or since an interruption.
+// isCut: main was interrupted and nothing has happened since. below: the log is not main's.
+function answer({ state, finished, idle, isCut, isNoticed, below }, closing, isTail, ms) {
+    // The stretch up to now of a running agent (isTail) ends with no row.
+    const waits = below ? "waiting for agents" : "waiting for you";
+    if (!isTail && isCut && (closing.kind === "prompt" || closing.kind === "notice"))
+        return closing.kind === "prompt" ? "waiting for you" : "waiting for agents";
+    // The summary of a compaction: the model did nothing for the reply before it.
+    if (!isTail && idle && closing.kind === "other")
+        return waits;
+    if (state === "owed") {
+        // Messages can be logged for an agent that has finished; until it replies, silence is not its work.
+        if (!isTail && idle && closing.kind === "prompt")
+            return "waiting for you";
+        // A running agent's last stretch counts as ending with a notice when a notice was the last thing logged.
+        if (idle && (isTail ? isNoticed : closing.kind === "notice") && ms > MAX_SILENT_MS)
+            return "waiting for agents";
+        return isTail || closing.kind === "reply" || closing.kind === "cut" || (closing.kind === "notice" && ms <= MAX_SILENT_MS)
+            ? "model" : "unknown";
+    }
     if (state !== "finished")
         return "unknown";
     if (closing.kind === "prompt")
         return "waiting for you";
     if (closing.kind === "notice")
         return "waiting for agents";
-    return closing.kind === "reply" && closing.request === finished ? "model" : "unknown";
+    // After a report any reply is its last words; else only one of the request that finished.
+    return closing.kind === "reply" && (finished === null || closing.request === finished) ? "model" : "unknown";
 }
 
 // Joins an interval to the one before when they touch.
@@ -158,7 +177,7 @@ function join(list, next, isSame) {
 }
 
 // null when the work would pass maxWork: moments, calls, and the hidden tools open in each interval.
-function sweep({ now, running, moments, calls }, maxWork = MAX_WORK) {
+function sweep({ now, running, below = false, moments, calls }, maxWork = MAX_WORK) {
     let work = moments.length + calls.length;
     if (work > maxWork)
         return null;
@@ -203,6 +222,9 @@ function sweep({ now, running, moments, calls }, maxWork = MAX_WORK) {
 
     let state = "none";
     let finished = null;
+    let idle = false;
+    let isCut = false;
+    let isNoticed = false; // the last prompt, notice, result or reply was a notice
     let lostUntil = -Infinity;
     let stop = times.length ? times[times.length - 1] : null;
     let row = 0;
@@ -241,17 +263,32 @@ function sweep({ now, running, moments, calls }, maxWork = MAX_WORK) {
             lostUntil = Math.max(lostUntil, lost[gone].until);
         for (; row < rows.length && rows[row].at === from; row++) {
             const { kind, request, finishes } = rows[row];
+            if (kind !== "cut" && kind !== "other")
+                isNoticed = kind === "notice";
             if (kind === "reply") {
                 state = finishes && !tools.count && !openWaiting ? "finished" : "owed";
                 finished = request;
+                idle = state === "finished";
+                isCut = false;
+            }
+            else if (kind === "result" && finishes && !tools.count && !openWaiting) {
+                state = "finished";
+                finished = null;
+                idle = true;
+                isCut = false;
             }
             else if (kind === "prompt" || kind === "notice" || kind === "result") {
                 state = "owed";
+                isCut = false;
+            }
+            else if (kind === "cut" && !below) {
+                idle = true;
+                isCut = true;
             }
         }
 
         const isTail = i === times.length - 1;
-        if (isTail && !(running && now > from && (tools.count || openWaiting || state === "owed")))
+        if (isTail && !(running && now > from && (tools.count || openWaiting || (state === "owed" && !isCut))))
             break;
         const to = isTail ? now : times[i + 1];
         const ms = to - from;
@@ -281,7 +318,7 @@ function sweep({ now, running, moments, calls }, maxWork = MAX_WORK) {
                 waited(from, ms);
             continue;
         }
-        const doing = lostUntil > from ? "unknown" : answer(state, finished, rows[row], isTail);
+        const doing = lostUntil > from ? "unknown" : answer({ state, finished, idle, isCut, isNoticed, below }, rows[row], isTail, ms);
         while (reply < replies.length && replies[reply].at < to)
             reply++;
         stretch(doing, from, ms, doing === "model" && reply < replies.length ? replies[reply].n : null, end);
