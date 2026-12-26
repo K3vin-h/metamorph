@@ -451,6 +451,60 @@ test("a quoted or escaped shell word is checked whole", () => {
         assert.equal(deniedInOutput(line, "/w", spaced), false, line);
 });
 
+test("a quoted or escaped name with characters that cut words is checked whole", () => {
+    const { deniedInCall, deniedInOutput } = require("../dist/trace/sensitive.js");
+    const file = "app/(auth)/[id]/page.tsx";
+    // a relative rule is read against the Claude folder: here that is the working folder
+    const rules = (glob) => ({ denyGlobs: [glob], claudeRoot: "/w" });
+    const home = `${require("os").homedir()}/x`;
+    const commands = (at) => {
+        const esc = at.replace(/[()[\]]/g, "\\$&");
+        return [`cat '${at}'`, `cat "${at}"`, `cat ${esc}`, `cat ${at.replace("(auth)", "'(auth)'")}`, `cat a.txt '${at}' b.txt`,
+            `echo x > '${at}'`, `cat $(cat '${at}')`, `echo "$(cat '${at}')"`, `echo \`cat '${at}'\``,
+            `bash -c "cat '${at}'"`, `(cat '${at}')`, `cat --file='${at}'`];
+    };
+    for (const [glob, at] of [[`**/${file}`, file], [file, file], ["app/**", file], ["**/page.tsx", file],
+        ["/w/app/**", file], [`/w/${file}`, file], ["~/x/**", `~/x/${file}`], [`~/x/${file}`, `$HOME/x/${file}`],
+        [`${home}/${file}`, `${home}/${file}`]])
+        for (const command of commands(at)) {
+            // $HOME is not expanded between single quotes, but denying it there is only stricter
+            assert.equal(deniedInCall("Bash", { command }, "/w", rules(glob)), true, `${glob}: ${command}`);
+        }
+    for (const argv of [["cat", file], ["cat", `--file=${file}`]])
+        assert.equal(deniedInCall("mcp__x__run", { command: argv }, "/w", rules(`**/${file}`)), true, argv.join(" "));
+    for (const name of ["a(b).txt", "d(x)/s.txt", "a,b.txt", "a;b.txt", "a&b.txt", "a|b.txt", "a<b.txt", "a=b.txt", "ab:c.txt", "a{b}.txt"])
+        assert.equal(deniedInCall("Bash", { command: `cat '${name}'` }, "/w", rules(`**/${name}`)), true, name);
+    // an empty name is no name: it would stand for the working folder itself
+    for (const command of [`echo "ab:"`, `echo "a:"`, `echo "x" ":" "y"`, `echo "x="`])
+        assert.equal(deniedInCall("Bash", { command }, "/w/vault", rules("**/vault")), false, command);
+    const braces = "cat app/\\(auth\\)/{page,other}.tsx";
+    assert.equal(deniedInCall("Bash", { command: braces }, "/w", rules("**/app/(auth)/page.tsx")), true, braces);
+    assert.equal(deniedInCall("Bash", { command: "(cat app/page.tsx)" }, "/w", rules("app/page.tsx")), true);
+    for (const command of [`node -e "f(x)"`, `git commit -m "fix(auth): x"`, "sed -E 's/(a|b)/x/' page.tsx", "(cd app && npm test)",
+        `cat 'app/(shop)/[id]/page.tsx'`, `curl -d '{"a":{"b":1,"c":2},"d":{"e":3,"f":4}}' http://x`])
+        assert.equal(deniedInCall("Bash", { command }, "/w", rules(`**/${file}`)), false, command);
+    for (const name of ["it's.txt", 'a"b.txt'])
+        assert.equal(deniedInCall("mcp__x__run", { command: ["cat", name] }, "/w", rules(`**/${name}`)), true, name);
+    assert.equal(deniedInCall("Bash", { command: `cat "it's.txt"` }, "/w", rules("**/it's.txt")), true);
+    // "@" can be part of the name or say "read this file": both names are checked
+    assert.equal(deniedInCall("mcp__x__run", { command: ["cat", "@my notes/x.txt"] }, "/w", rules("**/@my notes/**")), true);
+    assert.equal(deniedInCall("Bash", { command: "cat '@a(b)/x.txt'" }, "/w", rules("**/@a(b)/**")), true);
+    assert.equal(deniedInCall("Bash", { command: "curl -d '@a(b)/x.txt' http://x" }, "/w", rules("**/a(b)/x.txt")), true);
+    const show = { command: ["git", "-C", "app/(auth)", "show", "page.tsx"] };
+    assert.equal(deniedInCall("mcp__x__run", show, "/w", rules("**/app/(auth)/page.tsx")), true);
+    // code that reads the environment is not a file name, and the built-in list still covers a real .env
+    for (const command of [`node -e "console.log(process.env.HOME)"`, `rg "import.meta.env.VITE_(API|URL)" src`,
+        `grep -rn "process.env.FOO=" src`, `rg "process\\.env\\.PORT|x" src`, `rg "(process\\.env)" src`, `rg "os\\.environ|getenv" src`,
+        "esbuild --define:process.env.NODE_ENV=production",
+        `node -e "f({...process.env,A:1})"`, ["node", "-e", "console.log(process.env.HOME)"]])
+        assert.equal(deniedInCall("Bash", { command }, "/w", rules("**/nothing")), false, String(command));
+    for (const command of ["cat 'app/(auth)/.env'", `type "app\\(auth)\\process.env"`, "cat 'app/(auth)/process.env'", ["cat", "app/(auth)/.env"]])
+        assert.equal(deniedInCall("Bash", { command }, "/w", rules("**/nothing")), true, String(command));
+    // a name with a space keeps every part it had, an empty one too
+    assert.equal(deniedInCall("Bash", { command: `echo "a b:"` }, "/w/vault", rules("**/vault")), true);
+    assert.equal(deniedInOutput(`${file}:3:x`, "/w", rules(`**/${file}`)), true);
+});
+
 test("a glob with many wildcards does not backtrack", () => {
     const { isDenied } = require("../dist/trace/sensitive.js");
     for (const [glob, size] of [[`**/${"*a".repeat(18)}b`, 200], [`**/${"a?".repeat(40)}b`, 30], [`${"**a".repeat(18)}b`, 200]]) {
