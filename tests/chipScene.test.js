@@ -165,3 +165,7 @@ test("Steps says whether something failed, for the All / Failed switch", () => {
     assert.strictEqual(at(demo, { view: "steps" }).hasFailed, false);
     assert.strictEqual(at(demo, { view: "steps", agent: "agent-7" }).hasFailed, true);
 });
+
+test("the switch stays while only failed steps are asked for, so that it can be turned back", () => {
+    assert.strictEqual(at(demo, { view: "steps", only: "failed" }).hasFailed, true);
+});

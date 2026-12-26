@@ -33,6 +33,9 @@ function viewOf(snapshot, state, head, columns, rows) {
     return made;
 }
 
+// Lines of at most `columns`, cut between words where there is a space.
+const wrapped = (text, columns) => text.match(new RegExp(`.{1,${columns}}(?= |$)|.{1,${columns}}`, "g")).map((l) => l.trim());
+
 async function once({ build, check, head, stdout }) {
     try {
         const snapshot = await build({ have: 0 });
@@ -61,6 +64,7 @@ async function runTerminal({ build, check, head, stdin, stdout, env = process.en
     let gone = "";
     let cursor = -1;
     let keys = false;
+    let info = false; // the notices behind the small "i"
     let isBuilding = false;
     let isOver = false;
     let finish;
@@ -122,7 +126,11 @@ async function runTerminal({ build, check, head, stdin, stdout, env = process.en
         state = shown.state;
         shown.gone = shown.gone || gone;
         cursor = Math.min(cursor, shown.rows.length - 1);
-        stdout.write(CLEAR + ansi(screenOf(shown, { columns, rows, keys, cursor }), { color }).replaceAll("\n", "\r\n"));
+        // As on the page: a small "i" with the number of notices in the last line. The keys show them too.
+        const count = shown.notices.length;
+        const mark = count ? [`i ${count}`, ...(info && !keys ? shown.notices.flatMap((n) => wrapped(n, columns)) : [])] : [];
+        const screen = ansi(screenOf(shown, { columns, rows: rows - mark.length, keys, cursor }), { color });
+        stdout.write(CLEAR + [screen, ...mark].join("\n").replaceAll("\n", "\r\n"));
     }
 
     // One reading at a time.
@@ -194,6 +202,10 @@ async function runTerminal({ build, check, head, stdin, stdout, env = process.en
             open({ ...state, measure: state.measure === "tokens" ? "time" : "tokens", part: "", at: 0 });
         else if (key === "x" && shown.hasFailed)
             open({ ...state, only: state.only ? "" : "failed", step: 0, at: 0 });
+        else if (key === "i") {
+            info = !info;
+            draw();
+        }
         else if (key === "?") {
             keys = !keys;
             draw();

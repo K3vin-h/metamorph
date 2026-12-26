@@ -84,6 +84,8 @@ let answered: Answer | null = null; // and the answer in it, for the keys
 let timer: Timer | null = null;
 // One run for each wish and size; only a timer or a key asks for one again.
 const ran = new Set<string>();
+// The size each surface drew last: coming back to one whose drawing is gone asks for it again.
+const sizeOn = new Map<RenderSurface, string>();
 let isRunning = false;
 let isFresh = false; // "Read again" was pressed
 let epoch = 0; // closing and reopening: what was asked before is thrown away
@@ -402,6 +404,7 @@ export const register: Register = on => {
     const source = args === "demo" ? "demo" : "session";
     forget();
     ran.clear();
+    sizeOn.clear();
     await update($, view, (v): View => ({ ...v, source, mode, want: BASE, shown: {}, turn: v.turn + 1, command: "", keys: false, info: false }));
     await $.ui.open({ id: PANE, title: "metamorph", focus: true, columns: 64, rows: 40 });
     return {};
@@ -453,7 +456,9 @@ export const register: Register = on => {
     const job: Job = { turn: v.turn, source: v.source, log, want: v.want, size, columns, rows, pixels, picture };
     onScreen = job;
     const entry = v.shown[size];
-    if (entry?.wish !== wish && !ran.has(runOf(job)) && !(wished && runOf(wished) === runOf(job))) {
+    const isNewHere = !ran.has(runOf(job)) || sizeOn.get(e.surface) !== size;
+    sizeOn.set(e.surface, size);
+    if (entry?.wish !== wish && isNewHere && !(wished && runOf(wished) === runOf(job))) {
       // A timed question must not take the place of this one: its `same` would leave this undrawn.
       timer?.cancel();
       wished = isFresh ? { ...job, fresh: true } : job;
