@@ -346,3 +346,47 @@ test("a call without a result is not guessed across an interruption, though a re
     const { segments, missing } = sweep(input([P(0), R(2000, "Bash#a"), C(5000), R(9000), Rend(10000)]));
     assert.deepStrictEqual([segments.filter((s) => s.tool !== null), missing], [[], true]);
 });
+
+// ---- speed: a log made to be slow must not stop the server
+
+const timed = (given, ...more) => {
+    const started = Date.now();
+    const out = sweep(given, ...more);
+    return { out, took: Date.now() - started };
+};
+
+test("40,000 calls without a result are placed at once", () => {
+    const rows = Array.from({ length: 40000 }, (_, i) => R(i * 10, `Bash#${i}`));
+    const { out, took } = timed(input(rows));
+    assert.strictEqual(out.segments.filter((s) => s.tool !== null).length, 39999);
+    assert.ok(took < 2000, `${took} ms`);
+});
+
+test("20,000 calls open at once share the time at once, to the last ms", () => {
+    const n = 20000;
+    const rows = [...Array.from({ length: n }, (_, i) => R(i * 7, `Bash#${i}`)),
+        ...Array.from({ length: n }, (_, i) => X(n * 7 + i * 11, String(i)))];
+    // The results are matched here: input would look through all calls for each one.
+    const given = input(rows.map((row) => row.kind === "reply" ? { ...row, request: "one" } : { kind: "other", at: row.at }));
+    const byId = new Map(given.calls.map((c) => [c.id, c]));
+    rows.forEach((row, i) => {
+        if (row.kind === "result") {
+            given.moments[i].kind = "result";
+            byId.get(row.id).result = { at: row.at, order: [i, 0] };
+        }
+    });
+    const { out, took } = timed(given);
+    assert.ok(out.calls.every((c) => c.segment !== null));
+    assert.strictEqual(out.segments.reduce((sum, s) => sum + s.own, 0), out.stop - out.first);
+    assert.ok(out.segments.every((s) => s.own >= 0 && s.own <= s.ms));
+    assert.ok(took < 2000, `${took} ms`);
+});
+
+test("work past the budget gives no times at all", () => {
+    const given = input([P(0), R(1000, "Read#a", "Read#b"), X(2000, "a"), X(3000, "b"), Rend(4000)]);
+    given.calls.forEach((c) => c.hidden = true);
+    // 5 moments, 2 calls and 3 shares of hidden tools.
+    assert.strictEqual(sweep(given, 9), null);
+    assert.notStrictEqual(sweep(given, 10), null);
+    assert.strictEqual(sweep(input([P(0), Rend(1)]), 1), null);
+});

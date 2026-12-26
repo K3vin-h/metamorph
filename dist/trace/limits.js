@@ -38,6 +38,7 @@ const NOTICE = {
     main: "This session ran in a git worktree whose main checkout can't be found, so its rules may be missing and file contents are hidden.",
     config: "CLAUDE_CONFIG_DIR is not a full path, so your settings can't be found and logs and file contents are hidden. Set it to a full path.",
     logs: "A Read rule covers Claude Code's logs, so they are not opened.",
+    names: "Names are not shown, because file contents are withheld.",
     past: "Only the rules in settings files are known for this session, not ones set on the command line.",
     evidence: "Hooks or mods are turned off, or metamorph can't tell, so the pane and run records stay off.",
 };
@@ -87,12 +88,12 @@ function readExclude(dataRoot, pluginRoot) {
         throw new TraceError(`trace.exclude in ${found.file} can't be used: ${problem[0]} must be ${problem[1]}`);
     const { agents = [], projects = [], sessions = [] } = trace?.exclude ?? {};
     const [a, p, s] = [agents, projects, sessions].map((list) => list.map((v) => v.trim()));
-    return { agents: a, projects: p, sessions: s };
+    return { agents: a, projects: p, sessions: s, names: trace?.names !== false };
 }
 
 const fold = (name) => name.trim().normalize("NFC").toLowerCase();
 
-function exclusions({ agents, projects, sessions }, { expand, home }) {
+function exclusions({ agents, projects, sessions, names: isNamed }, { expand, home }) {
     const names = new Set(agents.map(fold));
     const roots = withReal(projects.map(expand)).map(foldedNames);
     const homes = withReal([home]);
@@ -111,6 +112,8 @@ function exclusions({ agents, projects, sessions }, { expand, home }) {
         }
     };
     return {
+        // trace.names: may the user's own agent and skill names be read from the disk?
+        names: isNamed,
         // An unknown type counts as excluded while the user excludes any agent.
         excludesAgent({ id, type }) {
             if (id === "main" || names.size === 0)
@@ -320,6 +323,8 @@ function loadLimits({ dataRoot, pluginRoot, folders, sessionId, live, isCurrent 
     const keys = [...why];
     if (!isClosed && !mayOpenLog(path.join(userRoot, "projects", "-metamorph-any", "metamorph-any.jsonl")))
         keys.push("logs");
+    if (!contents && exclude.names)
+        keys.push("names");
     if (contents && known.length === 0)
         keys.push("past");
     if (!evidence)

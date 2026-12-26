@@ -1,0 +1,711 @@
+"use strict";
+// buildSnapshot against the trace contract, on made-up homes in temp folders only.
+const test = require("node:test");
+const assert = require("assert");
+const fs = require("fs");
+const path = require("path");
+const crypto = require("crypto");
+const { buildSnapshot, stillAllowed, newNumbers, checkFacts, FactsError } = require("../dist/trace/facts.js");
+const { checkSnapshot } = require("./_snapshotCheck.js");
+const f = require("./_traceFixture.js");
+
+const { world } = f;
+const T = Date.parse("2026-12-20T10:00:00.000Z");
+const iso = (ms) => new Date(T + ms).toISOString();
+// After the last row, so nothing is running.
+const LATER = () => Date.now() + 1e9;
+
+// Rows at a given time, in the repo of the world.
+function rows(w, extra = {}) {
+    const at = (ms, row) => ({ ...row, timestamp: iso(ms), cwd: w.at("repo"), ...extra });
+    const say = (ms, request, content, { stop, ...more } = {}) => {
+        const row = f.assistant(content, { requestRef: request, id: `m-${request}`,
+            usage: { input_tokens: 1, cache_read_input_tokens: 10, cache_creation_input_tokens: 2, output_tokens: 3 }, ...more });
+        row.message.model = "claude-opus-5-6";
+        row.message.stop_reason = stop;
+        return at(ms, row);
+    };
+    return {
+        at, say,
+        prompt: (ms, value = "go") => at(ms, f.prompt(value)),
+        use: (ms, request, ...calls) => say(ms, request, calls.map(([id, name, input]) => f.toolUse(id, name, input ?? {}))),
+        end: (ms, request) => say(ms, request, [f.text("done")], { stop: "end_turn" }),
+        result: (ms, id, extra2) => at(ms, f.toolResult(id, "ok", extra2)),
+        notice: (ms) => at(ms, f.user("news", { origin: { kind: "task-notification" } })),
+    };
+}
+const metaOf = (fields) => ({ agentType: "Explore", spawnDepth: 1, finished: true, ...fields });
+
+// The reader gives every entry of tools "missing"; the checker learns it in another branch, so a refusal of the
+// snapshot as built is checked again without it.
+function checked(snapshot, { isFresh = true } = {}) {
+    const copy = structuredClone({ revision: snapshot.revision, overview: snapshot.overview, flame: snapshot.flame,
+        traces: snapshot.traces });
+    const check = () => checkSnapshot({ snapshot: copy, names: snapshot.names, isFresh });
+    try {
+        check();
+    }
+    catch {
+        copy.overview.agents.forEach((a) => a.tools?.forEach((t) => delete t.missing));
+        check();
+    }
+    for (const part of [snapshot.overview, snapshot.flame, ...snapshot.traces])
+        checkFacts(part, snapshot.names);
+    return snapshot;
+}
+const heldOf = (s) => JSON.parse(JSON.stringify({ revision: s.revision, overview: s.overview, flame: s.flame,
+    traces: s.traces, policy: Number.parseInt(crypto.createHash("sha256").update(s.policy).digest("hex").slice(0, 12), 16) }));
+const main = (s) => s.overview.agents[0];
+const stepsOf = (s, id = "main") => s.traces.find((t) => t.agent === id).steps;
+const segmentsOf = (s, id = "main") => s.flame.agents.find((a) => a.id === id).segments;
+
+// The contract's tiny sample: a test fails, and Explore is started in the same reply.
+function tiny(w) {
+    const r = rows(w);
+    w.log(w.main, [
+        r.prompt(0),
+        r.use(4000, "q1", ["c1", "Bash", { command: "npm test" }], ["c2", "Agent", { run_in_background: true }]),
+        r.result(4000, "c2", { toolUseResult: { agentId: "aaa" } }),
+        r.at(10000, f.toolResult("c1", "Exit code 1\n1 failing", { isError: true })),
+        r.end(12000, "q2"),
+    ]);
+    const s = rows(w, { isSidechain: true });
+    w.log(w.agent("aaa"), [s.prompt(4000), s.use(7000, "a1", ["d1", "Read", { file_path: w.at("repo/src/a.js") }]),
+        s.result(8000, "d1"), s.end(10000, "a2")]);
+    w.write(w.agent("aaa", "meta.json"), metaOf({ toolUseId: "c2" }));
+}
+
+test("one read gives the overview, the flame and a trace for each agent", () => world(async (w) => {
+    tiny(w);
+    const s = checked(await w.snapshot({ now: LATER() }));
+    assert.strictEqual(s.revision, 1);
+    assert.deepStrictEqual(s.overview.time, { work: 18000, clock: 12000, waitingForYou: 0, unknown: 0, about: false,
+        missing: false });
+    assert.strictEqual(s.overview.startedAt, iso(0));
+    assert.deepStrictEqual(s.overview.agents.map((a) => [a.id, a.parentId, a.startedBy, a.name, a.start]),
+        [["main", null, null, "main", 0], ["agent-1", "main", 4, "Explore", 4000]]);
+    assert.deepStrictEqual(segmentsOf(s).map((x) => [x.doing, x.tool, x.start, x.ms, x.own, x.n, x.failed]), [
+        ["model", null, 0, 4000, 4000, 2, false], ["tool", "Bash", 4000, 6000, 6000, 3, true],
+        ["waiting for agents", "Agent", 4000, 0, 0, 4, false], ["model", null, 10000, 2000, 2000, 5, false]]);
+    assert.deepStrictEqual(stepsOf(s).map((x) => [x.type, x.turn, x.request, x.ms, x.outcome, x.command, x.agent]), [
+        ["prompt", 0, null, null, null, null, null], ["reply", 1, 1, 4000, null, null, null],
+        ["tool", 1, 1, 6000, "failed", "Ran the tests", null], ["subagent", 1, 1, 0, "unknown", null, "agent-1"],
+        ["reply", 2, 2, 2000, null, null, null]]);
+    assert.strictEqual(stepsOf(s)[3].background, true);
+    assert.deepStrictEqual(main(s).checks, [{ n: 3, kind: "test", same: 1, ok: false, start: 4000 }]);
+    assert.deepStrictEqual(main(s).tools, [{ tool: "Bash", calls: 1, failed: 1, denied: 0, own: 6000, missing: false },
+        { tool: "Agent", calls: 1, failed: 0, denied: 0, own: 0, missing: false }]);
+    assert.strictEqual(s.ticking, false);
+}));
+
+test("each allowed log is opened once", () => world(async (w) => {
+    tiny(w);
+    const real = fs.promises.open;
+    const opened = [];
+    fs.promises.open = (file, ...rest) => {
+        opened.push(path.basename(file));
+        return real(file, ...rest);
+    };
+    try {
+        await w.snapshot();
+    }
+    finally {
+        fs.promises.open = real;
+    }
+    // The main log is opened twice: once for its folders, once for its facts.
+    assert.deepStrictEqual(opened.sort(), [`${f.SESSION_ID}.jsonl`, `${f.SESSION_ID}.jsonl`, "agent-aaa.jsonl",
+        "agent-aaa.meta.json"].sort());
+}));
+
+test("a tool with a call of unknown length says so", () => world(async (w) => {
+    const r = rows(w);
+    // The Bash call has no result, and a prompt comes before the next reply.
+    w.log(w.main, [r.prompt(0), r.use(1000, "q1", ["c1", "Bash", {}], ["c2", "Read", {}]), r.result(2000, "c2"),
+        r.prompt(50000), r.end(52000, "q2")]);
+    const s = checked(await w.snapshot({ now: LATER() }));
+    assert.deepStrictEqual(main(s).tools.map((t) => [t.tool, t.missing]), [["Read", false], ["Bash", true]]);
+    assert.strictEqual(main(s).time.missing, true);
+    assert.deepStrictEqual(stepsOf(s).filter((x) => x.tool).map((x) => [x.ms, x.end, x.segment === null, x.outcome]),
+        [[null, null, true, "unknown"], [1000, "known", false, "ok"]]);
+}));
+
+test("background, denied, interrupted and unanswered calls", () => world(async (w) => {
+    const r = rows(w);
+    w.log(w.main, [r.prompt(0),
+        r.use(1000, "q1", ["b", "Bash", { command: "npm test", run_in_background: true }], ["d", "Bash", { command: "npm test" }],
+            ["i", "Bash", { command: "npm test" }], ["u", "Edit", { file_path: "x.js" }]),
+        r.result(1100, "b", { toolUseResult: { backgroundTaskId: "t1" } }),
+        r.result(1200, "d", { isError: true, toolDenialKind: "user-rejected" }),
+        r.result(1300, "i", { toolUseResult: { interrupted: true } })]);
+    const running = checked(await w.snapshot({ now: T + 9000 }));
+    assert.deepStrictEqual(stepsOf(running).filter((x) => x.tool).map((x) => [x.outcome, x.background, x.end, x.ms]), [
+        ["unknown", true, "known", 100], ["denied", false, "known", 200], ["unknown", false, "known", 300],
+        ["unknown", false, "running", 8000]]);
+    assert.strictEqual(running.ticking, true);
+    assert.strictEqual(running.overview.session.running, true);
+    assert.strictEqual(running.overview.background, 1);
+    assert.deepStrictEqual(main(running).checks.map((c) => [c.ok, c.same]), [[null, 1], [null, 1]]);
+    assert.deepStrictEqual(main(running).files, []);
+    assert.deepStrictEqual([main(running).errors, stepsOf(running)[3].checks], [[], []]);
+}));
+
+test("a restarted agent keeps its row, and the gap is a wait for agents", () => world(async (w) => {
+    const s = rows(w, { isSidechain: true });
+    w.log(w.main, [rows(w).prompt(0)]);
+    w.log(w.agent("aaa"), [s.prompt(0), s.end(6000, "a1"), s.prompt(126000, "more"), s.end(130000, "a2")]);
+    const made = checked(await w.snapshot({ now: LATER() }));
+    assert.strictEqual(made.overview.agents.length, 2);
+    assert.deepStrictEqual(made.overview.agents[1].time, { work: 10000, waitingForYou: 0, waitingForAgents: 120000,
+        unknown: 0, about: false, missing: false });
+}));
+
+test("a finished mark counts only until the agent goes on", () => world(async (w) => {
+    const s = rows(w, { isSidechain: true });
+    w.log(w.main, [rows(w).prompt(0)]);
+    w.log(w.agent("aaa"), [s.prompt(0), s.end(1000, "a1")]);
+    w.write(w.agent("aaa", "meta.json"), metaOf({ finished: undefined, stoppedByUser: true }));
+    const status = async () => (await w.snapshot({ now: LATER() })).overview.agents[1].status;
+    const written = (ms) => fs.utimesSync(w.agent("aaa", "meta.json"), (T + ms) / 1000, (T + ms) / 1000);
+    written(0);
+    assert.strictEqual(await status(), "stopped");
+    written(-5000);
+    assert.strictEqual(await status(), "unknown");
+}));
+
+test("rows out of order, a repeated row, and rows that make steps without time", () => world(async (w) => {
+    const r = rows(w);
+    const call = r.use(4000, "q1", ["c1", "Read", {}]);
+    const lost = r.at(3500, f.toolResult("c1", "x"));
+    const timeless = { ...r.prompt(0), timestamp: undefined };
+    w.log(w.main, [r.at(-500, f.summaryBoundary(1, 1)), r.prompt(0), call, call, lost, timeless, r.end(6000, "q2")]);
+    const s = checked(await w.snapshot({ now: LATER() }));
+    assert.strictEqual(s.overview.startedAt, iso(-500));
+    assert.deepStrictEqual(stepsOf(s).map((x) => [x.type, x.start]), [["summary", 0], ["prompt", 500], ["reply", 500],
+        ["tool", 4500], ["prompt", null], ["reply", 4500]]);
+    assert.strictEqual(main(s).time.work, 6000);
+}));
+
+test("an API error and a synthetic reply are steps without a request", () => world(async (w) => {
+    const r = rows(w);
+    const synthetic = r.say(3000, "s", [f.text("No response requested.")]);
+    synthetic.message.model = "<synthetic>";
+    w.log(w.main, [r.prompt(0), r.say(2000, "e", [f.text("API Error")], { isApiErrorMessage: true }), synthetic,
+        r.end(4000, "q1")]);
+    const s = checked(await w.snapshot({ now: LATER() }));
+    assert.deepStrictEqual(stepsOf(s).map((x) => [x.type, x.request, x.turn]), [["prompt", null, 0], ["error", null, 0],
+        ["reply", null, 1], ["reply", 1, 2]]);
+    assert.deepStrictEqual(main(s).errors, [{ n: 2, tool: null, start: 0 }]);
+    assert.strictEqual(main(s).requests, 1);
+}));
+
+test("changed lines come from the result alone", () => world(async (w) => {
+    const r = rows(w);
+    const answer = (ms, id, toolUseResult) => r.result(ms, id, { toolUseResult });
+    w.log(w.main, [r.use(0, "q1", ["a", "Edit", {}], ["b", "Write", {}], ["c", "Read", {}], ["d", "Grep", {}]),
+        answer(1, "a", { structuredPatch: [{ lines: [" a", "+b", "+c", "-d"] }] }),
+        answer(2, "b", { type: "create", content: "1\n2\n3\n", structuredPatch: [] }),
+        answer(3, "c", { file: { numLines: 120 } }), answer(4, "d", {})]);
+    const s = checked(await w.snapshot({ now: LATER() }));
+    assert.deepStrictEqual(stepsOf(s).filter((x) => x.tool).map((x) => x.lines), [{ added: 2, removed: 1, read: null },
+        { added: 3, removed: 0, read: null }, { added: null, removed: null, read: 120 }, null]);
+}));
+
+test("an excluded agent is only a number", () => world(async (w) => {
+    tiny(w);
+    w.write(w.agent("aaa", "meta.json"), metaOf({ agentType: "my-own-agent", toolUseId: "c2", model: "claude-haiku-4-5" }));
+    w.write(w.at("home/.claude/agents/my-own-agent.md"), "");
+    w.config({ trace: { exclude: { agents: ["my-own-agent"] } } });
+    const s = checked(await w.snapshot({ now: LATER() }));
+    assert.strictEqual(s.overview.hidden, 1);
+    assert.deepStrictEqual(s.overview.agents.map((a) => a.id), ["main"]);
+    const step = stepsOf(s)[3];
+    assert.deepStrictEqual([step.agent, step.start, step.ms, step.own, step.end, step.segment],
+        ["hidden", null, null, null, null, null]);
+    assert.strictEqual(main(s).tools.find((t) => t.tool === "Agent").missing, true);
+    assert.ok(!JSON.stringify([s.overview, s.flame, s.traces]).includes("haiku"));
+    assert.ok(!JSON.stringify([s.overview, s.flame, s.traces]).includes("my-own-agent"));
+}));
+
+test("agents are numbered by their first row, files by their first use, and a running server keeps both", () => world(async (w) => {
+    const r = rows(w);
+    const s = rows(w, { isSidechain: true });
+    const read = (builder, ms, request, id, file) => [builder.use(ms, request, [id, "Read", { file_path: w.at("repo", file) }]),
+        builder.result(ms + 1, id)];
+    w.log(w.main, [r.prompt(0), ...read(r, 9000, "q1", "c1", "late.js"), ...read(r, 9500, "q2", "c2", "early.js")]);
+    w.log(w.agent("zzz"), [s.prompt(1000), ...read(s, 2000, "z1", "z", "early.js")]);
+    w.log(w.agent("bbb"), [s.prompt(3000)]);
+    w.log(w.agent("aaa"), [s.prompt(3000)]);
+    const numbers = newNumbers();
+    const made = checked(await w.snapshot({ now: LATER(), numbers }));
+    const starts = (snapshot) => snapshot.overview.agents.map((a) => [a.id, a.start]);
+    // zzz started first; aaa and bbb at once, so the logged ID decides.
+    assert.deepStrictEqual(starts(made), [["main", 0], ["agent-1", 1000], ["agent-2", 3000], ["agent-3", 3000]]);
+    assert.deepStrictEqual(made.overview.agents[1].files.map((x) => x.file), [1]);
+    assert.deepStrictEqual(main(made).files.map((x) => x.file), [1, 2]);
+
+    // The session grows: an agent that turns up late with an earlier time takes the next number.
+    w.log(w.agent("ccc"), [s.prompt(500)]);
+    const after = checked(await w.snapshot({ now: LATER(), numbers }), { isFresh: false });
+    assert.deepStrictEqual(starts(after), [["main", 0], ["agent-1", 1000], ["agent-2", 3000], ["agent-3", 3000],
+        ["agent-4", 500]]);
+    assert.deepStrictEqual(main(after).files.map((x) => x.file), [1, 2]);
+    // A separate run numbers by time again.
+    assert.deepStrictEqual(starts(checked(await w.snapshot({ now: LATER() })))[1], ["agent-1", 500]);
+}));
+
+test("workflow agents are read, as main's unless something says otherwise", () => world(async (w) => {
+    tiny(w);
+    const s = rows(w, { isSidechain: true });
+    w.log(w.flow("wf_1", "www"), [s.prompt(5000), s.end(6000, "w1")]);
+    w.log(w.flow("wf_1", "ttt"), [s.prompt(5500), s.end(6000, "t1")]);
+    w.write(w.flow("wf_1", "ttt", "meta.json"), metaOf({ parentAgentId: "aaa" }));
+    // The same ID again, in another run.
+    w.log(w.flow("wf_2", "www"), [s.prompt(1)]);
+    const made = checked(await w.snapshot({ now: LATER() }));
+    assert.deepStrictEqual(made.overview.agents.map((a) => [a.parentId, a.depth, a.start]),
+        [[null, 0, 0], ["main", 1, 4000], ["agent-1", 2, 5500], ["main", 1, 5000]]);
+    assert.ok(made.overview.notices.includes("1 agent file was skipped."));
+    assert.ok(!made.overview.notices.includes("Some subagents have no log that could be read."));
+    for (const file of [w.flow("wf_1", "www"), path.dirname(w.flow("wf_1", "www"))])
+        assert.ok(made.watch.includes(file), file);
+    // Any other folder is not read; a log's name in it is said.
+    w.write(path.join(path.dirname(w.agent("x")), "other", "note.txt"), "");
+    assert.ok(!(await w.snapshot()).overview.notices.includes("Some subagents have no log that could be read."));
+    w.log(path.join(path.dirname(w.agent("x")), "other", "agent-o.jsonl"), [s.prompt(1)]);
+    assert.ok((await w.snapshot()).overview.notices.includes("Some subagents have no log that could be read."));
+}));
+
+test("linked, damaged and too large logs", () => world(async (w) => {
+    tiny(w);
+    const s = rows(w, { isSidechain: true });
+    w.log(w.at("elsewhere/agent-far.jsonl"), [s.prompt(1)]);
+    fs.symlinkSync(w.at("elsewhere/agent-far.jsonl"), w.agent("link"));
+    fs.mkdirSync(path.dirname(path.dirname(w.flow("wf_1", "x"))), { recursive: true });
+    fs.symlinkSync(w.at("elsewhere"), path.dirname(w.flow("wf_1", "x")));
+    w.log(w.agent("big"), []);
+    fs.truncateSync(w.agent("big"), 200 * 1024 * 1024 + 1);
+    fs.appendFileSync(w.agent("aaa"), "{broken\n");
+    const made = checked(await w.snapshot({ now: LATER() }));
+    const [, broken, big] = made.overview.agents;
+    assert.strictEqual(made.overview.agents.length, 3);
+    for (const row of [broken, big])
+        assert.deepStrictEqual([row.steps, row.time, row.tools, row.contexts, row.start], [null, null, null, null, null]);
+    assert.deepStrictEqual([stepsOf(made, broken.id), segmentsOf(made, big.id)], [null, null]);
+    assert.strictEqual(made.overview.time.missing, true);
+    for (const words of ["The subagent logs could not be listed.", "1 agent file was skipped.",
+        "A log could not be read in full, so its numbers are unknown.", "1 log line could not be read."])
+        assert.ok(made.overview.notices.includes(words), words);
+    fs.truncateSync(w.main, 200 * 1024 * 1024 + 1);
+    await assert.rejects(w.snapshot(), { reason: "too-large" });
+}));
+
+test("a log that shrinks while it is read gives no numbers", () => world(async (w) => {
+    tiny(w);
+    const real = fs.promises.open;
+    fs.promises.open = async (file, ...rest) => {
+        const handle = await real(file, ...rest);
+        if (String(file) === w.agent("aaa")) {
+            const read = handle.read.bind(handle);
+            handle.read = async (...args) => {
+                const out = await read(...args);
+                fs.truncateSync(w.agent("aaa"), 1);
+                return out;
+            };
+        }
+        return handle;
+    };
+    try {
+        assert.strictEqual(checked(await w.snapshot()).overview.agents[1].steps, null);
+    }
+    finally {
+        fs.promises.open = real;
+    }
+}));
+
+test("a log that grows while it is read shows in the next revision", () => world(async (w) => {
+    tiny(w);
+    const real = fs.promises.open;
+    let isGrown = false;
+    fs.promises.open = async (file, ...rest) => {
+        const handle = await real(file, ...rest);
+        if (String(file) === w.agent("aaa")) {
+            const read = handle.read.bind(handle);
+            handle.read = async (...args) => {
+                const out = await read(...args);
+                if (!isGrown) {
+                    isGrown = true;
+                    fs.appendFileSync(w.agent("aaa"), `${JSON.stringify(rows(w, { isSidechain: true }).prompt(11000))}\n`);
+                }
+                return out;
+            };
+        }
+        return handle;
+    };
+    try {
+        const first = await w.snapshot({ held: null, now: LATER() });
+        assert.ok(isGrown);
+        assert.notStrictEqual((await w.snapshot({ have: first.revision, now: LATER() })).same, true);
+    }
+    finally {
+        fs.promises.open = real;
+    }
+}));
+
+// ---------------------------------------------------------------- who a user row comes from
+
+const from = (r, ms, kind, extra = {}) => r.at(ms, f.user("a message", { isMeta: true, origin: { kind }, ...extra }));
+const meta = (r, ms) => r.at(ms, f.user("a note", { isMeta: true }));
+
+test("a row from another agent is a notice, also with a typed source", () => world(async (w) => {
+    const r = rows(w);
+    w.log(w.main, [r.prompt(0), r.end(1000, "q1"), from(r, 5000, "peer", { promptSource: "typed" }), r.end(6000, "q2"),
+        meta(r, 8000), r.prompt(9000), r.end(10000, "q3")]);
+    const s = checked(await w.snapshot({ now: LATER() }));
+    assert.deepStrictEqual(stepsOf(s).map((x) => [x.type, x.turn]), [["prompt", 0], ["reply", 1], ["notice", 1],
+        ["reply", 2], ["prompt", 2], ["reply", 3]]);
+    // The row without an origin makes no moment in main: the gap up to the prompt is still a wait for you.
+    assert.deepStrictEqual([main(s).time.waitingForAgents, main(s).time.waitingForYou, main(s).time.unknown],
+        [4000, 3000, 0]);
+}));
+
+test("below main, a row without origin after a finished reply is a message too", () => world(async (w) => {
+    w.log(w.main, [rows(w).prompt(0)]);
+    const r = rows(w, { isSidechain: true });
+    w.log(w.agent("aaa"), [r.prompt(0), r.end(1000, "a1"), meta(r, 5000), r.use(6000, "a2", ["c1", "Read", {}]),
+        meta(r, 6500), r.result(7000, "c1"), r.end(8000, "a3"), from(r, 9000, "coordinator"), r.end(10000, "a4"),
+        from(r, 12000, "task-notification"), r.end(13000, "a5")]);
+    const s = checked(await w.snapshot({ now: LATER() }));
+    assert.deepStrictEqual(stepsOf(s, "agent-1").map((x) => x.type), ["prompt", "reply", "notice", "reply", "tool",
+        "reply", "notice", "reply", "notice", "reply"]);
+    const { waitingForAgents, unknown, work } = s.overview.agents[1].time;
+    assert.deepStrictEqual([waitingForAgents, unknown, work], [7000, 0, 6000]);
+}));
+
+// ---------------------------------------------------------------- whose a workflow run is
+
+// main starts Explore, which starts a workflow of one agent; a second run that no log names has one too.
+function workflows(w) {
+    tiny(w);
+    const s = rows(w, { isSidechain: true });
+    w.log(w.agent("aaa"), [s.prompt(4000), s.use(5000, "a1", ["w1", "Workflow", {}]),
+        s.result(5100, "w1", { toolUseResult: { runId: "wf_named" } }), s.end(10000, "a2")]);
+    w.log(w.flow("wf_named", "nnn"), [s.prompt(6000)]);
+    w.log(w.flow("wf_lost", "lll"), [s.prompt(7000)]);
+}
+const places = (s) => s.overview.agents.map((a) => [a.start, a.parentId]);
+
+test("a run's agents are the children of the agent whose log holds the Workflow result", () => world(async (w) => {
+    workflows(w);
+    const s = checked(await w.snapshot({ now: LATER() }));
+    assert.deepStrictEqual(places(s), [[0, null], [4000, "main"], [6000, "agent-1"], [7000, "main"]]);
+    assert.strictEqual(s.overview.agents[2].startedBy, null);
+}));
+
+test("with an exclusion, a run nobody names is closed, and so are those of an excluded agent", () => world(async (w) => {
+    workflows(w);
+    w.config({ trace: { exclude: { agents: ["somebody-else"] } } });
+    w.write(w.flow("wf_named", "nnn", "meta.json"), metaOf({ agentType: "Plan" }));
+    w.write(w.flow("wf_lost", "lll", "meta.json"), metaOf({ agentType: "Plan" }));
+    let s = checked(await w.snapshot({ now: LATER() }));
+    assert.deepStrictEqual([places(s), s.overview.hidden], [[[0, null], [4000, "main"], [6000, "agent-1"]], 1]);
+    w.config({ trace: { exclude: { agents: ["Explore"] } } });
+    s = checked(await w.snapshot({ now: LATER() }));
+    assert.deepStrictEqual([places(s), s.overview.hidden], [[[0, null]], 3]);
+}));
+
+// ---------------------------------------------------------------- what a kept snapshot is held to
+
+test("a kept snapshot of one session is never given for another", () => world(async (w) => {
+    tiny(w);
+    const held = heldOf(await w.snapshot({ held: null }));
+    const other = "0a1b2c3d-0000-4000-8000-000000000002";
+    const file = w.log(path.join(path.dirname(w.main), `${other}.jsonl`), [rows(w).prompt(0)]);
+    const given = await buildSnapshot(file, w.projects, { ...w.options, held });
+    assert.deepStrictEqual([given.overview.session.id, given.overview.agents.length, given.overview.agents[0].steps],
+        [other, 1, 1]);
+    // Two sessions with the same files beside them are still two.
+    const twin = "0a1b2c3d-0000-4000-8000-000000000003";
+    const same = w.log(path.join(path.dirname(w.main), `${twin}.jsonl`), [rows(w).prompt(0)]);
+    const alone = heldOf(await buildSnapshot(file, w.projects, { ...w.options, held: null }));
+    assert.strictEqual((await buildSnapshot(same, w.projects, { ...w.options, held: alone })).overview.session.id, twin);
+}));
+
+test("any first exclusion changes what was built with agents that nothing places", () => world(async (w) => {
+    tiny(w);
+    w.log(w.agent("ccc"), [rows(w, { isSidechain: true }).prompt(1)]);
+    w.write(w.agent("ccc", "meta.json"), metaOf({ agentType: "Plan" }));
+    const s = await w.snapshot({ held: null, now: LATER() });
+    assert.strictEqual(s.overview.agents.length, 3);
+    w.config({ trace: { exclude: { agents: ["nobody"] } } });
+    assert.strictEqual(stillAllowed(s), "changed");
+    assert.strictEqual((await w.snapshot({ held: heldOf(s), now: LATER() })).overview.hidden, 1);
+}));
+
+test("an info file that names another parent changes what may be shown; one that only says finished does not", () => world(async (w) => {
+    tiny(w);
+    const meta = (fields) => w.write(w.agent("ccc", "meta.json"), metaOf({ agentType: "Plan", parentAgentId: "main", ...fields }));
+    w.log(w.agent("ccc"), [rows(w, { isSidechain: true }).prompt(1)]);
+    w.log(w.agent("sec"), [rows(w, { isSidechain: true }).prompt(2)]);
+    w.write(w.agent("sec", "meta.json"), metaOf({ agentType: "secretive", parentAgentId: "main" }));
+    meta({ finished: false });
+    w.config({ trace: { exclude: { agents: ["secretive"] } } });
+    const s = await w.snapshot({ held: null, now: LATER() });
+    assert.strictEqual(s.overview.hidden, 1);
+    meta({ finished: true, description: "a longer text than before" });
+    assert.strictEqual(stillAllowed(s), "same");
+    meta({ parentAgentId: "sec" });
+    assert.strictEqual(stillAllowed(s), "changed");
+    assert.strictEqual((await w.snapshot({ held: heldOf(s), now: LATER() })).overview.hidden, 2);
+}));
+
+test("a message to an agent is no proof of who started it", () => world(async (w) => {
+    const r = rows(w);
+    w.log(w.main, [r.use(0, "q1", ["s", "SendMessage", {}]), r.result(1, "s", { toolUseResult: { agentId: "kid" } })]);
+    w.log(w.agent("kid"), [rows(w, { isSidechain: true }).prompt(1)]);
+    const s = checked(await w.snapshot({ now: LATER() }));
+    assert.deepStrictEqual([s.overview.agents[1].parentId, s.overview.agents[1].depth], [null, null]);
+}));
+
+test("a damaged kept snapshot is read again", () => world(async (w) => {
+    tiny(w);
+    const held = heldOf(await w.snapshot({ held: null, now: LATER() }));
+    const damaged = (change) => {
+        const copy = structuredClone(held);
+        change(copy);
+        return copy;
+    };
+    for (const bad of [damaged((h) => h.flame.agents[0].segments = 5), damaged((h) => h.flame.agents = 5),
+        damaged((h) => h.traces[0] = null), damaged((h) => h.overview = null), 7, "held"]) {
+        assert.strictEqual(main(await w.snapshot({ held: bad, now: LATER() })).steps, 5);
+    }
+}));
+
+test("an sdk row is a prompt", () => world(async (w) => {
+    const r = rows(w);
+    w.log(w.main, [r.at(0, f.user("go", { origin: { kind: "sdk" } })), r.end(1, "q1")]);
+    assert.strictEqual(stepsOf(await w.snapshot())[0].type, "prompt");
+}));
+
+// ---------------------------------------------------------------- logs made to be slow or large
+
+const quickly = async (ms, run) => {
+    const started = Date.now();
+    const out = await run();
+    assert.ok(Date.now() - started < ms, `${Date.now() - started} ms`);
+    return out;
+};
+
+// A log with more calls than anyone makes is not read in full, and the others are.
+test("a log with too many calls gives no numbers", () => world(async (w) => {
+    tiny(w);
+    w.log(w.agent("aaa"), [rows(w, { isSidechain: true }).say(4000, "a1",
+        Array.from({ length: 100001 }, (_, i) => f.toolUse(`x${i}`, "Read", {})))]);
+    const s = checked(await w.snapshot({ now: LATER() }));
+    assert.deepStrictEqual([main(s).steps, s.overview.agents[1].steps, stepsOf(s, "agent-1")], [5, null, null]);
+    assert.ok(s.overview.notices.includes("A log could not be read in full, so its numbers are unknown."));
+}));
+
+test("a log whose times are past the work budget gives no numbers, and no file numbers", () => world(async (w) => {
+    tiny(w);
+    const time = require("../dist/trace/time.js");
+    const real = time.sweep;
+    time.sweep = (given) => given.calls.some((c) => c.tool === "Read") ? null : real(given);
+    try {
+        const s = checked(await w.snapshot({ now: LATER() }));
+        assert.deepStrictEqual([main(s).steps, s.overview.agents[1].steps, s.overview.agents[1].files], [5, null, null]);
+    }
+    finally {
+        time.sweep = real;
+    }
+}));
+
+// Each row joins the chain so far into a newer request that has no message ID.
+test("20,000 requests joined in a chain take little time and memory", () => world(async (w) => {
+    const row = (i, requestRef, requestId) => ({ type: "assistant", timestamp: iso(i), cwd: w.at("repo"), requestRef,
+        requestId, message: { content: [] } });
+    const chain = [row(0, "z")];
+    for (let i = 1; i <= 20000; i++)
+        chain.push(row(2 * i, `y${i}`), row(2 * i + 1, `y${i}`, "z"));
+    w.log(w.main, chain);
+    const s = await quickly(15000, () => w.snapshot({ now: LATER() }));
+    assert.deepStrictEqual([main(s).requests, main(s).steps], [1, 1]);
+}));
+
+// Held against the same agents all under main, so that a slow machine slows both.
+test("1,000 agents that each name the next one as parent are placed about as fast as flat ones", () => world(async (w) => {
+    w.log(w.main, [rows(w).prompt(0)]);
+    const id = (i) => String(i).padStart(4, "0");
+    const parents = (of) => {
+        for (let i = 0; i < 1000; i++)
+            w.write(w.agent(id(i), "meta.json"), metaOf({ parentAgentId: of(i) }));
+    };
+    for (let i = 0; i < 1000; i++)
+        w.log(w.agent(id(i)), [rows(w, { isSidechain: true }).prompt(i + 1)]);
+    const timedSnapshot = async () => {
+        const started = Date.now();
+        return { s: await w.snapshot({ now: LATER() }), took: Date.now() - started };
+    };
+    parents(() => "main");
+    const flat = await timedSnapshot();
+    parents((i) => i < 999 ? id(i + 1) : "main");
+    const { s, took } = await timedSnapshot();
+    assert.deepStrictEqual([s.overview.agents.length, s.overview.agents[1].depth, s.overview.agents.at(-1).depth],
+        [1001, 1, 1000]);
+    assert.ok(took < 2 * flat.took + 1000, `${took} ms against ${flat.took} ms`);
+}));
+
+// ---------------------------------------------------------------- names
+
+const skillBody = (folder) => `Base directory for this skill: ${folder}\n\ntext`;
+
+function named(w) {
+    for (const file of ["agents/reviewer.md", "agents/constructor.md", "skills/check/SKILL.md", "skills/constructor/SKILL.md"])
+        w.write(w.at("home/.claude", file), "");
+    const r = rows(w);
+    w.log(w.main, [r.use(0, "q1", ["a", "Skill", { skill: "check" }], ["b", "Skill", { skill: "constructor" }],
+        ["c", "Skill", { skill: "__proto__" }], ["d", "Skill", { skill: "check" }], ["e", "Agent", {}]),
+    r.result(1, "a"), r.result(2, "d", { isError: true }),
+    r.at(3, f.user(skillBody(w.at("home/.claude/skills/check")))),
+    r.at(4, f.user(skillBody("/somewhere/else/secretive"))),
+    ]);
+    const s = rows(w, { isSidechain: true });
+    w.log(w.agent("aaa"), [s.prompt(1)]);
+    w.write(w.agent("aaa", "meta.json"), metaOf({ agentType: "reviewer" }));
+    w.log(w.agent("bbb"), [s.prompt(2)]);
+    w.write(w.agent("bbb", "meta.json"), metaOf({ agentType: "constructor" }));
+    w.log(w.agent("ccc"), [s.prompt(3)]);
+    w.write(w.agent("ccc", "meta.json"), metaOf({ agentType: "__proto__" }));
+    w.log(w.agent("ddd"), [s.prompt(4)]);
+    w.write(w.agent("ddd", "meta.json"), metaOf({ agentType: "reviewer" }));
+}
+
+test("your own agents and skills are named, others never", () => world(async (w) => {
+    named(w);
+    const s = checked(await w.snapshot({ now: LATER() }));
+    assert.deepStrictEqual(main(s).skills.map((x) => [x.skill, x.uses]), [["check", 3], ["constructor", 1],
+        ["name not shown", 1], ["name not shown", 1]]);
+    assert.deepStrictEqual(s.overview.agents.slice(1).map((a) => [a.name, a.agentType]), [["reviewer 1", "reviewer"],
+        ["constructor", "constructor"], ["custom agent", null], ["reviewer 2", "reviewer"]]);
+}));
+
+test("with names off or contents withheld no name is read", () => world(async (w) => {
+    named(w);
+    w.config({ trace: { names: false } });
+    let s = checked(await w.snapshot());
+    assert.deepStrictEqual([s.names.agents.size, s.names.skills.size, s.overview.agents[1].name], [0, 0, "custom agent 1"]);
+    assert.ok(!s.overview.notices.join().includes("Names are not shown"));
+    fs.rmSync(w.at("data/config.jsonc"));
+    // A saved list of rules that is damaged withholds file contents.
+    w.write(w.at("data/data/limits", `${f.SESSION_ID}.json`), "{}");
+    s = checked(await w.snapshot());
+    assert.strictEqual(s.names.agents.size, 0);
+    assert.ok(s.overview.notices.includes("Names are not shown, because file contents are withheld."));
+}));
+
+test("a hidden session has no folder of names listed", () => world(async (w) => {
+    named(w);
+    w.config({ trace: { exclude: { projects: [w.at("repo")] } } });
+    const real = fs.readdirSync;
+    const listed = [];
+    fs.readdirSync = (dir, ...rest) => {
+        listed.push(String(dir));
+        return real(dir, ...rest);
+    };
+    try {
+        await assert.rejects(w.snapshot(), { reason: "excluded" });
+    }
+    finally {
+        fs.readdirSync = real;
+    }
+    assert.ok(!listed.some((dir) => /\.claude\/(agents|skills)/.test(dir)), listed.join());
+}));
+
+// ---------------------------------------------------------------- still allowed
+
+test("stillAllowed sees what changes what may be shown, and only that", () => world(async (w) => {
+    tiny(w);
+    const s = await w.snapshot();
+    assert.strictEqual(stillAllowed(s), "same");
+    w.settings({ permissions: { deny: ["Read(//nowhere/at/all)"] }, theme: "dark" });
+    w.log(w.agent("new"), []);
+    assert.strictEqual(stillAllowed(s), "same");
+    w.write(w.at("home/.claude/agents/reviewer.md"), "");
+    assert.strictEqual(stillAllowed(s), "changed");
+    fs.rmSync(w.at("home/.claude/agents/reviewer.md"));
+    w.config({ trace: { exclude: { agents: ["Explore"] } } });
+    assert.strictEqual(stillAllowed(s), "changed");
+    w.config({ trace: { exclude: { sessions: [f.SESSION_ID] } } });
+    assert.strictEqual(stillAllowed(s), "excluded");
+    w.config("{");
+    assert.strictEqual(stillAllowed(s), "settings");
+    fs.rmSync(w.at("data/config.jsonc"));
+    w.settings({ permissions: { deny: [`Read(/${w.main})`] } });
+    assert.strictEqual(stillAllowed(s), "blocked");
+    assert.strictEqual(stillAllowed({ ...s }), "changed");
+    assert.ok(s.watch.includes(w.main) && s.watch.includes(w.agent("aaa")));
+    for (const file of ["data/config.jsonc", "plugin/config.jsonc", "home/.claude/settings.json",
+        "repo/.claude/settings.local.json", "home/.claude/agents"])
+        assert.ok(s.watch.includes(w.at(file)), file);
+}));
+
+// ---------------------------------------------------------------- the pane's kept snapshot
+
+test("a pane's kept snapshot is used again while the rules and names are the same", () => world(async (w) => {
+    tiny(w);
+    const first = checked(await w.snapshot({ held: null, now: LATER() }));
+    assert.ok(first.revision > 1 && Number.isSafeInteger(first.revision));
+    const held = heldOf(first);
+    const unchanged = await w.snapshot({ have: first.revision, now: LATER() });
+    assert.deepStrictEqual([unchanged, stillAllowed(unchanged)], [{ revision: first.revision, same: true }, "same"]);
+    fs.appendFileSync(w.main, `${JSON.stringify(rows(w).prompt(20000))}\n`);
+    const kept = await w.snapshot({ held, now: LATER() });
+    assert.deepStrictEqual([kept.revision, main(kept).steps, stillAllowed(kept)], [first.revision, 5, "same"]);
+    const read = await w.snapshot({ held, have: first.revision, now: LATER() });
+    assert.deepStrictEqual([main(read).steps, read.revision === first.revision], [6, false]);
+    // Another shape or order, no revision, a planted string and other rules: read again.
+    const bare = JSON.parse(JSON.stringify(held, (key, value) => key === "revision" ? undefined : value));
+    for (const bad of [{ ...held, traces: [] }, { ...held, traces: [...held.traces].reverse() }, bare,
+        { ...held, overview: { ...held.overview, notices: ["planted"] } }, { ...held, policy: 1 }])
+        assert.strictEqual(main(await w.snapshot({ held: bad, now: LATER() })).steps, 6);
+    w.config({ trace: { exclude: { agents: ["Explore"] } } });
+    assert.strictEqual((await w.snapshot({ held, now: LATER() })).overview.hidden, 1);
+}));
+
+test("a running session's revision changes every 10 seconds", () => world(async (w) => {
+    const r = rows(w);
+    w.log(w.main, [r.prompt(0), r.use(1000, "q1", ["a", "Bash", {}])]);
+    const at = async (now) => (await w.snapshot({ held: null, now })).revision;
+    assert.strictEqual(await at(T + 20000), await at(T + 29999));
+    assert.notStrictEqual(await at(T + 20000), await at(T + 30000));
+}));
+
+test("a build that fails changes no number", () => world(async (w) => {
+    tiny(w);
+    const numbers = newNumbers();
+    const real = Set.prototype.has;
+    // Makes checkFacts refuse the result: no step type is known.
+    Set.prototype.has = function (value) {
+        return value === "prompt" && real.call(this, "subagent") ? false : real.call(this, value);
+    };
+    try {
+        await assert.rejects(buildSnapshot(w.main, w.projects, { ...w.options, numbers }), FactsError);
+    }
+    finally {
+        Set.prototype.has = real;
+    }
+    assert.deepStrictEqual([numbers.agents.size, numbers.files.size], [0, 0]);
+    await w.snapshot({ numbers });
+    assert.deepStrictEqual([numbers.agents.size, numbers.files.size], [1, 1]);
+}));
+
+test("long chains of checks are read at once, and too many of them give no numbers", () => world(async (w) => {
+    const r = rows(w);
+    const command = "npm test && ".repeat(800);
+    const calls = (count) => [r.say(0, "q1", Array.from({ length: count }, (_, i) =>
+        f.toolUse(`x${i}`, "Bash", { command: `${command}npm test` })))];
+    w.log(w.main, calls(150));
+    const s = await quickly(5000, () => w.snapshot({ now: LATER() }));
+    assert.strictEqual(main(s).checks.length, 150 * 801);
+    w.log(w.main, calls(300));
+    assert.deepStrictEqual([main(await w.snapshot({ now: LATER() })).steps], [null]);
+}));
