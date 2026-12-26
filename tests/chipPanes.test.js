@@ -1,9 +1,10 @@
 "use strict";
-// words.js, flame.js and layout.js together on the three sample sessions: at every size, what has a place has words.
+// words.js, flame.js and layout.js together on the three sample sessions: at every size, what has a place has words, but for the
+// small boxes of the flame graph.
 const test = require("node:test");
 const assert = require("node:assert");
 
-const { agentsOf, totalsOf } = require("../dist/chip/flame.js");
+const { agentsOf, totalsOf, findBox } = require("../dist/chip/flame.js");
 const { partsOf, detailsOf } = require("../dist/chip/words.js");
 const { WEB, cellsSpace, most, chipOf, partsChip, flameOf } = require("../dist/chip/layout.js");
 
@@ -42,6 +43,25 @@ for (const [name, { snapshot: { overview, flame } }] of SESSIONS)
         });
     }
 
+test("flame on 60 agents: small boxes have art and no words, the others keep their names", () => {
+    const { overview, flame } = SESSIONS[2][1].snapshot;
+    for (const measure of ["time", "tokens"]) {
+        const root = totalsOf(flame, overview, measure, { width: WEB.w });
+        const seen = [];
+        for (const p of flameOf(root, WEB)) {
+            const box = findBox(root, p.key);
+            if (box.kind === "small") {
+                seen.push(box.label);
+                assert.deepStrictEqual(p.words, [], `${measure} ${p.key}`);
+                assert.deepStrictEqual(p.art.map((a) => [a.y, a.h]), [[p.y, p.h]], `${measure} ${p.key}`);
+            }
+            else if (p.w >= 100)
+                assert.strictEqual(p.words[0]?.text, box.label, `${measure} ${p.key}`);
+        }
+        assert.ok(seen.some((label) => /^\d+ small$/.test(label)), `${measure} has a small box`);
+    }
+});
+
 test("no pane size makes the chip or the parts fail", () => {
     for (const [name, { snapshot: { overview, flame } }] of SESSIONS)
         for (let columns = 4; columns <= 40; columns++)
@@ -73,9 +93,10 @@ test("long skill names leave a short value, not none", () => {
 
 for (const [name, { snapshot: { overview, flame } }] of SESSIONS)
     for (const measure of ["time", "tokens"])
-        test(`${name}, flame of ${measure}: every box has words`, () => {
-            const places = flameOf(totalsOf(flame, overview, measure, { width: WEB.w }), WEB);
-            assert.deepStrictEqual(places.filter((p) => !p.words.length).map((p) => `${p.key} ${p.w}x${p.h}`), []);
+        test(`${name}, flame of ${measure}: every box but the small ones has words`, () => {
+            const root = totalsOf(flame, overview, measure, { width: WEB.w });
+            const places = flameOf(root, WEB);
+            assert.deepStrictEqual(places.filter((p) => !p.words.length && findBox(root, p.key).kind !== "small").map((p) => `${p.key} ${p.w}x${p.h}`), []);
         });
 
 test("every art on the web has its least size", () => {

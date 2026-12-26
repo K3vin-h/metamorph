@@ -138,6 +138,10 @@ function checkFlame(root, at) {
         const p = byKey.get(box.key);
         assert.ok(p.w >= 12, `${at}: narrow`);
         checkInside(p, WEB, at);
+        if (box.kind === "small") {
+            assert.deepStrictEqual(p.words, [], `${at}: no words in a small box`);
+            assert.ok(p.art.every((a) => a.y === p.y), `${at}: art from the top of a small box`);
+        }
         const kids = box.kind === "small" ? [] : box.children;
         if (!kids.length) assert.strictEqual(p.y + p.h, 400, `${at}: reaches the bottom`);
         kids.forEach(each);

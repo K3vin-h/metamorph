@@ -230,6 +230,32 @@ test("pointing at a row lights its block, and at a block its row", async () => {
     assert.match(p.$(".under")[0].textContent, /^tester, 24 min/);
 });
 
+test("a small box in Flame has no words, and says its count and time when pointed at or clicked", async () => {
+    const p = await open(60);
+    await p.click("view flame");
+    const smalls = () => p.$(".hit").filter((n) => /\d+ small/.test(n.attrs["aria-label"]));
+    const drawn = p.$(".layer")[0].querySelectorAll("text").map((n) => n.textContent);
+    assert.ok(smalls().length, "no small box to try");
+    assert.deepStrictEqual(drawn.filter((text) => /small|^\+\d/.test(text)), [], "a count is drawn on the graph");
+    const under = () => p.$(".under")[0].textContent;
+    for (const key of smalls().map((n) => n.dataset.key)) {
+        const block = p.find(key), said = block.attrs["aria-label"], [count] = /\d+ small/.exec(said);
+        block.onmouseenter();
+        assert.ok(under().startsWith(said), "pointing");
+        block.onmouseleave();
+        p.press("Tab");
+        block.onfocus();
+        assert.ok(under().startsWith(said), "keyboard focus");
+        await p.click(key);
+        assert.equal(p.title(), count);
+        assert.match(p.text("info"), /in total/);
+        for (let up = 0; up < 9 && p.title() !== "Flame graph"; up++) {
+            p.press("Escape");
+            await settle();
+        }
+    }
+});
+
 test("a box in Flame chooses its agent for Steps, and t switches to tokens and back", async () => {
     const p = await open(8);
     await p.click("view flame", "block agent-7/Bash");
