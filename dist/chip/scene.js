@@ -44,12 +44,22 @@ function opened(flame, overview, part, room) {
     return best;
 }
 
+// The agents of a running session with more steps than in `before`, the overview of the reading before this one.
+// `before` can come from stdin: only its numbers are compared.
+function steppedSince(overview, before) {
+    if (!before || !overview.session.running)
+        return new Set();
+    const had = new Map(before.agents.map((a) => [a?.id, a?.steps]));
+    return new Set(overview.agents.filter((a) => a.steps > (had.get(a.id) ?? Infinity)).map((a) => a.id));
+}
+
 // The chip of the Agents view: places in character cells inside a frame, their words, and where each block leads.
-function chipOf({ flame, overview }, state, { columns, rows }) {
+function chipOf({ flame, overview }, state, { columns, rows }, stepped) {
     const space = layout.cellsSpace(columns, rows);
     const row = state.agent && overview.agents.find((a) => a.id === state.agent);
     let places;
     let blocks;
+    let lit = []; // the blocks whose art is drawn brighter, once
     if (row) {
         const parts = words.partsOf(row);
         places = layout.partsChip(parts, space);
@@ -60,6 +70,7 @@ function chipOf({ flame, overview }, state, { columns, rows }) {
         const { only, path } = opened(flame, overview, state.part, most);
         const made = flameApi.agentsOf(flame, overview, { most, only });
         places = layout.chipOf(made, space);
+        lit = made.filter((b) => b.agents.some((id) => stepped.has(id))).map((b) => b.key);
         blocks = made.map((b) => ({
             key: b.key, label: b.label,
             go: b.agents.length > 1 ? { ...BASE, part: path ? `${path}/${b.key}` : b.key } : { ...BASE, agent: b.agents[0] },
@@ -67,12 +78,12 @@ function chipOf({ flame, overview }, state, { columns, rows }) {
     }
     const selected = row && state.part ? state.part : null;
     places = places.map((p) => ({
-        ...p, x: p.x + 1, y: p.y + 1,
+        ...p, x: p.x + 1, y: p.y + 1, isLit: lit.includes(p.key),
         art: p.art.map((a) => ({ ...a, x: a.x + 1, y: a.y + 1 })),
         words: p.words.map((w) => ({ ...w, x: w.x + 1, y: w.y + 1 })),
     }));
     return {
-        columns, rows, places, selected,
+        columns, rows, places, selected, isLit: lit.length > 0,
         words: places.flatMap((p) => p.words.map((w) => ({
             key: p.key, text: w.text, col: w.x, row: w.y,
             tone: selected && p.key !== selected ? "dim" : w.tone, isBold: w.isBold,
@@ -179,8 +190,6 @@ function spark(contexts, columns) {
 
 // ---- one view ----
 
-const isFailed = (s) => s.outcome === "failed" || s.type === "error";
-
 // Takes out of the state what the snapshot no longer holds, and says whether something was lost.
 function settle(snapshot, asked, size, line) {
     const { flame, overview } = snapshot;
@@ -206,8 +215,11 @@ function settle(snapshot, asked, size, line) {
                 lost({ part: path });
         }
         else if (state.view === "flame") {
-            if (!flameApi.findBox(flameApi.totalsOf(flame, overview, state.measure), state.part))
+            const root = flameApi.totalsOf(flame, overview, state.measure);
+            if (!flameApi.findBox(root, state.part))
                 lost({ part: "" });
+            else if (state.part === root.key)
+                state.part = "";
         }
         else if (state.view === "timeline") {
             const found = /^(.+)@(\d+)$/.exec(state.part);
@@ -220,11 +232,15 @@ function settle(snapshot, asked, size, line) {
         else
             state.part = "";
     }
+    if (state.view === "flame") {
+        const box = state.part && flameApi.findBox(flameApi.totalsOf(flame, overview, state.measure), state.part);
+        state.agent = box && box.kind !== "small" && !box.key.startsWith("all") ? box.agents[0] : null;
+    }
     return { state, isGone };
 }
 
 // `size` is the room of the chip and of the lines. Without it the program that shows them has no room for a chip.
-function answerOf(snapshot, asked, size) {
+function answerOf(snapshot, asked, size, before) {
     const { flame, overview } = snapshot;
     // Lines of the timeline need a name and a column or two; a narrower screen cuts them.
     const columns = Math.max(11, size.columns);
@@ -314,9 +330,9 @@ function answerOf(snapshot, asked, size) {
         // An open step closes first.
         back: state.view === "steps" && state.step ? { ...state, step: 0 } : back, up: at > 0 ? move(Math.max(0, at - pageSize)) : null, down,
         // Too small a room holds no block beside main, and so no chip.
-        chip: state.view === "agents" && size.rows && room > 0 ? chipOf(data, state, size) : null,
+        chip: state.view === "agents" && size.rows && room > 0 ? chipOf(data, state, size, steppedSince(overview, before)) : null,
         lines, notices: words.info(overview),
-        hasFailed: state.view === "steps" && (state.only === "failed" || Boolean(trace && (trace.steps || []).some(isFailed))),
+        hasFailed: state.view === "steps" && (state.only === "failed" || Boolean(trace && (trace.steps || []).some(words.isFailed))),
     };
 }
 

@@ -186,7 +186,8 @@ function later($: EngineInterface, answer: Answer | null) {
   const wait = answer?.running ? Math.max(RUNNING_MS, 10 * took) : IDLE_MS;
   timer = $.clock.after(wait, () => {
     if (!onScreen) return;
-    const again = answered ? (answered.ticking ? { fresh: true } : { have: answered.revision }) : {};
+    // A lit drawing is drawn again from the kept snapshot: `same` would leave it lit.
+    const again = answered?.ticking ? { fresh: true } : answered && !answered.chip?.isLit ? { have: answered.revision } : {};
     wished = { ...onScreen, ...again, timed: true };
     return void pump($);
   });
