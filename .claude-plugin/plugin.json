@@ -2,7 +2,7 @@
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "metamorph",
   "version": "1.2.8",
-  "description": "See what your Claude Code agents did, understand it, then improve them",
+  "description": "See where your Claude Code agents spent their time and tokens, and what failed",
   "types": "./types/index.d.ts",
   "engines": { "claude-code": ">=2.1.337" }
 }

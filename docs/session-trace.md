@@ -1,12 +1,12 @@
 # Session Trace
 
-`trace` shows one **Claude Code session**, finished or still running: every move in order, the input and result of the step you click, a panel of what the agent could see at that step, and a short list of what could be improved. What it reads, withholds and scrubs is described in the [privacy model](privacy-model.md#session-trace).
+The trace shows where a **Claude Code session** went, finished or still running: which agents worked, for how long, on what, and what failed. It shows [facts only](#facts-only). What it reads and what leaves the process is described in the [privacy model](privacy-model.md#session-trace).
 
-## Running it
+## Opening it
 
-In this development version `trace` shows **facts only**: no text from the log. The page lists the agents with their counts (steps, tool calls, files by number, errors, checks) and the main agent's steps with number, type, time, tool name and whether it failed. Step details, the context view, suggestions, goals, reports, skill names and the timeline are not shown, so the parts of this page about them describe the `main` branch.
+In Claude Code, `/metamorph` opens a pane for the running session (`/metamorph trace` does the same). `/metamorph demo` shows a made-up session.
 
-In Claude Code, `/metamorph` opens a pane that shows the running session's facts on the chip (the main agent only; `r` reads again, `/metamorph demo` shows made-up data). When it can't show them it says why. Its New terminal button gives a command that shows the same session.
+The web page is started from a terminal:
 
 ```bash
 node dist/index.js trace <session-id | path> [--port N]
@@ -26,60 +26,65 @@ A git clone reads its own `config.jsonc`, unless `CLAUDE_PLUGIN_DATA` points to 
 
 **From a laptop:** run the printed `ssh` command there, with `<this-machine>` replaced by the name you use to SSH in. Leave it open and open the URL. A reload needs the printed URL again.
 
-## What the page shows
+## The four views
 
-- **Trace**: prompts, notices, replies, tool calls, skill loads, subagent calls, errors, permission denials and context summaries, in log order.
-- **Step details**: the selected step's input and result. Use the up and down arrows to move.
-- **Session line**: skills used, files opened or edited with file tools, errors and denials. Steps run under a skill carry its name in the list.
-- **Chip panel**: what the agent could see: instructions, memory, hooks, files, tool results, conversation, skills, tools, system prompt and unknown, with sizes. Click a box, then an item, to read it. For replies and tool calls this is the request that produced the step; for prompts, errors and the like it is the next request. The panel says which.
-- **What to improve**: a closed row above the trace. Open it to see what is always loaded (tool definitions, skill list, instructions, memory, system prompt) and any suggestions, each with its evidence and buttons for the steps behind it.
+| View | What it shows |
+|------|---------------|
+| Agents | A chip with one block for each agent, sized by its work time. Opening an agent shows Tools, Context, Files, Skills, Errors and Checks |
+| Flame graph | Where the time went, added up: all agents, each agent, what it did. Wider means longer; left to right is not time order. `t` switches to tokens (input, cache write and output; cache reads are a number on the left) |
+| Timeline | One line per agent in the order things happened, with red dots for failed calls. Waits of over a minute are squeezed. The web page has **Play** |
+| Steps | One agent's steps in order, in plain words, with how long each took. Opening a step shows one or two sentences worked out from the facts |
 
-## Suggestions
+On the web page, one click goes one level deeper; Back and Esc go up. A selected step, box or bar stays selected when a running session is read again, or the page says that it is no longer there. Notices about the session are behind a small **i**, which appears only when there are any.
 
-There are five. They only suggest: nothing is edited or turned off.
+### In the pane and the separate terminal
 
-| Suggestion | Shown when |
-|------------|------------|
-| One tool was denied more than once | Two or more calls of one tool were denied for the same kind of reason |
-| One tool kept failing | 5 or more failed calls of one tool |
-| The context was summarized | At least one summary; lists the largest blocks before it |
-| Tools were sent but never called | Unused tool definitions are 20% or more of the context, over 10 or more requests |
-| Skill list is large and mostly unused | The list is 15% or more of the context and 20 or more listed skills were not used |
+The pane shows the same four views. The chip is a picture where the terminal can show one, else characters. Keys:
 
-"Not used" means not by the main agent in this session; another session may need it. A deferred tool definition counts only once it was loaded. No history of other sessions is saved yet, so the list says so.
+| Key | Does |
+|-----|------|
+| `a` `f` `l` `s` | Agents, Flame graph, Timeline, Steps |
+| `1` to `8` | Open that row |
+| `b` | Back |
+| `j` `k` | Next rows, rows before |
+| `t` | Time or tokens, in Flame |
+| `x` | All or failed steps, in Steps, when a step failed |
+| `r` | Read again |
+| `p` | Picture or characters |
+| `i` | Show the notices |
+| `n` | New terminal |
+| `?` | Show the keys |
+| `c` | Close |
 
-## Labels and skill marks
+**New terminal** shows the same session in characters in a terminal of its own, or gives you the command to paste. There the up and down arrows and Enter choose and open a row, Page Down and Page Up show more rows, and `q` or Ctrl+C ends it.
 
-The page marks facts with one of three labels:
+## Facts only
 
-| Label | Meaning |
-|-------|---------|
-| logged | Read or measured directly from the session log |
-| inferred | Worked out by metamorph, for example by matching text, or by estimating token counts from character counts |
-| unknown | The log does not say |
+No text from the log is shown: no prompts, replies, commands, file contents, file paths, tool results, agent descriptions or goals. What you see is numbers, times, fixed words, program names from a fixed list, and the names of your own agents and skills, taken from their file names ([details](privacy-model.md#session-trace)). No setting shows the text.
 
-Each skill has three separate marks at the selected step. One does not imply another.
+- A command is described by words such as "Ran the tests" or "Searched text". Anything else is "Ran a command".
+- A file is "file 3".
+- Unknown values say "unknown", never 0 or "none".
+- **Names** of your own agents and skills can be turned off with [`trace.names`](configuration.md#settings). Without a name an agent is "custom agent" and a skill "name not shown".
+- **Excluding** agents, projects or sessions: [`trace.exclude`](configuration.md#settings). The number of hidden agents is shown; nothing else about them is, apart from what their parent shows ([details](privacy-model.md#hidden-agents)).
 
-| Mark | Meaning |
-|------|---------|
-| available | The skill was named in a skill list logged up to this step (yes or unknown) |
-| loaded | Its body is in the context the agent could see (yes, no or unknown). A summary can remove it |
-| used | Claude Code tagged this step or an earlier one with the skill. **This does not prove the instructions were followed** |
+## How time is counted
 
-In the Skills box: ● used, ◐ loaded only, ○ used earlier and now gone, ? used and context unknown.
+- A tool call runs from the call to its result. Calls that run at once share that time in the totals, so an agent's parts add up to its real time.
+- **A wait for your permission is inside the tool's time.** The log does not mark it.
+- **Background time isn't counted.** A background call's time ends when the call returns.
+- Waiting for you, or for agents and background work, is not work. **Work time** is the agents' time without waiting and unknown time, added up; **clock time** is the time during which at least one agent worked.
+- A call with no result has a guessed or unknown length, and totals then say "about" or "at least".
+
+The full rules are in [contracts.md](contracts.md#2-time).
 
 ## Following a running session
 
-A running session is followed while the page is open: new steps appear within a few seconds. On the last step the page moves along with the agent; on an earlier one it stays, and a button leads to the new steps. If a refresh fails, the last good version stays (unless the session is now excluded or blocked, or the settings can't be used), the page says why, and it keeps trying. A log that takes over 4 seconds to read twice in a row is no longer followed.
-
-## Privacy
-
-`trace` is an explicit command that shows facts only, also when `read.transcripts` is `full`. It refuses to run under `off`, stores nothing, and does not open a log your permission rules deny or one you exclude. Details: [privacy model](privacy-model.md#session-trace).
+A running session is followed while the page is open: new steps of every agent appear within a few seconds. If the settings, exclusions or names change, what is shown is taken away and the session is read again. If it can no longer be shown, also because a setting can't be used, the facts are taken away and the page says why. If only the log can't be read for a while, the last facts stay on show and it keeps trying. A log that takes over 4 seconds to read twice in a row is no longer followed.
 
 ## Limits
 
 - It reads Claude Code sessions only, not Cursor or Codex.
 - Logs over 200 MB, or with a line over 50 MB, are refused.
 - The log format is undocumented. After a Claude Code update, parts of a session may show as unknown.
-- Nothing records whether the agent followed a skill, and the context window limit is unknown.
-- Secrets can still get through. See [Known limits](security-review.md#known-limits).
+- Thinking, writing and waiting for the model's answer can't be told apart. They are one part, "model", with network delays and retries in it.
