@@ -431,6 +431,44 @@
         return out;
     }
 
+    // Round times for the axis, in seconds.
+    const TICKS = [1, 2, 5, 10, 15, 20, 30, 60, 120, 300, 600, 900, 1200, 1800, 3600, 7200, 10800, 21600, 43200, 86400]
+        .map((s) => s * 1000).reverse();
+
+    // Four marks: 0 and three round times. Evenly spaced in time where no wait is squeezed in between, else each
+    // near its quarter of the line. A mark never stands in a wait.
+    function marksOf(line) {
+        const far = 0.9 * line.width; // room for the last mark's words
+        const apart = line.width / 10;
+        const waitAt = (ms) => line.waits.find((w) => ms > w.start && ms < w.start + w.ms);
+        const markAt = (ms) => ({ x: xOf(line, ms), ms });
+        const isAfter = (m, last) => !waitAt(m.ms) && m.ms > last.ms && m.ms < line.end && m.x - last.x >= apart && m.x <= far;
+        for (const tick of TICKS) {
+            const even = [0, 1, 2, 3].map((i) => markAt(i * tick));
+            if (even[3].x >= line.width / 2 && even.every((m, i) => !i || isAfter(m, even[i - 1])))
+                return even;
+        }
+        const marks = [markAt(0)];
+        for (let i = 1; i < 4; i++) {
+            const want = i * line.width / 4;
+            const last = marks[i - 1];
+            const near = msOf(line, want);
+            let found = null;
+            for (let k = 0; k < TICKS.length && !found; k++) {
+                const round = Math.round(near / TICKS[k]) * TICKS[k];
+                found = [round, round - TICKS[k], round + TICKS[k]].map(markAt)
+                    .find((m) => isAfter(m, last) && Math.abs(m.x - want) <= apart);
+            }
+            if (!found) {
+                // Too short a line for round times, or only a wait here.
+                const wait = waitAt(near);
+                found = markAt(Math.max(last.ms, wait ? wait.start + wait.ms : near));
+            }
+            marks[i] = found;
+        }
+        return marks;
+    }
+
     function inOrder(flame, overview, { width, smallest, gap }) {
         const end = flame.agents.reduce((max, a) => (a.segments || []).reduce((m, s) => Math.max(m, s.start + s.ms), max), 0);
         const waits = waitsOf(flame, end);
@@ -446,7 +484,7 @@
         const line = { width, end, rows: [], waits, marks: [] };
         line.rows = membersOf(flame, overview).map((m) => rowOf(line, m, smallest));
         if (end)
-            line.marks = [0, 1, 2, 3].map((i) => ({ x: i * width / 4, ms: msOf(line, i * width / 4) }));
+            line.marks = marksOf(line);
         return line;
     }
 

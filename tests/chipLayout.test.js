@@ -349,3 +349,21 @@ test("a tool with a lost call keeps its time, marked, where the long words don't
     const [place] = chipOf([{ key: "main", label: "main", state: "known", value: 1, parts: many }], { ...WEB, h: 125 });
     assert.strictEqual(place.words.at(-1).text, "2 more at least 15 min");
 });
+
+test("a part has words only when there is room for its art too", () => {
+    const parts = ["model", "Bash", "Read", "Edit", "Grep"].map((label, i) => ({ key: label, label, art: "cells", value: (i ? 1 : 500) * MIN }));
+    for (let h = 121; h <= 400; h++) {
+        const [place] = chipOf([{ key: "main", label: "main", state: "known", value: 1, parts }], { ...WEB, h });
+        assert.ok(place.art.every((a) => a.h >= 9), `${h}: ${place.art.map((a) => a.h)}`);
+        assert.strictEqual(place.words.length - 1, place.art.length, `${h}`);
+    }
+});
+
+test("a long name takes as many rows as it needs, at a smaller size on the web", () => {
+    const names = (label, space) => chipOf([{ key: "main", label, state: "known", value: 1, parts: [] }], space)[0].words.map((w) => [w.text, w.size]);
+    assert.deepStrictEqual(names("general-purpose 3", { ...WEB, w: 64, h: 50 }), [["general-", 10], ["purpose 3", 10]]);
+    assert.deepStrictEqual(names("general-purpose 3", cellsSpace(12, 6)), [["general-", 1], ["purpose", 1], ["3", 1]]);
+    assert.deepStrictEqual(names("custom agent 1", cellsSpace(12, 6)), [["custom", 1], ["agent 1", 1]]);
+    assert.deepStrictEqual(names("general-purpose ×6", { ...WEB, w: 69, h: 112 }), [["general-", 10], ["purpose", 10], ["×6", 10]]);
+    assert.deepStrictEqual(names("general-purpose 3", cellsSpace(12, 4)), [], "two rows are not enough");
+});

@@ -5,7 +5,7 @@
     const WEB = { w: 400, h: 400, minW: 64, minH: 50, isText: false };
     const cellsSpace = (columns, rows) => ({ w: columns - 2, h: rows - 2, minW: 10, minH: 4, isText: true });
     const MAIN_LEAST = 0.3, MAIN_MOST = 0.6;
-    const PART_LEAST = 8; // the lowest art of one part of a block; 1 in characters
+    const PART_LEAST = 9; // the lowest art of one part of a block, as pattern.js draws nothing lower; 1 in characters
     const ROOT_HIGH = 48, AGENTS_HIGH = 112; // flame rows of the web chip
     const NARROW = new Set("ilj.,:- ");
     const BROAD = new Set("mwMW×");
@@ -86,19 +86,23 @@
         return { top: from + long + Math.min(spare, 8), isFlat: false, isSide: true };
     }
 
-    // A long name on two rows, broken at its last space or hyphen that lets both fit.
-    function wrapped(place, space, text) {
-        const size = space.isText ? 1 : 12;
-        const [x, y, step] = space.isText ? [1, 0, 1] : [4, 6, 14];
-        const before = place.words.length;
-        for (let at = text.length - 2; at > 0; at--) {
-            if (text[at] !== " " && text[at] !== "-")
-                continue;
-            const rows = [text.slice(0, text[at] === " " ? at : at + 1), text.slice(at + 1)];
-            if (rows.every((row, i) => line(place, space, { text: row, x: place.x + x, y: place.y + y + i * step, size, tone: "name", isBold: true })))
-                return { top: space.isText ? 2 : y + step + size + 4, isFlat: false, isSide: false };
-            place.words.length = before;
+    // A long name on several rows, broken at spaces and after hyphens.
+    function wrapped(place, space, text, size, most) {
+        const [x, y, step] = space.isText ? [1, 0, 1] : [4, 6, size + 2];
+        const wider = (row) => space.isText ? row.length : wide(row, size, true);
+        const rows = [];
+        for (const piece of text.split(/(?<=-)| /)) {
+            const last = rows[rows.length - 1];
+            const joined = last && `${last}${last.endsWith("-") ? "" : " "}${piece}`;
+            if (last && wider(joined) <= place.w - 2 * x)
+                rows[rows.length - 1] = joined;
+            else
+                rows.push(piece);
         }
+        const before = place.words.length;
+        if (rows.length <= most && rows.every((row, i) => line(place, space, { text: row, x: place.x + x, y: place.y + y + i * step, size, tone: "name", isBold: true })))
+            return { top: space.isText ? rows.length : y + (rows.length - 1) * step + size + 4, isFlat: false, isSide: false };
+        place.words.length = before;
         return null;
     }
 
@@ -120,9 +124,10 @@
         const first = isText ? { x: place.x + 1, y: place.y, size: 1 } : { x: place.x + x, y: place.y + y, size };
         if (line(place, space, { ...first, text, tone: "name", isBold: true }))
             return { top: isText ? 1 : below, isFlat: true, isSide: false };
-        const found = isText ? wrapped(place, space, text) || counted(place, space, text)
-            : upright(place, text, { size: 12, thick: 12, from: 14, spare: 20 }) || wrapped(place, space, text)
-                || upright(place, text, { size: 10, thick: 10, from: 4, spare: 4 }) || counted(place, space, text);
+        const found = isText ? wrapped(place, space, text, 1, Infinity) || counted(place, space, text)
+            : upright(place, text, { size: 12, thick: 12, from: 14, spare: 20 }) || wrapped(place, space, text, 12, 2)
+                || wrapped(place, space, text, 10, 2) || upright(place, text, { size: 10, thick: 10, from: 4, spare: 4 })
+                || wrapped(place, space, text, 10, 3) || counted(place, space, text);
         return found || { top: 0, isFlat: false, isSide: false };
     }
 
@@ -138,7 +143,7 @@
         const pad = isText ? 1 : 16;
         let top = rect.y + head.top;
         if (isBig && !isText)
-            top = rect.y + (head.isSide ? Math.max(usual, head.top + strip) : usual);
+            top = rect.y + (head.isFlat ? usual : Math.max(usual, head.top + strip)); // below a tall name
         if (block.state !== "known") {
             const text = block.state === "none" && !block.missing ? "no work" : "unknown";
             if (isBig)

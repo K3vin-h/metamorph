@@ -251,7 +251,7 @@ test("timeline: waits are squeezed, places can be read back", () => {
     assert.strictEqual(xOf(line, 55000), line.waits[0].x + 10);
     assert.strictEqual(Math.round(msOf(line, xOf(line, 55000))), 55000);
     assert.strictEqual(Math.round(msOf(line, xOf(line, 105000))), 105000);
-    assert.deepStrictEqual(line.marks.map((m) => m.x), [0, 100, 200, 300]);
+    assert.deepStrictEqual([line.marks.length, line.marks[0]], [4, { x: 0, ms: 0 }]);
     const [row] = line.rows;
     assert.strictEqual(row.bars.length, 2, "waiting and unknown are not drawn");
     assert.deepStrictEqual([row.bars[1].key, row.bars[1].doing, row.bars[1].tool, row.bars[1].calls, row.bars[1].failed, row.bars[1].steps], ["main@1", "tool", "Bash", 1, 1, [4]]);
@@ -463,4 +463,48 @@ test("calls that overlap in one bar count their time once", () => {
     const bars = inOrder(s.flame, s.overview, { width: 400, smallest: 2, gap: 20 }).rows[0].bars;
     const shared = bars.find((b) => b.lane === 3);
     assert.deepStrictEqual([shared.segments, shared.own, shared.ms], [[3, 4], 12000, 12000]);
+});
+
+const marksOf = (segments, width = 1000) => {
+    const s = session([{ segments }]);
+    return inOrder(s.flame, s.overview, { width, smallest: 2, gap: 20 });
+};
+const onLine = (line, why) => {
+    assert.strictEqual(line.marks.length, 4, why);
+    line.marks.forEach((m, i) => {
+        assert.ok(!line.waits.some((w) => m.ms > w.start && m.ms < w.start + w.ms), `${why}: mark ${m.ms} in a wait`);
+        assert.ok(Math.abs(m.x - xOf(line, m.ms)) < 1e-6 && m.x <= 0.9 * line.width + 1e-6, `${why}: place ${m.x}`);
+        if (i)
+            assert.ok(m.ms > line.marks[i - 1].ms && m.x - line.marks[i - 1].x >= line.width / 10, `${why}: apart ${line.marks.map((k) => k.ms)}`);
+    });
+};
+
+test("four marks at round times, evenly where nothing is squeezed", () => {
+    for (const [end, step] of [[64 * 60000, 15 * 60000], [70 * 60000, 20 * 60000], [20000, 5000], [50000, 15000], [3600000 * 10, 3 * 3600000]]) {
+        const line = marksOf([model(0, end)]);
+        onLine(line, `end ${end}`);
+        assert.deepStrictEqual(line.marks.map((m) => m.ms), [0, 1, 2, 3].map((i) => i * step), `end ${end}`);
+    }
+});
+
+test("marks stay round and never stand in a wait", () => {
+    const line = marksOf([model(0, 22 * 60000), model((22 + 185) * 60000, 43 * 60000)]);
+    onLine(line, "one long wait");
+    assert.ok(line.marks.every((m) => m.ms % 60000 === 0), line.marks.map((m) => m.ms).join());
+    for (let seed = 1; seed <= 500; seed++) {
+        const r = random(seed);
+        let at = 0;
+        const segments = Array.from({ length: 1 + Math.floor(r() * 8) }, () => {
+            at += r() < 0.5 ? Math.floor(r() * 3e7) : 0;
+            const s = model(at, 1 + Math.floor(r() * (r() < 0.5 ? 5000 : 3e6)));
+            at += s.ms;
+            return s;
+        });
+        const made = marksOf(segments, 300 + Math.floor(r() * 900));
+        assert.strictEqual(made.marks.length, 4, `seed ${seed}`);
+        made.marks.forEach((m, i) => {
+            assert.ok(!made.waits.some((w) => m.ms > w.start && m.ms < w.start + w.ms), `seed ${seed}: in a wait`);
+            assert.ok(Number.isFinite(m.x) && m.x >= 0 && m.x <= made.width && (!i || m.ms >= made.marks[i - 1].ms), `seed ${seed}`);
+        });
+    }
 });

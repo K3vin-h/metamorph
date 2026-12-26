@@ -12,18 +12,9 @@
     const ANSWER_MS = 15000;
 
     // The page's own words: its controls, and the few that words.js doesn't have.
+    // words.js has the page's words. Only the page can say how its connection is.
     const SAYS = {
-        views: { agents: "Agents", flame: "Flame graph", timeline: "Timeline", steps: "Steps" },
-        play: "Play", stop: "Stop", all: "All", failed: "Failed", time: "Time", tokens: "Tokens",
-        thinking: "thinking", using: "using tools", wrong: "failed",
-        session: "Whole session", none: "no work", unknown: "unknown",
-        openAgent: "Click a block to open that agent.", openBlock: "Click a block to see its details.",
-        point: "Point at a line to see what it was. Click it for the steps.",
-        tree: "Agents and who started them", pick: "Agent", graph: "When each agent worked",
-        inside: (label, owner) => `${label} in ${owner}`,
-        open: (name) => `Open ${name}`,
-        from: (n) => `start, ${n}`, to: (n) => `end, ${n}`,
-        grew: (from, to) => `Context at each request, from ${from} to ${to} tokens`,
+        ...globalThis.metamorphWords.SAYS,
         needsUrl: "Open the full URL printed in the terminal: this link's access token is missing or wrong.",
         restarted: "Disconnected. Open the new URL printed in the terminal.",
         silent: "Disconnected. Trying again.", trouble: "The session can't be shown right now. Trying again.",

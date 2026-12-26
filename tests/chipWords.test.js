@@ -279,7 +279,8 @@ test("all agents", () => {
     Object.assign(lost.overview.agents[1], { time: null, tools: null, errors: null });
     lost.overview.agents[2].time = { work: 0 };
     assert.deepStrictEqual(cells(open({}, lost)).slice(1, 3), ["Explore 1 | unknown", "Explore 2 | no work"]);
-    assert.deepStrictEqual(nums(open({}, lost)).slice(2), ["at least 5 tool calls", "at least 2 failed"]);
+    assert.deepStrictEqual(nums(open({}, lost)).slice(2), ["5 tool calls", "2 failed"]);
+    assert.ok(open({}, lost).note.endsWith("Some unknown."));
 });
 
 test("a shared block, opened by its path", () => {
@@ -410,7 +411,7 @@ test("timeline: the whole session and one bar", () => {
     assert.strictEqual(open({ view: "timeline" }, session({ time: { work: 1, clock: 720000, waitingForYou: 0 } })).sub, "Agents worked for 12 min.");
     const bar = open({ view: "timeline", part: "main@1" });
     assert.deepStrictEqual([bar.title, bar.sub, bar.back.go.part], ["main, 5 min of Bash", "At the same time: nobody else.", ""]);
-    assert.deepStrictEqual(cells(bar), ["3 | Ran the tests, failed | 3.3 min", "4 | Ran a command | 1.7 min"]);
+    assert.deepStrictEqual(cells(bar), ["Step 3 | Ran the tests, failed | 3.3 min", "Step 4 | Ran a command | 1.7 min"]);
     assert.deepStrictEqual(cells(open({ view: "timeline", part: "main@1" }, { ...session(), trace: null })), ["Step 3 | 3.3 min", "Step 4 | 1.7 min"]);
     assert.strictEqual(open({ view: "timeline", part: "agent-1@0" }).sub, "At the same time: Explore 2 and Explore 3.");
     const busy = session();
@@ -424,7 +425,7 @@ test("timeline: the whole session and one bar", () => {
 
 test("steps", () => {
     const d = open({ view: "steps" });
-    assert.deepStrictEqual([d.title, d.sub, d.back], ["Steps of main", "5 steps, 2 failed.", null]);
+    assert.deepStrictEqual([d.title, d.sub], ["Steps of main", "5 steps, 2 failed."]);
     assert.deepStrictEqual(cells(d), ["1 | You sent a prompt", "2 | Thought and replied | 1 s", "3 | Ran the tests, failed | 3.3 min", "4 | Ran a command | 1.7 min", "5 | The API gave an error"]);
     assert.deepStrictEqual([d.rows[2].tone, d.rows[2].go.step], ["bad", 3]);
     assert.strictEqual(open({ view: "steps", step: 3 }).rows[2].go.step, 0, "clicking again closes it");
@@ -664,4 +665,59 @@ test("a length that isn't known is never what was worked for", () => {
     const line = (waitingForYou) => open({ view: "timeline" }, session({ time: { work: 0, clock: 0, waitingForYou, about: false, missing: true } })).sub;
     assert.strictEqual(line(0), "How long the agents worked is unknown.");
     assert.strictEqual(line(11100000), "How long the agents worked is unknown. They waited 3 h 5 min for you.");
+});
+
+test("a count with something missing is the plain number, and says some is unknown", () => {
+    const data = session();
+    const [main, ...subs] = data.overview.agents;
+    Object.assign(main, { tools: [], errors: [] });
+    Object.assign(subs[0], { tools: null, errors: null, tokens: null });
+    data.box = totalsOf(data.flame, data.overview, "time");
+    const check = (state) => {
+        const d = open(state, data);
+        assert.ok(!nums(d).some((n) => n.startsWith("at least") && / (calls|failed|tokens|cache)$/.test(n)), nums(d).join());
+        return [nums(d).filter((n) => / (tool calls|failed)$/.test(n)), d.note.includes("Some unknown.")];
+    };
+    assert.deepStrictEqual(check({}), [["0 tool calls", "0 failed"], true]);
+    assert.deepStrictEqual(check({ view: "flame", part: "group:agent-1" }), [["0 tool calls", "0 failed"], true]);
+    assert.deepStrictEqual(check({ view: "flame", part: "main" })[1], false, "nothing of this box is missing");
+    data.box = totalsOf(data.flame, data.overview, "tokens");
+    assert.ok(open({ view: "flame", measure: "tokens" }, data).note.includes("Some unknown."));
+    for (const a of data.overview.agents)
+        Object.assign(a, { tools: null, errors: null });
+    assert.deepStrictEqual(nums(open({}, data)).slice(2), ["unknown tool calls", "unknown failed"]);
+    assert.ok(!open({}, data).note.includes("Some unknown."), "all unknown is said as unknown");
+    assert.ok(!open({}).note.includes("Some unknown."));
+});
+
+test("a step that waits shows no time", () => {
+    const data = session();
+    data.trace.steps = ["Agent", "Task", "AskUserQuestion", "ExitPlanMode", "Bash"].map((tool, i) => step(i + 1, { tool, type: i < 2 ? "subagent" : "tool", ms: 5000 }));
+    assert.deepStrictEqual(open({ view: "steps" }, data).rows.map((r) => r.end), ["", "", "", "", "5 s"]);
+    data.flame.agents[0].segments = [seg("waiting for agents", 0, 5000, { tool: "Agent", n: 1 }), seg("tool", 0, 5000, { tool: "Bash", n: 2 })];
+    assert.deepStrictEqual(open({ view: "steps" }, { ...data, trace: null }).rows.map((r) => r.end), ["", "5 s"]);
+});
+
+test("steps lead back to their agent", () => {
+    for (const data of [session(), { ...session(), trace: null }]) {
+        const { back } = open({ view: "steps" }, data);
+        assert.deepStrictEqual([back.label, back.go.view, back.go.agent, back.go.part, back.go.step], ["main", "agents", "main", "", 0]);
+    }
+    assert.strictEqual(open({ view: "steps", agent: "agent-2" }).back.label, "Explore 2");
+    const data = session();
+    data.trace.steps = null;
+    assert.strictEqual(open({ view: "steps" }, data).back.label, "main");
+});
+
+test("the page's words and its two rules are here", () => {
+    assert.deepStrictEqual([words.SAYS.views.flame, words.SAYS.play, words.SAYS.session, words.SAYS.pick], ["Flame graph", "Play", "Whole session", "Agent"]);
+    assert.deepStrictEqual([words.SAYS.inside("Bash", "main"), words.SAYS.open("main"), words.SAYS.grew("1k", "2k")],
+        ["Bash in main", "Open main", "Context at each request, from 1k to 2k tokens"]);
+    assert.ok(Object.isFrozen(words.SAYS));
+    assert.strictEqual(words.tip("main", "5 min"), "main, 5 min");
+    const of = (value, o = {}, isTokens) => words.lengthOf({ value, about: false, missing: false, ...o }, isTokens);
+    assert.deepStrictEqual([of(null), of(0), of(0, { missing: true }), of(0, { missing: true }, true), of(60000), of(60000, { missing: true, kind: "tool" }), of(1, {}, true)],
+        ["unknown", "no work", "unknown", "no work", "1 min", "1 min, some time unknown", "1 token"]);
+    assert.deepStrictEqual(words.WAITING, ["Agent", "Task", "AskUserQuestion", "ExitPlanMode"]);
+    assert.deepStrictEqual([{ outcome: "failed" }, { type: "error" }, { outcome: "denied" }, { outcome: "ok" }].map(words.isFailed), [true, true, false, false]);
 });

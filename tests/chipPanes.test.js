@@ -18,8 +18,7 @@ for (const [name, { snapshot: { overview, flame } }] of SESSIONS)
             const walk = (only) => {
                 const blocks = agentsOf(flame, overview, { most: most(space), only });
                 const places = chipOf(blocks, space);
-                // "general-purpose 6" fits no narrow block, and a number alone is no name: pointing at the block says it.
-                places.forEach((p, i) => { if (!p.words.length && !blocks[i].label.startsWith("general-purpose ")) blank.push(`${blocks[i].label} ${p.w}x${p.h}`); });
+                places.forEach((p, i) => { if (!p.words.length) blank.push(`${blocks[i].label} ${p.w}x${p.h}`); });
                 for (const b of blocks)
                     if (b.agents.length > 1 && (!only || b.agents.length < only.length))
                         walk(b.agents);
@@ -78,3 +77,13 @@ for (const [name, { snapshot: { overview, flame } }] of SESSIONS)
             const places = flameOf(totalsOf(flame, overview, measure, { width: WEB.w }), WEB);
             assert.deepStrictEqual(places.filter((p) => !p.words.length).map((p) => `${p.key} ${p.w}x${p.h}`), []);
         });
+
+test("every art on the web has its least size", () => {
+    for (const [name, { snapshot: { overview, flame } }] of SESSIONS) {
+        const places = [...chipOf(agentsOf(flame, overview, { most: most(WEB) }), WEB),
+            ...overview.agents.flatMap((row) => partsChip(partsOf(row), WEB)),
+            ...["time", "tokens"].flatMap((m) => flameOf(totalsOf(flame, overview, m, { width: WEB.w }), WEB))];
+        for (const p of places)
+            assert.ok(p.art.every((a) => a.h >= 9 && a.w >= 9), `${name} ${p.key}: ${p.art.map((a) => `${a.w}x${a.h}`)}`);
+    }
+});

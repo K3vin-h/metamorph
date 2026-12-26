@@ -14,6 +14,24 @@
         WebSearch: "Searched the web", AskUserQuestion: "Asked you a question", ExitPlanMode: "Showed you its plan",
     };
 
+    // The words of the views' own controls and labels.
+    const SAYS = Object.freeze({
+        views: Object.freeze({ agents: "Agents", flame: "Flame graph", timeline: "Timeline", steps: "Steps" }),
+        play: "Play", stop: "Stop", all: "All", failed: "Failed", time: "Time", tokens: "Tokens",
+        thinking: "thinking", using: "using tools", wrong: "failed",
+        session: "Whole session", none: "no work", unknown: UNKNOWN,
+        openAgent: "Click a block to open that agent.", openBlock: "Click a block to see its details.",
+        point: "Point at a line to see what it was. Click it for the steps.",
+        tree: "Agents and who started them", pick: "Agent", graph: "When each agent worked",
+        inside: (label, owner) => `${label} in ${owner}`,
+        open: (name) => `Open ${name}`,
+        from: (n) => `start, ${n}`, to: (n) => `end, ${n}`,
+        grew: (from, to) => `Context at each request, from ${from} to ${to} tokens`,
+    });
+    // What pointing at a thing says, and each item of the list for screen readers.
+    const tip = (name, value) => `${name}, ${value}`;
+    const isFailed = (step) => step.outcome === "failed" || step.type === "error";
+
     const flameApi = () => globalThis.metamorphFlame || require("./flame.js");
 
     // ---- numbers in words ----
@@ -70,13 +88,14 @@
     const times = (n) => n === 1 ? "once" : n === 2 ? "twice" : `${n} times`;
     const andList = (list) => list.length < 2 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
     const total = (values) => values.reduce((a, b) => a + b, 0);
-    // A count over several agents: unknown parts make it "at least", never 0.
+    // A count over several agents: the known ones added up, and SOME says when others are missing.
     function counted(values) {
         const list = values.filter((v) => v !== null);
-        if (values.length && !list.length)
-            return UNKNOWN;
-        return `${list.length < values.length ? "at least " : ""}${short(total(list))}`;
+        return values.length && !list.length ? UNKNOWN : short(total(list));
     }
+    const isPartly = (values) => values.includes(null) && values.some((v) => v !== null);
+    const SOME = "Some unknown.";
+    const noted = (...notes) => notes.filter(Boolean).join(" ");
     const num = (value, label) => ({ value: String(value), label });
     const stateOf = (state, o) => ({ ...BASE, measure: state.measure, ...o });
     const rowOf = (overview, id) => overview.agents.find((a) => a.id === id) || null;
@@ -412,14 +431,15 @@
         const rows = overview.agents.filter((a) => ids.includes(a.id));
         const calls = num(counted(rows.map(callsOf)), "tool calls");
         const failed = num(counted(rows.map(failedOf)), "failed");
+        const some = isPartly(rows.map(callsOf)) || isPartly(rows.map(failedOf)) ? SOME : "";
         const shown = agentRows(overview, ids, state);
         if (!block)
             return details(many(ids.length, "agent"), "Pick one to see what it did.", {
-                nums: [...clockNums(overview), calls, failed], rows: shown, note: sessionNotes(overview),
+                nums: [...clockNums(overview), calls, failed], rows: shown, note: noted(sessionNotes(overview), some),
             });
         return details(block.label, "Pick one to see what it did.", {
             nums: [num(amount({ ms: block.value, about: block.about, missing: block.missing }), "of work"), calls, failed],
-            rows: shown, back: backTo(state, "All agents", { part: path.slice(0, -1).join("/") }),
+            rows: shown, note: some, back: backTo(state, "All agents", { part: path.slice(0, -1).join("/") }),
         });
     }
 
@@ -525,14 +545,18 @@
             return short(box.value);
         return amount({ ms: box.value, about: box.about, missing: box.missing, isTool: box.kind === "tool" });
     }
-    function boxEnd(box, state, all) {
+    // How long a box or a block is, in words.
+    function lengthOf(box, isTokens) {
         if (box.value === null)
             return UNKNOWN;
-        const isTokens = state.measure === "tokens";
-        if (box.value === 0)
-            return box.missing && !isTokens ? UNKNOWN : "no work";
-        const value = boxAmount(box, state) + (isTokens ? ` ${token(box.value)}` : "");
-        return all ? `${value}, ${percent(box.value / all)}` : value;
+        if (box.value === 0 && (isTokens || !box.missing))
+            return "no work";
+        return isTokens ? many(box.value, "token")
+            : amount({ ms: box.value, about: box.about, missing: box.missing, isTool: box.kind === "tool" });
+    }
+    function boxEnd(box, state, all) {
+        const value = lengthOf(box, state.measure === "tokens");
+        return all && box.value ? `${value}, ${percent(box.value / all)}` : value;
     }
     const boxRow = (box, state, all, o) => infoRow(box.key, box.label, {
         end: boxEnd(box, state, all), bar: box.value && all ? box.value / all : null,
@@ -559,7 +583,9 @@
         const rows = [...root.children.map((b) => boxRow(b, state, root.value)),
             ...root.tools.map((b) => boxRow(b, state, root.value, { text: "all agents" }))];
         const sub = isTime ? "Where the time went. Wider means longer." : "Where the tokens went. Wider means more.";
-        return paged(details("Flame graph", sub, { nums, rows, note: sessionNotes(overview) }), state, null);
+        const tokens = overview.agents.map((a) => a.tokens ? a.tokens.cacheRead : null);
+        const some = !isTime && isPartly(tokens) ? SOME : "";
+        return paged(details("Flame graph", sub, { nums, rows, note: noted(sessionNotes(overview), some) }), state, null);
     }
 
     function boxSentence(overview, box, owner) {
@@ -618,8 +644,12 @@
                 }
             }
         }
+        // Which of its counts leave an agent out.
+        const counts = overview.agents.filter((a) => box.agents.includes(a.id));
+        const isSome = holdsAgents(box) && (isTime ? box.calls !== null && (isPartly(counts.map(callsOf)) || isPartly(counts.map(failedOf)))
+            : box.value !== null && box.missing);
         const d = details(box.label, boxSentence(overview, box, owner), {
-            nums, rows, note: sessionNotes(overview),
+            nums, rows, note: noted(sessionNotes(overview), isSome ? SOME : ""),
             back: backTo(state, parent === root ? "Flame graph" : parent.label, { view: "flame", part: parent === root ? "" : parent.key }),
         });
         return paged(d, state, owners.size === 1 ? [...owners][0] : null);
@@ -660,7 +690,7 @@
         const rows = bar.steps.map((n) => {
             const step = trace && trace.agent === id && (trace.steps || []).find((s) => s.n === n);
             const ms = step ? step.ms : total(segments.filter((s) => s.n === n).map((s) => s.ms));
-            return infoRow(`${id}/${n}`, step ? String(n) : `Step ${n}`, {
+            return infoRow(`${id}/${n}`, `Step ${n}`, {
                 text: step ? didOf(step, overview, id) : "", end: ms === null ? "" : spent(ms),
                 tone: step && (step.outcome === "failed" || step.type === "error") ? "bad" : "plain",
                 go: stateOf(state, { view: "steps", agent: id, step: n }),
@@ -675,24 +705,27 @@
     function stepsDetails({ flame, overview, trace }, state) {
         const id = state.agent || "main";
         const title = `Steps of ${nameOf(overview, id)}`;
+        const back = backTo(state, nameOf(overview, id), { agent: id });
         const toggle = (n) => stateOf(state, { view: "steps", agent: state.agent, step: state.step === n ? 0 : n, only: state.only, at: state.at });
         const stepRow = (n, o) => infoRow(`${id}/${n}`, String(n), { go: toggle(n), ...o });
+        // A step that waits shows no time: it was not this agent's work.
+        const lengthWords = (tool, ms) => ms === null || WAITING.includes(tool) ? "" : spent(ms);
         if (!trace || trace.agent !== id) {
             // Not there yet: numbers and times only.
             const lengths = new Map();
             for (const s of (flame.agents.find((a) => a.id === id) || {}).segments || [])
                 if (s.n !== null)
-                    lengths.set(s.n, (lengths.get(s.n) || 0) + s.ms);
-            return details(title, "", { rows: [...lengths].sort((a, b) => a[0] - b[0]).map(([n, ms]) => stepRow(n, { end: spent(ms) })) });
+                    lengths.set(s.n, { tool: s.tool, ms: (lengths.has(s.n) ? lengths.get(s.n).ms : 0) + s.ms });
+            const rows = [...lengths].sort((a, b) => a[0] - b[0]).map(([n, { tool, ms }]) => stepRow(n, { end: lengthWords(tool, ms) }));
+            return details(title, "", { rows, back });
         }
         if (!trace.steps)
-            return details(title, "Its steps are unknown.", {});
-        const isFailed = (s) => s.outcome === "failed" || s.type === "error";
+            return details(title, "Its steps are unknown.", { back });
         const failed = trace.steps.filter(isFailed).length;
         const rows = trace.steps.filter((s) => state.only !== "failed" || isFailed(s)).map((s) => stepRow(s.n, {
-            text: didOf(s, overview, id), end: s.ms === null ? "" : spent(s.ms), tone: isFailed(s) ? "bad" : "plain",
+            text: didOf(s, overview, id), end: lengthWords(s.tool, s.ms), tone: isFailed(s) ? "bad" : "plain",
         }));
-        return details(title, `${many(trace.steps.length, "step")}, ${failed ? `${failed} failed` : "none failed"}.`, { rows });
+        return details(title, `${many(trace.steps.length, "step")}, ${failed ? `${failed} failed` : "none failed"}.`, { rows, back });
     }
 
     function detailsOf(data, state) {
@@ -792,6 +825,7 @@
     const api = {
         spent, at, amount, short, many, percent, modelWords, didOf, meaning, bits, links, carry, partsOf, detailsOf,
         status, info, turn, barLine, atWork, GONE,
+        SAYS, WAITING, isFailed, tip, lengthOf,
     };
     if (typeof module === "object")
         module.exports = api;

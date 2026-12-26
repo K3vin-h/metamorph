@@ -4,7 +4,6 @@
     const page = globalThis.tracePage;
     const { SAYS, byId, el, svg, press, motion } = page;
     const words = globalThis.metamorphWords;
-    const WAITING = ["Agent", "Task", "AskUserQuestion", "ExitPlanMode"]; // their time is not this agent's
     const HIGH = 18;
 
     // These stay, so a rebuild doesn't close the list of agents while it is open.
@@ -36,17 +35,15 @@
         filters.hidden = !hasFailed;
     }
 
-    const isFailed = (s) => s.outcome === "failed" || s.type === "error";
-
     // The whole run as one line: a piece per step, as wide as it took. The list says the same in words.
     function drawStrip(steps, state) {
-        const timed = steps.filter((s) => s.ms > 0 && !WAITING.includes(s.tool));
+        const timed = steps.filter((s) => s.ms > 0 && !words.WAITING.includes(s.tool));
         const sum = timed.reduce((all, s) => all + s.ms, 0), width = byId("stage").clientWidth;
         let x = 0;
         strip.hidden = !timed.length;
         strip.replaceChildren(svg("svg", { width, height: HIGH, viewBox: `0 0 ${width} ${HIGH}`, "aria-hidden": "true" }, ...timed.map((s) => {
             const w = Math.max(1.5, s.ms / sum * width - 2), high = s.n === state.step ? 4 : 2;
-            const color = isFailed(s) ? "fail" : s.type === "reply" ? "think" : "work";
+            const color = words.isFailed(s) ? "fail" : s.type === "reply" ? "think" : "work";
             const piece = svg("g", { class: "piece" }, svg("rect", { class: "hold", x: x.toFixed(2), y: 0, width: w.toFixed(2), height: HIGH }),
                 svg("rect", { class: `l ${color}`, x: x.toFixed(2), y: 9 - high / 2, width: w.toFixed(2), height: high }));
             piece.onclick = () => page.go({ step: s.n, only: "", at: 0 });
@@ -63,12 +60,10 @@
 
     function drawSteps(data, state, { isEntry, isQuiet }) {
         const { overview, trace } = data;
-        const details = words.detailsOf(data, state), id = state.agent || "main";
-        const back = details.back || { label: overview.agents.find((a) => a.id === id).name,
-            go: { view: "agents", agent: id, part: "", step: 0, at: 0 } };
-        page.drawInfo({ ...details, back }, { isWide: true, isQuiet });
+        const details = words.detailsOf(data, state);
+        page.drawInfo(details, { isWide: true, isQuiet });
         const steps = trace && trace.steps || [];
-        drawPicker(data, state, steps.some(isFailed));
+        drawPicker(data, state, steps.some(words.isFailed));
         drawStrip(steps, state);
 
         let turn = 0, opened = null, mine = null;
