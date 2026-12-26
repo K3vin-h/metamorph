@@ -82,7 +82,7 @@
             || alike.find((n) => n.getAttribute("aria-current") === "true" || n.getAttribute("aria-expanded") === "true") || alike[0]
             || nodes.find((n) => n.dataset.key === `row ${left}`) || nodes.find((n) => kindOf(n) === "row") || nodes[0];
         node?.focus({ preventScroll: true });
-        if (node && !isQuiet && byId("info").contains(node))
+        if (node && !isQuiet && motion.isByKey() && byId("info").contains(node))
             node.scrollIntoView({ block: "nearest" }); // such as in the long list of agents
     }
 
@@ -235,31 +235,37 @@
         page.brighten(grown);
     }
 
-    // Steps the server doesn't have, or can't give now. A refusal or a lost connection goes on.
+    // Steps the server doesn't have ("none"), or can't give now (null). A refusal or a lost connection goes on.
     function missing(err) {
         if (err.status !== 404 && err.status !== 500)
             throw err;
-        return null;
+        return err.status === 404 ? "none" : null;
     }
 
     async function load(revision) {
         try {
             for (let i = 0; i < TRIES; i++) {
-                await motion.zoomed();
-                const fresh = await pair();
+                const before = held, fresh = await pair();
                 if (!fresh)
                     return;
-                // A click may change what is wanted while the steps are on their way.
-                let trace = null, id;
-                for (let k = 0; k < TRIES && (id = needOf(carried(fresh, null).state)) && trace?.agent !== id && trace !== "newer"; k++) {
-                    trace = await traceAt("next", id, fresh.overview.revision).catch(missing);
-                    if (trace === undefined)
-                        return; // what was held was taken away meanwhile
+                await motion.zoomed();
+                // A click may change what is wanted while the steps are on their way, or while a zoom ends.
+                const wanted = () => needOf(carried(fresh, null).state);
+                let trace = null, asked = null;
+                for (let k = 0; k < TRIES && wanted() && wanted() !== asked && trace !== undefined && trace !== "newer"; k++) {
+                    asked = wanted();
+                    trace = await traceAt("next", asked, fresh.overview.revision).catch(missing);
+                    await motion.zoomed();
                 }
+                if (trace === undefined || held !== before)
+                    return; // what was held was taken away meanwhile
                 if (trace === "newer")
                     continue;
-                // Without its steps the rest is still true. An open step can't be found again then, and is said to be gone.
-                install(fresh, trace && trace.agent === id ? trace : null);
+                const id = wanted(), isAnswer = id === asked && trace !== null;
+                // An open step is gone only when an answer says so. Else everything stays until the next ping.
+                if (state.step && id && !isAnswer)
+                    return;
+                install(fresh, isAnswer && trace !== "none" ? trace : null);
                 return;
             }
         }

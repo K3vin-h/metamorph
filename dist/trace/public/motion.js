@@ -52,7 +52,10 @@
     }
     // A rebuild waits for a zoom to end, so it doesn't cut it off.
     const zooms = (ms) => { until = isStill ? 0 : performance.now() + ms; };
-    const zoomed = () => new Promise((resolve) => { setTimeout(resolve, Math.max(0, until - performance.now())); });
+    async function zoomed() {
+        for (let left; (left = until - performance.now()) > 0;)
+            await new Promise((resolve) => { setTimeout(resolve, left); });
+    }
 
     page.motion = { IN_OUT, less, move, rise, wipe, enter, still, zooms, zoomed, isByKey: () => byKey };
 })();

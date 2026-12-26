@@ -575,6 +575,34 @@ test("a rebuild whose steps fail is shown all the same, and an open step is said
     assert.equal(p.text("tell"), "What you opened is no longer in the session.");
 });
 
+test("steps that fail for one ping keep an open step, and the next ping goes on", async () => {
+    for (const bad of [() => [500, "Internal error"], (data) => [200, { ...data, revision: 0 }]]) {
+        const p = await open(8);
+        await p.click("view steps", "row main/11");
+        p.server.answer = (url, answer) => /trace/.test(url) ? bad(answer(url)[1]) : answer(url);
+        await grow(p);
+        assert.equal(p.$(".open-step").length, 1);
+        assert.ok(p.ids.get("tell").hidden);
+        assert.ok(p.calls.filter((url) => /trace/.test(url)).length <= 2, "not asked in a loop");
+        p.server.answer = null;
+        await p.ping();
+        assert.equal(p.$(".s").find((n) => n.attrs["aria-expanded"] === "true").dataset.key, "row main/11");
+        assert.ok(p.ids.get("tell").hidden);
+        p.calls.length = 0;
+        await p.ping();
+        assert.deepEqual(p.calls, ["/api/ping"], "the newer session is on the page now");
+    }
+});
+
+test("a step that the new steps don't have is gone", async () => {
+    const p = await open(8);
+    await p.click("view steps", "row main/36");
+    p.server.snapshot.traces[0].steps.pop();
+    await grow(p);
+    assert.equal(p.$(".open-step").length, 0);
+    assert.equal(p.text("tell"), "What you opened is no longer in the session.");
+});
+
 test("an answer that was on its way when the facts were taken away brings nothing back", async () => {
     const p = await open(8);
     const waiting = [];
@@ -594,19 +622,22 @@ test("an answer that was on its way when the facts were taken away brings nothin
 
 test("steps that were on their way when the facts were taken away bring nothing back either", async () => {
     const p = await open(8);
-    await p.click("view steps");
+    await p.click("row agent-7", "view steps");
+    await settle(330); // the zoom has ended
     let release;
-    p.server.answer = (url, answer) => /main.trace/.test(url) ? new Promise((resolve) => { release = () => resolve(answer(url)); })
+    p.server.answer = (url, answer) => /agent-7.trace/.test(url) ? new Promise((resolve) => { release = () => resolve(answer(url)); })
         : /trace/.test(url) ? [403, "This session is excluded."] : answer(url);
     const ping = grow(p);
     await settle();
     const who = p.find("who");
-    who.value = "agent-7";
+    who.value = "main";
     who.onchange();
     await settle();
+    p.calls.length = 0;
     release();
     await ping;
     await settle();
+    assert.deepEqual(p.calls, []);
     assert.equal(p.text("main"), "This session is excluded.");
 });
 
@@ -656,6 +687,44 @@ test("a rebuild waits for the end of a zoom", async () => {
     assert.equal(p.$(".layer")[0], layer);
     await ping;
     assert.notEqual(p.$(".layer")[0], layer);
+});
+
+test("a zoom that starts while a rebuild is on its way isn't cut off either", async () => {
+    for (const [held, isOpen] of [[/overview/, false], [/overview/, true], [/agent-7.trace/, true]]) {
+        const p = await open(8);
+        if (isOpen)
+            await p.click("row agent-7");
+        let release;
+        p.server.answer = (url, answer) => held.test(url) ? new Promise((resolve) => { release = () => resolve(answer(url)); }) : answer(url);
+        const ping = grow(p);
+        await settle(330); // the first zoom has ended
+        p.server.answer = null;
+        await p.click(p.find("back") ? "back" : "block agent-7");
+        const layer = p.$(".layer")[0];
+        release();
+        await settle(50);
+        assert.equal(p.$(".layer")[0], layer);
+        await ping;
+        assert.notEqual(p.$(".layer")[0], layer);
+        assert.ok(p.ids.get("tell").hidden);
+    }
+});
+
+test("a rebuild that waits for a zoom brings nothing back when the facts are taken away meanwhile", async () => {
+    const p = await open(8);
+    let release;
+    p.server.answer = (url, answer) => /overview/.test(url) ? new Promise((resolve) => { release = () => resolve(answer(url)); }) : answer(url);
+    const ping = grow(p);
+    await settle();
+    p.server.answer = null;
+    await p.click("block agent-7");
+    release();
+    await settle();
+    p.server.refuse = 403;
+    await p.click("row Context");
+    assert.equal(p.text("main"), "This session is excluded.");
+    await ping;
+    assert.equal(p.text("main"), "This session is excluded.");
 });
 
 test("steps that arrive late still fill the part that shows them", async () => {
@@ -708,6 +777,14 @@ test("Back to a long list brings the row that was left into view, a rebuild does
     assert.equal(p.active.dataset.key, `row ${id}`);
     assert.deepEqual(p.scrolled, []);
     assert.equal(p.$(".rows")[0].scrollTop, 900, "the list stays where it was");
+});
+
+test("a tap never scrolls the page to the row it leaves the focus on", async () => {
+    const p = await open(8);
+    p.find("row agent-7").focus();
+    await p.click("row agent-7", "back");
+    assert.equal(p.active.dataset.key, "row agent-7");
+    assert.deepEqual(p.scrolled, []);
 });
 
 test("paging by keyboard goes on in one direction and never turns round by itself", async () => {
