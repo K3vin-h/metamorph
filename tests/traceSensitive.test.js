@@ -664,11 +664,20 @@ test("boundaries of what stays readable", () => {
 });
 
 test("unclosed quotes after a label stay linear", () => {
-    const text = ('password is "' + " ".repeat(4100)).repeat(1280);
-    const start = process.cpuUsage();
-    S.scrubStrict(text);
-    const { user, system } = process.cpuUsage(start);
-    assert.ok((user + system) / 1000 < 1500);
+    const cpu = (count) => {
+        const text = ('password is "' + " ".repeat(4100)).repeat(count);
+        const start = process.cpuUsage();
+        S.scrubStrict(text);
+        const { user, system } = process.cpuUsage(start);
+        return (user + system) / 1000;
+    };
+    const small = cpu(320);
+    const large = cpu(1280);
+    // four times the text: linear work is about 4 times as long, quadratic about 16
+    assert.ok(large < 8 * small, `${small}ms, then ${large}ms`);
+    // as in traceFilterSpeed: the limit is for Node 22 and later, Node 18 takes about 3 times as long
+    if (Number(process.versions.node.split(".")[0]) >= 22)
+        assert.ok(large < 1500, `${large}ms`);
 });
 
 test("a stated password keeps a final mark and its further words with digits", () => {
