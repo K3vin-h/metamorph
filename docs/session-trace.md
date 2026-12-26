@@ -82,7 +82,7 @@ The full rules are in [contracts.md](contracts.md#2-time).
 
 ## Following a running session
 
-A running session is followed while the page is open: new steps of every agent appear within a few seconds. An agent that isn't known to have finished or stopped counts as running while its log changed in the last 5 minutes. With a call still open that is 15 minutes, and longer while an agent it started runs (for the main agent: any other agent), or, for the main agent in the pane, as long as the call is open. If the settings, exclusions or names change, what is shown is taken away and the session is read again. If it can no longer be shown, also because a setting can't be used, the facts are taken away and the page says why. If only the log can't be read for a while, the last facts stay on show and it keeps trying. A log that takes over 4 seconds to read twice in a row is no longer followed.
+A running session is followed while the page is open: new steps of every agent appear within a few seconds, less often for a large log. An agent that isn't known to have finished or stopped counts as running while its log changed in the last 5 minutes. With a call still open that is 15 minutes, and longer while an agent it started runs (for the main agent: any other agent), or, for the main agent in the pane, as long as the call is open. If the settings, exclusions or names change, what is shown is taken away and the session is read again. If it can no longer be shown, also because a setting can't be used, the facts are taken away and the page says why. If only the log can't be read for a while, the last facts stay on show and it keeps trying. A large log is still followed: after each reading the page waits five times as long as the reading took.
 
 ## Limits
 

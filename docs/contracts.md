@@ -59,8 +59,8 @@ which the pane's program passes (see 8). Without any of them `revision` is 1. `n
 stays separate.
 
 **Every name.** A log or info file is opened only when the rules allow all its names (`mayOpenByEveryName` in `findSession.js`): its real path; the path
-as named below the config folder, which is `projectsRoot` as written and may lie behind a link; and the path it was given by, to `findSession`, for it or
-for its session's main log. A file whose name can't be worked out is not opened.
+as named below the config folder, which is `projectsRoot` as written and may lie behind a link; every name that a link in `projects/`, or in one of its folders, gives it or
+its session's main log; and the path it was given by, to `findSession`, for it or for its session's main log. A file whose name can't be worked out is not opened.
 
 `overview`, `flame` and each `Trace` pass `checkFacts` with `names` before `buildSnapshot` returns, and again when sent.
 `Block`, `Box`, timeline rows and places (5, 6) are made from them inside the page or program. They never pass
@@ -114,7 +114,7 @@ Row = { id, parentId, depth, startedBy, name, agentType, model, status, start,
 | `context` | input + cacheRead + cacheWrite of the last request | null: unknown |
 | `contexts` | the same for each request, in order | an item is null when unknown; the list is null when the log can't be read |
 | `tools` | most `own` first, then most calls, then by label. Each entry also has `missing`: a call of that tool has no known length, and its boxes and rows say so; and `unknown`: how many of its calls have the outcome `unknown`, so "0 failed" reads `0 failed, 1 unknown` | null: the log can't be read. `failed` never counts denied calls. `own`: the sum of `own` of its segments with `doing` "tool", so 0 for `Agent`, `Task`, `AskUserQuestion` and `ExitPlanMode`. "model" work plus all `own` = `time.work` |
-| `files` | by `file` | One entry per file. `file`: number from 1. `read`, `edited`: uses. `first`: step. `label`: `"logged"` when any use is logged, else `"inferred"` |
+| `files` | by `file` | One entry per file. A `Glob` path is never one; a `Grep` path is one only when its result shows it. `file`: number from 1. `read`, `edited`: uses. `first`: step. `label`: `"logged"` when any use is logged, else `"inferred"` |
 | `skills` | by `first` | One entry per different skill. `skill`: a name from the list, else `"name not shown"` (then several entries can read the same) |
 | `errors` | by `n` | Failed calls and API errors. `tool`: label; null is an API error. Denied calls are not here |
 | `checks` | by `n`, then by place in the command | Denied calls are left out. `kind`: `test`, `build`, `lint`. `same`: see 3. `ok`: true, false, or null for "result unknown" |
@@ -253,7 +253,7 @@ Only rows with a valid time make moments. One for each row, but one for each blo
 | `reply` | every `assistant` row, API errors and `<synthetic>` ones too |
 | `prompt` | a user row or queued command that is a human prompt in main's log |
 | `notice` | notices, agent messages and queued notices. **In a subagent's log every prompt is one too:** its prompts come from other agents |
-| `cut` | "[Request interrupted by user" |
+| `cut` | "[Request interrupted by user"; in main also the output of a local command (`<local-command-stdout>` or `stderr`, in a user or a system row) that follows its `<command-name>` row with no reply between, when no reply is owed; it counts at the time the command was typed |
 | `result` | a tool result |
 | `other` | a user row with `isCompactSummary`: the summary of a compaction |
 
@@ -263,7 +263,7 @@ it existed. An `attachment` with an earlier time, wherever it stands in the log,
 In a subagent's log, an `isMeta` row without an origin is a message, so a `notice`, when no reply has come since the last one that finished.
 Queued notices and prompts in between don't change that.
 
-No moment: output of a local command, a skill's body, internal rows (`isMeta`) that make no step, a compact boundary, every other row type.
+No moment: the output of a local command that makes no `cut`, a skill's body, internal rows (`isMeta`) that make no step, a compact boundary, every other row type.
 
 **Order:** time, then `order`. A result that is earlier than its call counts at the call's start, right after the call. Steps are numbered in the same
 order. A step without a time stands behind the step before it in the log.
@@ -285,9 +285,9 @@ calls are **tools**.
 State starts as `none`. Go through the moments. After all moments of one time are handled, the interval up to the next time (half-open: the start
 belongs to it, the end doesn't) gets **the first answer that fits.** Two marks stand beside the state:
 
-- **idle:** no reply has come since the last one that finished, a report, or (in main) an interruption. Prompts and notices, queued ones too, can be
+- **idle:** no reply has come since the last one that finished, a report, or (in main) an interruption or a local command. Prompts and notices, queued ones too, can be
   logged for an idle agent for hours. Its silence is not work and not unknown until a reply shows otherwise.
-- **cut** (main only): the last of these moments was an interruption. You are the next to act.
+- **cut** (main only): the last of these moments was an interruption or a local command's output. You are the next to act.
 
 1. **A tool is open.** Open tools share the interval: `floor(length / count)` each, and one more ms for the earliest calls until nothing is left.
    Waiting calls get nothing.
@@ -343,7 +343,9 @@ sweep gives it becomes "waiting for agents" with `tool` and `n` null.
 ### Status
 
 Recent: the log changed less than `RUNNING_MS` ago. The meta file's `stoppedByUser` and `finished` count only when the agent has no moment later than
-2 seconds after the meta file's change time. Then: stopped, finished; else recent is `running`. main has no meta file. An agent that
+2 seconds after the meta file's change time. Then: stopped, finished. Then, when the call that started the agent has a result and the agent has
+no moment more than 2 seconds after it: `finished` for `status` "completed", `unknown` for an error or a foreground result without a status; a
+background launch says nothing. Else recent is `running`. main has no meta file. An agent that
 is started again keeps its number.
 
 A log does not change while a call is open. So an agent that isn't recent is still `running` when it has an open call (`hasOpenCall`) and one of these
@@ -446,7 +448,8 @@ the task in the log; R* 4000. The queued rows make no moment and no step: model 
 
 ## 3. What a command did
 
-`dist/trace/commands.js`: `commandOf(text, hasFailed = false) -> { command, program }`, `COMMANDS` (Set of words), `PROGRAMS` (Set of names).
+`dist/trace/commands.js`: `commandOf(text, hasFailed = false) -> { command, program }`, `COMMANDS` (Set of words), `PROGRAMS` (Set of names), `partsOf(text)`
+(the top-level parts; null when constructs don't pair up).
 `hasFailed`: the call ended in an error, or how it ended isn't known. Also `NOT_RUN`, "A command that didn't run", with `program` null: what
 the reader puts for a call the user refused, or one that failed without `Exit code N` or `Command timed out` at the start of its
 result and was not interrupted. A hook that blocks a call is such a failure.
@@ -574,7 +577,8 @@ work`, `Tried to send the work`, `Tried to install packages`, `Tried to remove p
 
 **Checks** have their own rules (`checksOf` and `FORMS` in `factsLog.js`). `ok` is `true` only for a known test, build or lint command with known options
 whose success is the whole command's success, `false` only when such a command stands alone and ends with `Exit code` 1 to 123, else null. So `npm test | tail` is a check of kind `test` with `ok` null, and its step
-says "Ran the tests". Both are true.
+says "Ran the tests". Both are true. A command whose constructs don't pair up has no checks, and neither has a part after an `exit` that stands on its own in a
+command without constructs.
 
 **`same`:** checks are the same when `kind`, the row's `cwd` and the command, trimmed, are equal. Compare hashes. The numbers
 start at 1 in each agent, in order of first use.
@@ -806,7 +810,7 @@ Files, Skills, Errors, Checks.
 
 **`flameOf`** Row 0 is the root, 48 high, words only. The levels below it share the rest: with two levels 112 and 240, else
 `spread` of equal parts. A box reaches down to the bottom when it has no children. Widths are the boxes' `w`; children stand
-side by side from the parent's left edge, in the order of `children`. What a `small` box holds is not drawn.
+side by side from the parent's left edge, in the order of `children`. What a `small` box holds is not drawn. A `small` box has no words at any width, and its art starts at 0; pointing at it or clicking it says its count and amount.
 
 **Labels and art**
 
@@ -815,7 +819,7 @@ side by side from the parent's left edge, in the order of `children`. What a `sm
 | Agent block, big: `w > 120` and `h > 120` | name 20 bold at (16, 16), 20 high. Each part: `model 41 min`, 12, 14 high, ending 6 above its art | 66 when `h > 200`, else 57. 27 or 24 between parts |
 | Agent block, small | name 12 bold at (9, 9), 12 high | 28 |
 | Agent's part | name 17 bold at (14, 14); value 12 below it | 60 |
-| Flame box | name 13 bold at (14, 14), or at 6 when `w ≤ 60`; value 12 below it | 56 |
+| Flame box (not `small`) | name 13 bold at (14, 14), or at 6 when `w ≤ 60`; value 12 below it | 56 |
 | Root of the flame | name 14 bold and value 12 on one line | no art |
 | Characters (`isText`) | name on row 0; then for each part one row of words. Big: `w ≥ 20` and `h ≥ 8`. Small: the name only | the row after |
 
@@ -890,7 +894,6 @@ tried again.
 | following | null | false |
 | reading again after a change | null | true |
 | nothing may be shown, still watched | the 403 sentence | true |
-| following ended, the last snapshot shown | `this log is too large to follow` | false |
 | the log or the settings can't be read, the last snapshot shown | what can't be read | true |
 
 **`live.check()` runs before every answer with facts and in every ping:**
@@ -904,7 +907,8 @@ tried again.
 | none | not asked | what was remembered. Nothing is dropped or counted again |
 
 - **At most one build runs.** Its result is used only when nothing was dropped since it began and `stillAllowed(result)` is `same`. Else it is thrown
-  away, and the next one begins after the usual pause.
+  away, also when it failed after a drop. With a snapshot held, the next one begins after the usual pause. With nothing held, it begins after 2 seconds,
+  doubling with each result thrown away in a row, up to the usual pause; a result that is used sets this back to 2 seconds.
 - A build that fails while nothing is held changes what is remembered to its own sentence, and is tried again on a growing schedule (2 seconds, doubling to
   60). **So a failed rebuild after a drop leaves nothing on show.** With a snapshot held, `no-log`, `too-large` and `failed` keep it, unless the main log
   no longer exists (`ENOENT`): a deleted log is gone, and `stillAllowed` says `no-log`.
@@ -918,9 +922,8 @@ subagent log is a reason to rebuild, not a change of limits. A change of setting
 
 - **Watched files** (`snapshot.watch`): the main log, the `subagents` folder and every file in it (with `subagents/workflows/<run>/`), metamorph's `config.jsonc` in
   the data and plugin folders and what a link leads to, `settings.json` in the config folder, `settings.json` and
-  `settings.local.json` in each project folder's `.claude`, and `nameFolders`. After a build the next one waits at least 2 seconds, or five times as long as the build took; two
-  builds in a row over 4 seconds end the following, the first build of the command not counted, and the terminal says so once:
-  `trace: this log is too large to follow. Run the command again to update.` A ping still checks the limits after following has ended.
+  `settings.local.json` in each project folder's `.claude`, and `nameFolders`. After a build the next one waits at least 2 seconds, or five times as long as the
+  build took. A slow build never ends the following.
 - **While a snapshot is `ticking`,** it is also rebuilt 10 seconds after the last build began, with the usual pauses, so running times go on when no file changes.
 
 **The page never mixes two revisions, and never shows an answer nobody asked for.**
