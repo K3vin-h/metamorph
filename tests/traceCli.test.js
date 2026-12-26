@@ -80,7 +80,7 @@ test("errors go to stderr with exit 1 and write nothing", () => {
         const run = (...args) => spawnSync(process.execPath, [box.entry, "trace", ...args], { env: box.env, encoding: "utf8" });
         const cases = [[[], /Usage/], [["ffffffff"], /No session starts with/], [[box.file, "--port", "0"], /--port/],
             [[box.file, "--port", "x"], /--port/], [[box.file, "--port"], /--port/], [[box.file, "--nope"], /Unexpected/],
-            [[box.file, "extra"], /Unexpected/], [[__filename], /must be a \.jsonl file inside/],
+            [[box.file, "extra", "more"], /Unexpected argument "more"/], [[__filename], /must be a \.jsonl file inside/],
             [["0a1b2c3"], /at least 8 characters/], [["a"], /at least 8 characters/]];
         for (const [args, message] of cases) {
             const res = run(...args);

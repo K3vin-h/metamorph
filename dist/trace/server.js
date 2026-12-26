@@ -10,7 +10,7 @@ const facts = require("./facts.js");
 
 const PUBLIC = path.join(__dirname, "public");
 const STATIC = [["/", "index.html", "text/html"], ["/style.css", "style.css", "text/css"],
-    ...["api", "motion", "info", "chip", "timeline", "steps", "app"].map((name) => [`/${name}.js`, `${name}.js`, "text/javascript"]),
+    ...["api", "motion", "info", "chip", "timeline", "steps", "compare", "app"].map((name) => [`/${name}.js`, `${name}.js`, "text/javascript"]),
     // The code that Node shares with the page.
     ...["flame", "words", "layout", "pattern"]
         .map((name) => [`/chip/${name}.js`, `../../chip/${name}.js`, "text/javascript"])];
@@ -45,7 +45,19 @@ function send(res, status, type, body) {
 const sendJson = (res, status, payload) => send(res, status, "application/json", JSON.stringify(payload));
 const fail = (res, status, error) => sendJson(res, status, { success: false, error });
 
-function createHandler(live, expected, files) {
+// What a ping says of one session. A fault in it must not take the other session's answer away.
+function polled(live) {
+    try {
+        return live.poll();
+    }
+    catch {
+        return { revision: live.revision(), reason: "the log or the settings can't be read", retrying: true };
+    }
+}
+
+function createHandler(live, other, expected, files) {
+    // The second session gives its overview only, and has no route when there is none.
+    const routes = other ? [...ROUTES, [/^\/api\/other\/overview$/, (snapshot) => snapshot.overview, other]] : ROUTES;
     const handle = (req, res) => {
         if (!HOST.test(req.headers.host ?? ""))
             return fail(res, 403, "Forbidden host");
@@ -56,19 +68,21 @@ function createHandler(live, expected, files) {
         // Digests are the same length whatever was sent, so length leaks nothing.
         if (!crypto.timingSafeEqual(digest(req.headers.authorization ?? ""), expected))
             return fail(res, 401, "Missing or wrong token");
-        const route = ROUTES.find(([pattern]) => pattern.test(url));
+        const route = routes.find(([pattern]) => pattern.test(url));
         if (!route)
             return fail(res, 404, "Not found");
         if (req.method !== "GET")
             return fail(res, 405, "Method not allowed");
-        const [pattern, pick] = route;
-        if (!pick)
-            return sendJson(res, 200, { success: true, data: live.poll() });
+        const [pattern, pick, from = live] = route;
+        if (!pick) {
+            const data = other ? { ...polled(live), other: polled(other) } : { ...live.poll(), other: null };
+            return sendJson(res, 200, { success: true, data });
+        }
         // Before every answer with facts: the settings or names may have changed since they were read.
-        const refused = live.check();
+        const refused = from.check();
         if (refused)
             return fail(res, refused.status, refused.error);
-        const snapshot = live.snapshot();
+        const snapshot = from.snapshot();
         const data = pick(snapshot, url.match(pattern)[1]);
         // Checked once more on the way out.
         return data ? sendJson(res, 200, { success: true, data: facts.checkFacts(data, snapshot.names) })
@@ -100,12 +114,12 @@ async function checkPort(port) {
     await new Promise((resolve) => probe.close(resolve));
 }
 
-// live: what followTrace() returns.
-async function startServer(live, { port }) {
+// live, other: what followTrace() returns; other is the session to compare with, when there is one.
+async function startServer(live, { port, other }) {
     const token = crypto.randomBytes(32).toString("hex");
     const files = new Map(STATIC.map(([url, name, type]) => [url, { type, body: fs.readFileSync(path.join(PUBLIC, name)) }]));
     // A request that never finishes its headers is closed after 5 s; Node looks only every 30 s unless told.
-    const server = http.createServer({ headersTimeout: HEADERS_MS, requestTimeout: REQUEST_MS, connectionsCheckingInterval: 1000 }, createHandler(live, digest(`Bearer ${token}`), files));
+    const server = http.createServer({ headersTimeout: HEADERS_MS, requestTimeout: REQUEST_MS, connectionsCheckingInterval: 1000 }, createHandler(live, other, digest(`Bearer ${token}`), files));
     await listen(server, port);
     const { address, port: actual } = server.address();
     const close = () => new Promise((resolve) => {

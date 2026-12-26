@@ -18,7 +18,7 @@ const printable = (text) => String(text).replace(CONTROL, "");
 const errorText = (err) => printable(err instanceof TraceError ? err.message : "The trace could not start.");
 
 function parseArgs(args) {
-    let session = null;
+    const sessions = [];
     let port = DEFAULT_PORT;
     for (let i = 0; i < args.length; i++) {
         if (args[i] === "--port") {
@@ -27,16 +27,17 @@ function parseArgs(args) {
             if (!/^\d+$/.test(value) || port < 1 || port > 65535)
                 throw new TraceError("--port must be a number from 1 to 65535");
         }
-        else if (args[i].startsWith("-") || session !== null)
+        else if (args[i].startsWith("-") || sessions.length === 2)
             throw new TraceError(`Unexpected argument "${args[i]}". ${usage()}`);
         else
-            session = args[i];
+            sessions.push(args[i]);
     }
-    if (!session)
+    if (!sessions[0])
         throw new TraceError(usage());
-    if (SHORT_ID.test(session) && !fs.existsSync(session))
-        throw new TraceError(`"${session}" is too short. Session IDs need at least 8 characters.`);
-    return { session, port };
+    const short = sessions.find((one) => SHORT_ID.test(one) && !fs.existsSync(one));
+    if (short !== undefined)
+        throw new TraceError(`"${short}" is too short. Session IDs need at least 8 characters.`);
+    return { sessions, port };
 }
 
 // Changes when the config, or the file a link leads to, is edited, replaced or renamed; null when there is none.
@@ -85,18 +86,12 @@ function followedPrivacy(dataRoot, pluginRoot, claudeRoot) {
     };
 }
 
-async function runTrace(args, { dataRoot, pluginRoot, claudeRoot }) {
-    const { session, port } = parseArgs(args);
-    const settings = followedPrivacy(dataRoot, pluginRoot, claudeRoot);
-    // Refused here, before the session is looked up, when reading is off or the settings can't be used.
-    settings();
-    const projects = path.join(claudeRoot, "projects");
-    const file = findSession(session, projects);
-    await checkPort(port);
+// One session's own life: its own numbers, and limits, exclusions and names from its own folders.
+function follow(file, settings, projects, { dataRoot, pluginRoot }) {
     // Facts only: nothing here builds the text of a log. The settings are read again for each rebuild, so a new
     // exclusion applies to a session being followed; settings() before and after refuses a config that went away.
     // The log is confined again too: a folder on the way to it may since have become a link out of projects.
-    const live = await followTrace(file, async ({ revision, numbers }) => {
+    return followTrace(file, async ({ revision, numbers }) => {
         settings();
         let log;
         try {
@@ -110,7 +105,24 @@ async function runTrace(args, { dataRoot, pluginRoot, claudeRoot }) {
         settings();
         return snapshot;
     });
-    const server = await startServer(live, { port });
+}
+
+async function runTrace(args, { dataRoot, pluginRoot, claudeRoot }) {
+    const { sessions, port } = parseArgs(args);
+    const settings = followedPrivacy(dataRoot, pluginRoot, claudeRoot);
+    // Refused here, before a session is looked up, when reading is off or the settings can't be used.
+    settings();
+    const projects = path.join(claudeRoot, "projects");
+    const files = sessions.map((session) => findSession(session, projects));
+    if (files[0] === files[1])
+        throw new TraceError("Pass two different sessions.");
+    await checkPort(port);
+    // One after the other: a build blocks the process.
+    const lives = [];
+    for (const file of files)
+        lives.push(await follow(file, settings, projects, { dataRoot, pluginRoot }));
+    const [live, other] = lives;
+    const server = await startServer(live, { port, other });
     const stop = () => {
         console.log("Server stopped.");
         return server.close();
