@@ -158,7 +158,10 @@ test("the answer says which settings were found, the worse of before and after t
         const { facts } = stand();
         assert.strictEqual((await ask([], { facts })).settings, 0);
         const gone = stand({ built: () => { fs.rmSync(config); return snapshot(); } });
-        assert.strictEqual((await ask([], { facts: gone.facts })).settings, 1);
+        assert.deepStrictEqual(await ask([], { facts: gone.facts }), { reason: "settings" });
+        fs.writeFileSync(config, "{}");
+        const same = stand({ built: () => { fs.rmSync(config); return { revision: 3, same: true }; } });
+        assert.deepStrictEqual(await ask(["--have", "3"], { facts: same.facts }), { reason: "settings" });
         assert.strictEqual((await ask([], { facts })).settings, 1);
     }
     finally {
