@@ -15,6 +15,7 @@
     byId("stage").append(box);
     let offered = ""; // the agents in `who`
     let shown = null; // { trace, only, step, opened, rows, pieces }: the list on the screen, and what is open in it
+    let awaited = 0; // a step that was opened before its row was there
 
     function drawPicker({ overview }, state, hasFailed) {
         const names = JSON.stringify(overview.agents.map((a) => [a.id, a.name]));
@@ -100,18 +101,28 @@
         return mine;
     }
 
+    function reveal(node) {
+        const { top, bottom } = node.getBoundingClientRect();
+        if (bottom > innerHeight - 90 || top < 70)
+            node.scrollIntoView({ block: "center" });
+    }
+
     function drawSteps(data, state, { isEntry, isQuiet }) {
         if (isQuiet || !shown || !data.trace || shown.trace !== data.trace || shown.only !== state.only)
             drawList(data, state, isQuiet);
         const mine = openRow(data, state.step), { opened } = shown;
+        const isLate = Boolean(mine) && awaited === state.step;
+        awaited = mine ? 0 : isQuiet ? awaited : state.step;
 
-        if (isQuiet)
+        if (isQuiet) {
+            if (isLate)
+                reveal(mine);
             return;
+        }
         if (isEntry)
             scrollTo(0, 0);
-        const { top, bottom } = mine ? mine.getBoundingClientRect() : {};
-        if (mine && (bottom > innerHeight - 90 || top < 70))
-            mine.scrollIntoView({ block: "center" });
+        if (mine)
+            reveal(mine);
         if (opened)
             page.say(opened.firstChild.textContent);
         if (isEntry) {
@@ -132,6 +143,7 @@
         filters.replaceChildren();
         offered = "";
         shown = null;
+        awaited = 0;
     }
 
     Object.assign(page, { drawSteps, hideSteps });

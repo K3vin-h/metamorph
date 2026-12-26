@@ -20,6 +20,7 @@
         restarted: "Disconnected. Open the new URL printed in the terminal.",
         silent: "Disconnected. Trying again.", trouble: "The session can't be shown right now. Trying again.",
         lost: (reason) => `Not following: ${reason}. Trying again.`,
+        compare: "Compare",
     };
 
     const byId = (id) => document.getElementById(id);
@@ -65,7 +66,6 @@
     function tell(kind, text) {
         lines[kind] = text;
         const node = byId("tell"), shown = lines.connection || lines.gone || lines.following;
-        node.hidden = !shown;
         if (node.textContent !== shown)
             node.textContent = shown;
     }

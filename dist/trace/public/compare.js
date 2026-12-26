@@ -1,0 +1,121 @@
+"use strict";
+// Compare: the same facts for two sessions in one table. The second session has its own bookkeeping here.
+(() => {
+    const page = globalThis.tracePage;
+    const { SAYS, byId, el, say, ask, drop, motion } = page;
+    const sessions = globalThis.metamorphSessions;
+
+    const box = el("div", "");
+    byId("stage").append(box);
+    let ping = null; // what the last ping said of the second session
+    let held = null; // its overview
+    let refused = null; // { revision, sentence }
+    let generation = 0; // an answer asked for before a clearing is thrown away
+    let isLoading = false;
+
+    // Its facts, its running request, and what was remembered of a refusal.
+    function clearOther() {
+        generation++;
+        drop("other");
+        held = refused = null;
+        isLoading = false;
+    }
+
+    async function load(revision, { redraw, refuse }) {
+        const mine = generation;
+        isLoading = true;
+        try {
+            const overview = await ask("other", "/api/other/overview");
+            if (!overview || mine !== generation)
+                return;
+            if (refused)
+                say(""); // its sentence is no longer true
+            held = overview;
+            refused = null;
+            redraw();
+        }
+        catch (err) {
+            if (mine !== generation)
+                return;
+            if (err.status === 403 || err.status === 409) {
+                clearOther();
+                refused = { revision, sentence: err.message };
+                redraw();
+            }
+            else if (err.status === 401) // the command was started again, for both sessions
+                refuse("");
+            else if (!(err.status >= 0))
+                throw err;
+        }
+        finally {
+            if (mine === generation)
+                isLoading = false;
+        }
+    }
+
+    // Nothing is asked while nothing of the first session is held: its refusal clears this one too.
+    async function followOther(next, { hasFirst, ...hooks }) {
+        const before = ping?.reason;
+        ping = next || null;
+        if (!ping)
+            return clearOther();
+        if (held && ping.reason !== before)
+            hooks.redraw();
+        if (hasFirst && !isLoading && ping.revision !== (held ? held.revision : refused?.revision))
+            await load(ping.revision, hooks);
+    }
+
+    const attrs = (node, set) => {
+        for (const [name, value] of Object.entries(set))
+            node.setAttribute(name, value);
+        return node;
+    };
+    // The roles keep it a table for screen readers where the narrow layout changes how its parts are displayed.
+    const cellNode = (tag, role, text, set = {}) => attrs(el(tag, "", text), { role, ...set });
+    const rowNode = (...cells) => attrs(el("tr", "", ...cells), { role: "row" });
+    const part = (tag, ...rows) => attrs(el(tag, "", ...rows), { role: "rowgroup" });
+
+    function tableNode({ title, heads, groups }) {
+        const top = rowNode(el("td", ""), ...heads.map((head) => cellNode("th", "columnheader", head, { scope: "col" })));
+        const bodies = groups.map((group) => part("tbody",
+            rowNode(cellNode("th", "rowheader", group.label, { scope: "rowgroup", colspan: 3 })),
+            ...group.rows.map((row) => rowNode(cellNode("th", "rowheader", row.label, { scope: "row" }),
+                ...row.values.map((value, i) => {
+                    const node = cellNode("td", "cell", value);
+                    node.className = row.bad[i] ? "bad" : "";
+                    return node;
+                })))));
+        return attrs(el("table", "cmp", part("thead", top), ...bodies), { role: "table", "aria-label": title });
+    }
+
+    // What each session says of itself: why it isn't followed, and its notices. They go with that session's facts.
+    const stateOf = (overview, reason, head) => !overview ? []
+        : [...(reason ? [SAYS.lost(reason)] : []), ...overview.notices].map((text) => `${head}: ${text}`);
+
+    function drawCompare({ overview }, state, { isEntry, isQuiet, reason }) {
+        const info = byId("info");
+        if (refused) {
+            info.replaceChildren(el("p", "sub", refused.sentence));
+            box.replaceChildren();
+            return say(refused.sentence);
+        }
+        const data = sessions.compareOf(overview, held);
+        info.replaceChildren(el("div", "back"), el("h1", "", data.title), el("p", "sub", data.sub));
+        const table = tableNode(data);
+        const said = [...data.notes, ...stateOf(overview, reason, data.heads[0]), ...stateOf(held, ping?.reason, data.heads[1])];
+        box.replaceChildren(table, ...said.map((text) => el("p", "note", text)));
+        if (isQuiet)
+            return;
+        say(`${data.title}. ${data.sub}`);
+        if (isEntry && !motion.less.matches)
+            motion.rise([...table.querySelectorAll("tr")]); // a NodeList has no slice
+    }
+
+    function hideCompare(isHidden) {
+        box.hidden = isHidden;
+        if (isHidden)
+            box.replaceChildren();
+    }
+
+    Object.assign(page, { followOther, clearOther, drawCompare, hideCompare });
+})();
