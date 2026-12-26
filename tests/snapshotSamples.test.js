@@ -460,3 +460,19 @@ test("checkFacts passes the three files", { skip: !hasVersion2 && "checkFacts of
             checkFacts(part, known);
     }
 });
+
+test("in the 8 and the 60 agents, two agents edited one file and three another, as their traces say", () => {
+    const { sharedEdits } = require("../dist/chip/words.js");
+    for (const file of [["dist", "chip", "demo.json"], ["tests", "fixtures", "flame-60.json"]]) {
+        const { overview, traces } = read(...file).snapshot;
+        const shared = sharedEdits(overview);
+        assert.deepStrictEqual(shared.map((s) => s.by.length), [3, 2], file.join("/"));
+        for (const { file: number, by } of shared) {
+            for (const { agent, edited } of by) {
+                const calls = traces.find((t) => t.agent === agent).steps
+                    .filter((s) => s.tool === "Edit" && s.outcome === "ok" && s.files.some((f) => f.file === number));
+                assert.strictEqual(calls.length, edited, `${agent}, file ${number}`);
+            }
+        }
+    }
+});

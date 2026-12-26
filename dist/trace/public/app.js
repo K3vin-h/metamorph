@@ -18,6 +18,8 @@
     let isFirst = true; // the blocks light up once per load
     let answered = null; // the revision the server had when it refused, so it isn't asked again for the same one
     let refreshing = null;
+    let following = null; // what the last ping asked of the first session
+    let reason = null; // why it isn't followed, as the last ping said
 
     // ---- drawing ----
 
@@ -35,11 +37,14 @@
         line: s.view === "timeline" ? page.lineOf(facts.flame, facts.overview) : null });
 
     const nav = byId("nav"), mark = el("span", "mark");
-    nav.append(...Object.entries(SAYS.views).map(([view, label]) => {
+    const views = Object.entries({ ...SAYS.views, compare: SAYS.compare }).map(([view, label]) => {
         const node = press("", `view ${view}`, () => page.go({ view, agent: view === "agents" ? null : state.agent, part: "", step: 0, only: "", at: 0 }), label);
         node.dataset.view = view;
         return node;
-    }), mark);
+    });
+    const compareTab = views[views.length - 1];
+    compareTab.hidden = true; // until a ping says that there is a second session
+    nav.append(...views, mark);
     function underline() {
         for (const node of nav.querySelectorAll("button")) {
             if (node.dataset.view !== state.view)
@@ -77,8 +82,8 @@
         const kindOf = (node) => node.dataset.key.split(" ")[0];
         const kind = key.split(" ")[0], nodes = [...main.querySelectorAll("[data-key]")].filter(isStaying);
         const alike = nodes.filter((n) => kindOf(n) === kind);
-        const left = before && (before.part || before.agent);
-        const node = nodes.find((n) => n.dataset.key === key) || alike.find((n) => n.dataset.key === `${kind} ${left}`)
+        const left = before && (before.part.replace("files/", "file ") || before.agent); // a file page's row is "file N"
+        const node = nodes.find((n) => n.dataset.key === key) || alike.find((n) => n.dataset.key === `${kind} ${left}`) || nodes.find((n) => n.dataset.key === left)
             || alike.find((n) => n.getAttribute("aria-current") === "true" || n.getAttribute("aria-expanded") === "true") || alike[0]
             || nodes.find((n) => n.dataset.key === `row ${left}`) || nodes.find((n) => kindOf(n) === "row") || nodes[0];
         node?.focus({ preventScroll: true });
@@ -93,16 +98,18 @@
         before = drawn;
         drawn = state;
         const isEntry = !before || before.view !== view || (view === "steps" && before.agent !== state.agent);
-        const isWide = view === "timeline" || view === "steps";
+        const isSlim = view === "steps" || view === "compare";
+        const isWide = view === "timeline" || isSlim;
         drawHeader();
         main.classList.toggle("wide", isWide);
-        main.classList.toggle("slim", view === "steps");
+        main.classList.toggle("slim", isSlim);
         page.hideChip(isWide);
         page.hideTimeline(view !== "timeline");
         page.hideSteps(view !== "steps");
-        const how = { isEntry, isQuiet, isFirst };
+        page.hideCompare(view !== "compare");
+        const how = { isEntry, isQuiet, isFirst, reason };
         isFirst = false;
-        const run = { timeline: page.drawTimeline, steps: page.drawSteps }[view] || page.drawChip;
+        const run = { timeline: page.drawTimeline, steps: page.drawSteps, compare: page.drawCompare }[view] || page.drawChip;
         const paint = () => run(dataOf(state, held, traces[needOf(state)]), state, how);
         if (isQuiet || isByKey)
             motion.still(paint);
@@ -112,7 +119,7 @@
     }
 
     function hideAll() {
-        for (const hide of [page.hideChip, page.hideTimeline, page.hideSteps])
+        for (const hide of [page.hideChip, page.hideTimeline, page.hideSteps, page.hideCompare])
             hide(true);
     }
 
@@ -122,6 +129,7 @@
         traces = {};
         state = { ...START, view: state.view, measure: state.measure };
         drop("overview", "flame", "trace", "next");
+        page.clearOther(); // nothing of a second session stays either
         tell("gone", "");
         hideAll();
         byId("main").classList.remove("wide", "slim");
@@ -208,6 +216,9 @@
     function isThere(s, facts) {
         if (!s.part)
             return true;
+        const file = s.view === "agents" && s.agent === null ? words.sharedPart(facts.overview, s.part) : null;
+        if (file !== null)
+            return file === s.part;
         const { box, line } = dataOf(s, facts, null);
         if (box)
             return Boolean(flameApi.findBox(box, s.part));
@@ -281,21 +292,45 @@
         return refreshing;
     }
 
+    const redraw = () => {
+        if (held && state.view === "compare")
+            draw({ isQuiet: true });
+    };
+    // The nav has Compare only while the ping has a second session.
+    function offerCompare(isOffered) {
+        if (compareTab.hidden === !isOffered)
+            return;
+        compareTab.hidden = !isOffered;
+        nav.classList.toggle("five", isOffered);
+        if (!isOffered && state.view === "compare")
+            page.go({ view: "agents", agent: null, part: "", step: 0, at: 0 });
+        underline();
+    }
+    // What a ping asks of the first session. One at a time: a second request for the same steps would cut the first short.
+    function followFirst(ping) {
+        tell("following", ping.reason ? SAYS.lost(ping.reason) : "");
+        if (reason !== ping.reason) {
+            reason = ping.reason;
+            redraw();
+        }
+        following ??= (async () => {
+            if (ping.revision !== (held ? held.overview.revision : answered))
+                await refresh(ping.revision);
+            else if (held && needOf(state) && !traces[needOf(state)])
+                await loadTrace(needOf(state));
+        })().catch(failed).finally(() => { following = null; });
+        return following;
+    }
+
     let isBeating = false;
     async function beat() {
         // A rebuild can hold up the answer; a second ping would cut the first one short.
         if (isBeating)
             return;
         isBeating = true;
+        let ping;
         try {
-            const ping = await ask("ping", "/api/ping");
-            if (!ping)
-                return;
-            tell("following", ping.reason ? SAYS.lost(ping.reason, ping.retrying) : "");
-            if (ping.revision !== (held ? held.overview.revision : answered))
-                await refresh(ping.revision);
-            else if (held && needOf(state) && !traces[needOf(state)])
-                await loadTrace(needOf(state));
+            ping = await ask("ping", "/api/ping");
         }
         catch (err) {
             failed(err);
@@ -303,6 +338,11 @@
         finally {
             isBeating = false;
         }
+        if (!ping)
+            return;
+        offerCompare(Boolean(ping.other));
+        // Side by side: a slow answer for one session holds up neither the next ping nor the other session.
+        await Promise.all([followFirst(ping), page.followOther(ping.other, { hasFirst: Boolean(held), redraw, refuse }).catch(failed)]);
     }
 
     // ---- what a person does ----
@@ -341,6 +381,7 @@
         next.agent = box && box.kind !== "small" && !box.key.startsWith("all") ? box.agents[0] : state.agent;
     }
 
+    const isTyping = (node) => Boolean(node) && (node.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(node.tagName));
     addEventListener("keydown", (event) => {
         if (event.ctrlKey || event.metaKey || event.altKey)
             return;
@@ -350,7 +391,7 @@
             else
                 byId("info").querySelector("button.back")?.click();
         }
-        else if (event.key === "t" && state.view === "flame" && held)
+        else if (event.key === "t" && !event.shiftKey && !isTyping(event.target) && state.view === "flame" && held)
             page.go({ measure: state.measure === "time" ? "tokens" : "time", at: 0 });
     });
 

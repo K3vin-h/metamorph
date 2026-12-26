@@ -353,9 +353,11 @@ test("a call without a result is not guessed across an interruption, though a re
 // ---- speed: a log made to be slow must not stop the server
 
 const timed = (given, ...more) => {
-    const started = Date.now();
+    // Processor time, so that a busy machine does not count against the code.
+    const started = process.cpuUsage();
     const out = sweep(given, ...more);
-    return { out, took: Date.now() - started };
+    const { user, system } = process.cpuUsage(started);
+    return { out, took: (user + system) / 1000 };
 };
 
 test("40,000 calls without a result are placed at once", () => {

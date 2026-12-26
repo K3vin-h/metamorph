@@ -25,7 +25,8 @@ function secret() {
     let made = "";
     for (let i = 0; i < 12; i++) {
         n = (n * 48271) % 2147483647;
-        made += letters[n % letters.length];
+        // A letter in every six: a revision or a time could hold six digits of a secret by chance.
+        made += letters[n % (i % 6 === 5 ? 8 : letters.length)];
     }
     secrets[secrets.length] = made;
     return made;
@@ -189,7 +190,9 @@ async function serve(box, more, run) {
             child.on("close", () => reject(new Error("the server stopped")));
         });
         const get = async (url) => {
-            const res = await fetch(`http://127.0.0.1:${port}${url}`, { headers: { Authorization: `Bearer ${token}` } });
+            // Not reused: this process stands still in spawnSync long enough for the server to drop an idle connection.
+            const res = await fetch(`http://127.0.0.1:${port}${url}`,
+                { headers: { Authorization: `Bearer ${token}`, Connection: "close" } });
             const body = await res.text();
             assertNoSecret(body, url);
             return { status: res.status, ...JSON.parse(body) };

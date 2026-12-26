@@ -4,7 +4,7 @@ All notable changes to this project are documented here, following [Keep a Chang
 
 ## [Unreleased]
 
-Version 2, in development. Its one feature so far is the session trace, and it keeps enough of version 1 to restore or finish what it left behind. There are no session hooks. The only slash command is `/metamorph`, from the plugin module (`hooks/register.tsx`).
+Version 2, in development. Its one feature so far is the session trace, and it keeps enough of version 1 to restore or finish what it left behind. The SessionStart and SessionEnd hooks of version 1 are gone; the pane only notices when a session ends, to show the next one. The only slash command is `/metamorph`, from the plugin module (`hooks/register.tsx`).
 
 ### Upgrading from 1.x
 
@@ -18,13 +18,16 @@ Going back to version 1 after deleting these files loses its history.
 
 ### Added
 
-- Session trace with four views (Agents, Flame graph, Timeline, Steps) in the `/metamorph` pane, a separate terminal and a local web page (`node dist/index.js trace <session-id | path> [--port N]`). `/metamorph demo` shows made-up data.
+- Session trace with four views (Agents, Flame graph, Timeline, Steps) in the `/metamorph` pane, a separate terminal and a local web page (`node dist/index.js trace <session-id | path> [<other session>] [--port N]`). `/metamorph demo` shows made-up data.
 - Facts only: no text from a log is shown. Your Claude Code permission rules and `trace.exclude` are followed; `trace` stores nothing. See [docs/privacy-model.md](docs/privacy-model.md#session-trace).
+- Files edited by more than one agent are listed, as "file 12" with the agents that edited it. Edits made by commands aren't seen.
+- The web page can compare two sessions: agents, time, tokens and errors side by side, without a winner. Each session follows its own rules and exclusions.
+- A large running session is still followed; it updates less often. Changed rules still take its facts away at once.
 - Every subagent has its own steps, and commands are described in fixed words. A command that only looks, such as `git stash list` or `git add -n`, is not said to have changed anything.
 - "failed" counts failed tool calls; API errors are counted and named on their own.
 - An agent that waits for a long command still shows as running.
-- A log must be allowed under every name: as given, as named below the Claude folder, and its real path. A session with damaged saved rules is not shown until `/metamorph` in it saves them again, and excluding `plugin:reviewer` also hides an agent logged as `reviewer`.
-- After `/clear` or `/resume` the pane shows the new session. Long names are cut in front of their number.
+- A log must be allowed under every name: as given, as named below the Claude folder, its real path, and the names that links in `projects/` give it, also when a session is opened by its ID. A subagent's log can't be opened as a session of its own. A session with damaged saved rules is not shown until `/metamorph` in it saves them again, and excluding `plugin:reviewer` also hides an agent logged as `reviewer`.
+- After `/clear` or `/resume` the pane shows the new session. When Claude Code gives no path to the log, facts that can't be checked again leave the pane: at once after "Read again", else after a short time. Long names are cut in front of their number.
 - The names of your own agents and skills are shown; `trace.names: false` turns them off.
 - A filter for log text (`dist/trace/safeText.js`), parked: it has not passed its attack test, and nothing uses it. See [docs/contracts.md](docs/contracts.md#known-limits-of-the-filter).
 
@@ -52,6 +55,10 @@ Going back to version 1 after deleting these files loses its history.
 ### Fixed
 
 - A `read.denyGlobs` rule that starts with `/` (or `//`) or `~/` now works: it used to match no file, with no warning. A linked home folder or `~/.claude` no longer lets Session Trace show a file that a rule covers. A `?` in a deny-read rule is now any one character or itself, and a rule with many wildcards now rarely stalls the trace.
+- `rollback-list` exits 1 when the list of backups is damaged or unreadable. A damaged list is never merged over: a warning names it. Its valid records are still brought in from an old plugin folder, the number left out is shown, and a copy of the list is kept.
+- An interrupted first run no longer leaves a half-copied settings file, or backup records that point into the plugin folder.
+- `config-set` and `config-write` name the settings keys they cannot keep, and those whose unusable value goes back to the default.
+- Undo, settings and `improve-*` commands name what they could not write, instead of printing a raw error.
 - Rollback restores a byte-exact backup even when it has an odd number of code fences.
 - `rollback-file` accepts only an exact record key or path, and a record whose key, file and backup disagree is refused.
 - A backup still restores after the Claude folder moved and left a link.

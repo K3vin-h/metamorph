@@ -285,17 +285,19 @@ function snapshotOf({ names, main, orphans = [], hidden = 0, notices = [] }) {
 
 // ---- the 8 agents of the sketch (metamorph-look.html) ----
 function demo() {
+    const edit = (ms, key, added, removed) => file("Edit", ms, key, { added, removed, read: null });
+    // The last Explore ends on an edit of a file the others change too, after every file has been read once.
     const explore = (k) => ({ key: `e${k}`, type: "Explore", model: "claude-haiku-5-5", status: "finished", top: 38000,
         items: [prompt(), reply(6 * MIN, ...[...Array(6)].map((_, i) =>
-            file("Read", 20 * SEC, `file ${3 + k + i}`, { added: null, removed: null, read: 40 + 37 * i })))] });
+            file("Read", k === 6 && i === 5 ? 15 * SEC : 20 * SEC, `file ${3 + k + i}`,
+                { added: null, removed: null, read: 40 + 37 * i })), ...(k === 6 ? [edit(5 * SEC, "file 1", 2, 0)] : []))] });
     const test = (ms, ok) => bash(ms, "Ran the tests", "npm",
         { out: ok ? "ok" : "failed", checks: [{ kind: "test", same: 1, ok }] });
     const tester = { key: "t", type: "tester", model: "claude-sonnet-5-6", status: "finished", top: 64000, items: [
         prompt(), skill("test"),
-        reply(6 * MIN, bash(160 * SEC, "Installed packages", "npm"), test(160 * SEC, false),
-            bash(160 * SEC, "Read a file", "tail")),
+        reply(6 * MIN, edit(160 * SEC, "file 2", 3, 0), test(160 * SEC, false),
+            edit(160 * SEC, "file 1", 4, 1)),
         reply(4 * MIN, test(3 * MIN, false), test(3 * MIN, true))] };
-    const edit = (ms, key, added, removed) => file("Edit", ms, key, { added, removed, read: null });
     const checked = (kind, same, command) => bash(MIN, command, "npm", { checks: [{ kind, same, ok: true }] });
     const main = { key: "main", type: null, model: "claude-opus-5-6", status: "unknown", top: 118000, items: [
         prompt(), skill("planner"),
@@ -347,21 +349,23 @@ function sixty() {
     let made = 0;
     const perType = {};
     const MODELS = ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"];
-    const agent = (type, more = {}, extra = []) => {
+    // `edits`: a file of main's that this agent edits where the others search.
+    const agent = (type, more = {}, extra = [], edits = null) => {
         const i = ++made;
         perType[type] = (perType[type] || 0) + 1;
         const key = `a${String(i).padStart(2, "0")}`;
         return { key, type, model: MODELS[i % 3], status: "finished", top: 20000 + 1000 * (i % 30), items: [
             prompt(),
             reply((5 + i % 7) * SEC, file("Read", SEC, `shared ${i % 9}`, { added: null, removed: null, read: 30 + i }),
-                call("Grep", (1 + i % 3) * SEC)),
+                edits ? file("Edit", (1 + i % 3) * SEC, edits, { added: 1, removed: 1, read: null })
+                    : call("Grep", (1 + i % 3) * SEC)),
             ...extra,
             reply((3 + i % 5) * SEC, bash(2 * SEC, "Checked changes", "git")),
             reply(2 * SEC)], ...more };
     };
     const explore = (more, extra) => agent("Explore", more, extra);
     const reviewer = (more, extra) => agent("reviewer", more, extra);
-    const custom = (more, extra) => agent(null, more, extra);
+    const custom = (more, extra, edits) => agent(null, more, extra, edits);
     // An agent that starts the agents given and waits for them.
     const boss = (type, ...children) => agent(type, {}, [reply(SEC, children.map((c) => start(c)))]);
 
@@ -380,11 +384,11 @@ function sixty() {
     const waves = [
         // Each wave has at most six agents at work at once.
         [chain, boss("Plan", explore(), reviewer()), overlapping, restarted, reviewer()],
-        [unreadable, idle, untimed, boss("general-purpose", custom(), explore()), boss("Plan", reviewer())],
-        [skilled, boss("general-purpose", boss("Plan", explore())), boss("claude", reviewer(), reviewer()), custom()],
+        [unreadable, idle, untimed, boss("general-purpose", custom({}, [], "main 0"), explore()), boss("Plan", reviewer())],
+        [skilled, boss("general-purpose", boss("Plan", explore())), boss("claude", reviewer(), reviewer()), custom({}, [], "main 0")],
     ];
-    const group = () => [reviewer(), reviewer(), reviewer(), explore(), explore(), custom()];
-    waves.push(group(), [reviewer(), reviewer(), reviewer(), explore(), explore(), custom()]);
+    const group = (edits) => [reviewer(), reviewer(), reviewer(), explore(), explore(), custom({}, [], edits)];
+    waves.push(group("main 1"), group());
     const orphans = [explore(), explore()].map((spec, i) => ({ spec, at: (20 + i) * SEC, parent: null, startedBy: null }));
     // What is left of 24 Explore and of the 17 of other types.
     const tail = [];

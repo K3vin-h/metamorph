@@ -9,7 +9,7 @@ In Claude Code, `/metamorph` opens a pane for the running session (`/metamorph t
 The web page is started from a terminal:
 
 ```bash
-node dist/index.js trace <session-id | path> [--port N]
+node dist/index.js trace <session-id | path> [<other session>] [--port N]
 ```
 
 Give it a session ID, or the path to a `.jsonl` log under `~/.claude/projects` (under `CLAUDE_CONFIG_DIR` instead when that is set to an absolute path). The first 8 or more characters of an ID are enough; if several sessions match, they are listed. It reads the log, starts a server on your machine (port 4870 unless you pass `--port`), and prints:
@@ -58,6 +58,14 @@ The pane shows the same four views. The chip is a picture where the terminal can
 
 **New terminal** shows the same session in characters in a terminal of its own, or gives you the command to paste. There the up and down arrows and Enter choose and open a row, Page Down and Page Up show more rows, and `q` or Ctrl+C ends it.
 
+### Files edited by more than one agent
+
+When there are any, a link stands under the list of agents, in the page, the pane and the separate terminal. It lists the files by number, such as "file 12", with the agents that edited each one and how often. It does not say that the edits got in each other's way: the log's numbers don't show that. Edits made by commands, such as `sed -i`, aren't seen.
+
+### Compare two sessions
+
+`trace <session> <other session>` adds a view to the web page: agents, time, tokens and errors of both, side by side, then the agents by type. Nothing says which session is better. Each session follows its own rules and exclusions; when one of the two may no longer be shown, its numbers go. File numbers belong to one session: "file 3" of the other is another file. Only the overview of the second session is read by the page; to see its agents, start `trace` on it.
+
 ## Facts only
 
 No text from the log is shown: no prompts, replies, commands, file contents, file paths, tool results, agent descriptions or goals. What you see is numbers, times, fixed words, program names from a fixed list, and the names of your own agents and skills, taken from their file names ([details](privacy-model.md#session-trace)). No setting shows the text.
@@ -82,7 +90,7 @@ The full rules are in [contracts.md](contracts.md#2-time).
 
 ## Following a running session
 
-A running session is followed while the page is open: new steps of every agent appear within a few seconds. An agent that isn't known to have finished or stopped counts as running while its log changed in the last 5 minutes. With a call still open that is 15 minutes, and longer while an agent it started runs (for the main agent: any other agent), or, for the main agent in the pane, as long as the call is open. If the settings, exclusions or names change, what is shown is taken away and the session is read again. If it can no longer be shown, also because a setting can't be used, the facts are taken away and the page says why. If only the log can't be read for a while, the last facts stay on show and it keeps trying. A log that takes over 4 seconds to read twice in a row is no longer followed.
+A running session is followed while the page is open: new steps of every agent appear within a few seconds, less often for a large log. An agent that isn't known to have finished or stopped counts as running while its log changed in the last 5 minutes. With a call still open that is 15 minutes, and longer while an agent it started runs (for the main agent: any other agent), or, for the main agent in the pane, as long as the call is open. If the settings, exclusions or names change, what is shown is taken away and the session is read again. If it can no longer be shown, also because a setting can't be used, the facts are taken away and the page says why. If only the log can't be read for a while, the last facts stay on show and it keeps trying. A large log is still followed: after each reading the page waits five times as long as the reading took.
 
 ## Limits
 

@@ -1,6 +1,7 @@
 "use strict";
 // One log folded into numbers, row by row. No log text outlives its row: paths, commands and IDs that must be told apart
 // are kept as hashes. A skill keeps a name only when it is one from the name list.
+const path = require("path");
 const { sha256 } = require("../security.js");
 const { openSession, linesOf, isUsable, isTooDeep, KNOWN_TYPES } = require("./readSession.js");
 const { textOf, SKILL_BODY, INTERRUPTED, LOCAL_OUTPUT, isErrorObject, pathsOf, callType,
@@ -11,8 +12,14 @@ const { tokenize } = require("./shellFiles.js");
 const commands = require("./commands.js");
 const { match, wholeSkill } = require("./names.js");
 
+const CONSTRUCT_OR_EXIT = /[(){}]|\[\[|\b(?:exit|if|then|fi|for|while|until|select|do|done|case|esac)\b/;
+const SLASH_COMMAND = /^\s*<command-(?:name|message)>/;
+const COMMAND_OUTPUT = /^\s*<local-command-(?:stdout|stderr)>/;
 const EDITORS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 const MAX_COMMAND = 10000;
+const MAX_FOLDER = 4096;
+// Characters of the paths worked out for one log's calls: MAX_PARTS paths of 200 characters each.
+const MAX_PATH_TEXT = 40e6;
 // Far more than a real log holds; past it the log is not read in full, so that it can't fill the memory.
 const MAX_CALLS = 100000;
 // And of the files and checks of those calls: one command can name hundreds.
@@ -75,6 +82,16 @@ function isKnownForm(segment) {
     });
 }
 
+// How many segments can run: nothing does after an "exit" that stands on its own. Inside a construct nobody can say
+// whether it was reached.
+function reached(segments, ops, parts) {
+    if (!parts?.every((p) => !p.isUnknown))
+        return segments.length;
+    const at = segments.findIndex(({ text }, i) => /^exit(?: \d+)?$/.test(text)
+        && [undefined, ";", "\n"].includes(ops[i - 1]) && !["|", "|&", "&"].includes(ops[i]));
+    return at === -1 ? segments.length : at;
+}
+
 // The checks a command runs, each with what a success and a failure of the whole command say about it.
 function checksOf(command) {
     if (typeof command !== "string")
@@ -103,6 +120,11 @@ function checksOf(command) {
         ops.pop();
         words.pop();
     }
+    // Bash runs nothing of a text whose constructs don't pair up.
+    // Read once more only when it can matter: a long list of commands takes long to read.
+    const parts = command.length <= MAX_COMMAND && CONSTRUCT_OR_EXIT.test(command) ? commands.partsOf(command) : undefined;
+    if (parts === null)
+        return [];
     const segments = words.map((w) => {
         const whole = w.join(" ").trim();
         const prefix = whole.match(PREFIX)?.[0] ?? "";
@@ -118,7 +140,7 @@ function checksOf(command) {
     // Found once: asked for every segment, a long chain of commands would take quadratic time.
     const other = ops.findIndex((op) => op !== "&&" && op !== ";" && op !== "\n");
     const lastLoose = ops.findLastIndex((op) => op !== "&&");
-    return segments.flatMap((segment, i) => CHECKS.filter(([, pattern]) => pattern.test(segment.text)).map(([kind]) => ({
+    return segments.slice(0, reached(segments, ops, parts)).flatMap((segment, i) => CHECKS.filter(([, pattern]) => pattern.test(segment.text)).map(([kind]) => ({
         kind,
         passes: isWhole && isAllKnown && segment.isKnown && (other === -1 || other >= i) && lastLoose < i,
         // Only alone: a "cd", a redirect or a time limit can fail without the check having run.
@@ -182,6 +204,35 @@ function linesChanged(result) {
     return added === null && read === null ? null : { added, removed, read };
 }
 
+// No real folder is longer. Every path of a call is resolved against it, so a longer one is taken as none.
+const folderOf = (row) => typeof row.cwd === "string" && row.cwd.length <= MAX_FOLDER ? row.cwd : undefined;
+
+// The files of a search whose result shows that the path it was given is one; the path may as well be a folder. Glob's
+// always is.
+function searchedFiles(call, row) {
+    const result = row.toolUseResult;
+    if (call.search === "Glob")
+        return [];
+    // Only when it searches a single file does Grep leave the file's name out of its numbered lines.
+    if (result?.mode === "content")
+        return typeof result.content === "string" && result.content.split("\n").every((l) => /^\d+:/.test(l))
+            ? call.files : [];
+    // A search of one file can list no other one, and a long list would cost a hash of the folder for each entry.
+    const listed = result?.filenames;
+    if (!Array.isArray(listed) || listed.length !== 1 || typeof listed[0] !== "string")
+        return [];
+    const hash = sha256(path.resolve(folderOf(row) ?? "/", listed[0]));
+    return call.files.filter((f) => f.hash === hash);
+}
+
+// What the result of an agent's call says of that agent's end: null for a launch in the background, which says nothing.
+function endOfAgent(call, result, failed) {
+    if (failed || result?.status === "completed")
+        return failed ? "unknown" : "finished";
+    const isLaunch = call.background || result?.isAsync === true || result?.status !== undefined;
+    return isLaunch ? null : "unknown";
+}
+
 // The origins of a row that a person, or the program they wrote, sent.
 const PERSONS = new Set(["human", "sdk"]);
 const FINISHED = new Set(["end_turn", "stop_sequence"]);
@@ -203,7 +254,8 @@ function finalRequest(request) {
 // they point at their steps, which get their numbers only when the whole log is read.
 function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
     const log = { steps: [], moments: [], calls: [], requests: new Set(), spawns: new Map(), children: new Map(),
-        runs: new Set(), model: null, first: null, started: null, firstQueued: null, parts: 0, isOver: false, ids: new Set() };
+        runs: new Set(), model: null, first: null, started: null, firstQueued: null, parts: 0, pathText: 0, isOver: false,
+        ids: new Set() };
     const open = new Map(); // id -> the call a result with that id answers
     const usedIds = log.ids;
     const seenRows = new Set();
@@ -213,6 +265,9 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
     let time = null; // of the row being read
     let isQueued = false; // the row being read is an attachment
     let isAfterFinished = false; // no reply since the last one that finished
+    let isIdle = true; // as above, or no reply yet, or main was interrupted
+    let isOwed = false; // a prompt or notice that is no command has had no reply
+    let command = null; // the moment of the slash command that was asked last
     const add = (type) => {
         lastAt = time ?? lastAt;
         const step = { n: 0, type, time, at: lastAt, made: log.steps.length, call: null, skill: null, request: null,
@@ -223,7 +278,10 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
     const moment = (kind, block = 0, extra = {}) => {
         // Queued notices and prompts don't change it: an agent that has finished stays so until it replies.
         if (kind === "reply" || kind === "result")
-            isAfterFinished = extra.finishes === true;
+            isAfterFinished = isIdle = extra.finishes === true;
+        isOwed &&= kind !== "reply";
+        command = kind === "reply" ? null : command;
+        isIdle ||= isMain && kind === "cut";
         if (time !== null)
             log.moments.push({ kind, at: time, order: [rows, block], step: null, request: null, finishes: false, isQueued,
                 ...extra });
@@ -234,7 +292,7 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
         step.skill = { name: name ?? SKILL_NAME, id: name ?? keyOf(logged) ?? "" };
     };
     const onCall = (row, block, index, request) => {
-        if (log.calls.length >= MAX_CALLS || log.parts >= MAX_PARTS) {
+        if (log.calls.length >= MAX_CALLS || log.parts >= MAX_PARTS || log.pathText >= MAX_PATH_TEXT) {
             log.isOver = true;
             return;
         }
@@ -245,13 +303,16 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
         const isForeground = input.run_in_background !== true;
         const call = { step, tool: toolLabel(name), order: [rows, index], request, result: null, done: false,
             outcome: "unknown", background: !isForeground, agentKey: null, lines: null,
-            files: [], checks: [], command: null, program: null };
+            files: [], checks: [], command: null, program: null, ended: null,
+            search: name === "Grep" || name === "Glob" ? name : null };
         step.call = call;
         log.calls.push(call);
         if (step.type === "skill")
             skillStep(step, input.skill);
         const action = EDITORS.has(name) ? "edited" : "read";
-        const files = new Map(pathsOf(name, input, row.cwd).map((f) => [sha256(f.path), f.label]));
+        const paths = pathsOf(name, input, folderOf(row));
+        log.pathText += paths.reduce((sum, f) => sum + f.path.length, 0);
+        const files = new Map(paths.map((f) => [sha256(f.path), f.label]));
         call.files = [...files].map(([hash, label]) => ({ hash, action, label }));
         if (name === "Bash") {
             // The words for a command that worked, and for one that failed or whose end nobody knows. The second holds
@@ -303,6 +364,8 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
         const isUnfinished = toBackground || Boolean(row.toolUseResult?.interrupted);
         call.background = !denied && !failed && (call.background || toBackground);
         call.outcome = denied ? "denied" : failed ? "failed" : call.background || isUnfinished ? "unknown" : "ok";
+        if (call.step.type === "subagent" && !denied)
+            call.ended = endOfAgent(call, row.toolUseResult, failed);
         // Refused, blocked by a hook or broken off before the shell started: it did nothing.
         const isUnclear = !denied && failed && !isUnfinished && MAY_HAVE_RUN.test(textOf(block.content));
         const didRun = !denied && (!failed || isUnfinished || isUnclear || COMMAND_RAN.test(textOf(block.content)));
@@ -317,8 +380,11 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
             check.ok = isUnfinished ? null : !failed && check.passes ? true : hasExitCode && check.fails ? false : null;
         if (!didRun)
             call.checks = [];
-        if (call.outcome === "ok")
-            call.lines = linesChanged(row.toolUseResult);
+        if (call.outcome !== "ok")
+            return;
+        call.lines = linesChanged(row.toolUseResult);
+        if (call.search)
+            call.files = searchedFiles(call, row);
     };
     // Not every row of a request carries all its names, so a later row can show that two entries are one. A shared
     // requestRef or requestId never joins two message.ids.
@@ -392,9 +458,17 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
         });
     };
     // A prompt below main comes from another agent, so the gap before it is not a wait for the user.
-    const asked = (type) => {
+    const asked = (type, text) => {
         add(type);
+        const isCommand = SLASH_COMMAND.test(text);
+        isOwed ||= !isCommand;
         moment(isMain && type === "prompt" ? "prompt" : "notice");
+        command = isMain && isCommand && time !== null ? log.moments.at(-1) : null;
+    };
+    // Claude Code answered the command itself, so no reply is owed: you are the next to act, from when it was typed.
+    const answeredHere = (text) => {
+        if (command && isIdle && !isOwed && COMMAND_OUTPUT.test(text))
+            moment("cut", 0, { at: command.at, order: [command.order[0], 1] });
     };
     const onUser = (row) => {
         if (row.isCompactSummary) {
@@ -425,6 +499,7 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
             // The caveat line alone is bookkeeping.
             if (!(row.isMeta && text.includes("<local-command-caveat>")))
                 add("notice");
+            answeredHere(text);
             return;
         }
         // A row that says it is not from a person is from another agent or a task. Below main, such a row may say nothing
@@ -432,7 +507,7 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
         const type = row.origin?.kind && !PERSONS.has(row.origin.kind) ? "notice"
             : promptType(row) ?? (!isMain && isAfterFinished ? "notice" : null);
         if (type && text.trim())
-            asked(type);
+            asked(type, text);
     };
     const onAttachment = (row) => {
         const a = row.attachment;
@@ -440,7 +515,7 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
             return;
         const kind = a.origin?.kind;
         const human = kind ? kind === "human" : a.humanTurn !== false && a.commandMode !== "task-notification";
-        asked(human ? "prompt" : "notice");
+        asked(human ? "prompt" : "notice", textOf(a.prompt));
     };
     const onRow = (row) => {
         if (isMain && row.isSidechain)
@@ -470,6 +545,9 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
             onAttachment(row);
         else if (row.type === "system" && row.subtype === "compact_boundary")
             add("summary");
+        // A command's output is logged as a system row too.
+        else if (row.type === "system" && typeof row.content === "string")
+            answeredHere(row.content);
     };
     return { log, onRow };
 }

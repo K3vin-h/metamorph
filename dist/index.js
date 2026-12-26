@@ -33,6 +33,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
+const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const runtime_js_1 = require("./runtime.js");
 const hookErrors_js_1 = require("./hookErrors.js");
@@ -54,6 +55,13 @@ catch (err) {
 }
 utils_js_1.useDataRoot(DATA_ROOT);
 function logError(context, err) {
+    // A log that can't be written falls back to stderr, which would repeat the message printed there
+    try {
+        fs.accessSync(DATA_ROOT, fs.constants.W_OK);
+    }
+    catch {
+        return;
+    }
     (0, hookErrors_js_1.logHookError)(DATA_ROOT, context, err);
 }
 async function runConfigSet(key, value) {
@@ -65,7 +73,7 @@ async function runConfigWrite(json) {
     if (json.length > 64 * 1024) {
         throw new Error("config-write payload too large (max 64KB)");
     }
-    const { writeConfig, mergeWithDefaults, assertValidPayload, keepExclusions } = await Promise.resolve().then(() => __importStar(require("./config.js")));
+    const { writeConfig, mergeWithDefaults, assertValidPayload, keepExclusions, configBeforeSave, warnLeftOut } = await Promise.resolve().then(() => __importStar(require("./config.js")));
     let parsed;
     try {
         parsed = JSON.parse(json);
@@ -75,7 +83,9 @@ async function runConfigWrite(json) {
     }
     assertValidPayload(parsed);
     const validated = mergeWithDefaults(keepExclusions(DATA_ROOT, PLUGIN_ROOT, parsed));
+    const before = configBeforeSave(DATA_ROOT, PLUGIN_ROOT);
     writeConfig(DATA_ROOT, validated);
+    warnLeftOut(before, parsed);
     console.log("Config saved.");
 }
 async function runImproveApprove(id) {
@@ -103,9 +113,12 @@ async function runImproveList() {
     const { listImprovements } = await Promise.resolve().then(() => __importStar(require("./improve/improver.js")));
     console.log((0, utils_js_1.printable)(listImprovements(DATA_ROOT)));
 }
-async function runRollbackList() {
+async function runRollbackList(damaged) {
     const { rollbackList } = await Promise.resolve().then(() => __importStar(require("./rollback/rollback.js")));
-    console.log(rollbackList(DATA_ROOT));
+    const status = { damaged };
+    console.log(rollbackList(DATA_ROOT, status));
+    if (status.failed)
+        process.exitCode = 1;
 }
 async function runRollbackFile(filePath) {
     const { rollbackFile } = await Promise.resolve().then(() => __importStar(require("./rollback/rollback.js")));
@@ -124,7 +137,7 @@ async function runRollbackRun(runId) {
 const USAGE = `${utils_js_1.usage("<command>")}
 
 Commands:
-  trace <session-id | path> [--port N]
+  trace <session-id | path> [<other session>] [--port N]
   improve-list
   improve-review <id>
   improve-approve <id>
@@ -137,7 +150,15 @@ Commands:
   paths`;
 const COMMANDS = ["trace", "improve-list", "improve-review", "improve-approve", "improve-reject", "rollback-list",
     "rollback-file", "rollback-run", "config-set", "config-write", "paths"];
-async function main() {
+function damagedNote({ file, left, held, copy }) {
+    const list = `the backup list ${(0, runtime_js_1.clean)(file)}`;
+    const kept = copy ? ` A copy of the whole list is kept as backups/${copy} in the data folder.` : "";
+    if (left > 0)
+        return `metamorph: ${left} damaged record(s) in ${list} were left out.${kept}`;
+    const wait = held ? ", and older records are not brought in until it is repaired" : "";
+    return `metamorph: ${list} is damaged or unreadable. It was left as it is${wait}.${kept}`;
+}
+async function main(damaged) {
     const [, , command, ...args] = process.argv;
     try {
         const needs = { "improve-approve": "id", "improve-review": "id", "improve-reject": "id", "rollback-file": "path", "rollback-run": "run ID" };
@@ -172,7 +193,7 @@ async function main() {
                 await runImproveList();
                 break;
             case "rollback-list":
-                await runRollbackList();
+                await runRollbackList(damaged);
                 break;
             case "rollback-file":
                 await runRollbackFile(args[0]);
@@ -219,8 +240,20 @@ if (require.main === module) {
             });
         return;
     }
-    (0, runtime_js_1.ensurePersistentData)(PLUGIN_ROOT, DATA_ROOT);
-    main().catch((err) => {
+    let damaged;
+    try {
+        damaged = (0, runtime_js_1.ensurePersistentData)(PLUGIN_ROOT, DATA_ROOT);
+    }
+    catch (err) {
+        if (!err.code || !/^(config|rollback|improve)-/.test(process.argv[2]))
+            throw err;
+        console.error(`metamorph: could not set up ${(0, runtime_js_1.clean)(err.dest ?? err.path ?? DATA_ROOT)} (${err.code}), so ${process.argv[2]} did not run. None of your settings or files were changed.`);
+        process.exitCode = 1;
+        return;
+    }
+    for (const list of damaged)
+        console.error(damagedNote(list));
+    main(damaged.length > 0).catch((err) => {
         logError("main", err);
         process.exit(1);
     });

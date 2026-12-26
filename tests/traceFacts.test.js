@@ -10,7 +10,7 @@ const { spawnSync } = require("child_process");
 const { buildFacts, buildFactsTrace, buildSnapshot, checkFacts, stillAllowed, FactsError } = require("../dist/trace/facts.js");
 const { checksOf } = require("../dist/trace/factsLog.js");
 const { REASONS } = require("../dist/trace/factsCheck.js");
-const { findSession, sessionFolders } = require("../dist/trace/findSession.js");
+const { findSession, sessionFolders, mayOpenByEveryName, linkScan } = require("../dist/trace/findSession.js");
 const { saveLiveRules } = require("../dist/trace/limits.js");
 const f = require("./_traceFixture.js");
 
@@ -373,7 +373,8 @@ test("attack: no output holds any 6 characters of a planted secret", () => world
     assert.deepStrictEqual([overview.session.id, overview.agents[0].tokens], ["session", null]);
     const held = { revision: snapshot.revision, policy: 1, overview, flame, traces };
     assertClean(JSON.stringify(held), planted, "the snapshot");
-    assertClean(snapshot.policy, planted, "the policy");
+    // It never leaves, and holds hashes, in which six digits in a row can be those of a secret by chance.
+    assertClean(snapshot.policy, planted.filter((one) => !/^\d+$/.test(one)), "the policy");
 
     // What a failure says, and what a process that builds it prints.
     const child = `const f = require(${JSON.stringify(require.resolve("../dist/trace/facts.js"))});
@@ -700,13 +701,15 @@ test("silent options of npm and make keep a command a known check", () => {
 
 test("a long row of silent options is judged at once", () => {
     const flags = " -s".repeat(3300);
-    const started = process.hrtime.bigint();
+    // Processor time, so that a busy machine does not count against the code.
+    const started = process.cpuUsage();
     for (let i = 0; i < 10; i++) {
         for (const command of ["npm", "pnpm", "make", "make build"])
             checksOf(`${command}${flags} x`);
     }
     // 40 commands: seconds when two repeated groups stand side by side, about 0.2 s otherwise.
-    assert.ok(process.hrtime.bigint() - started < 1_500_000_000n);
+    const { user, system } = process.cpuUsage(started);
+    assert.ok(user + system < 1_500_000, `${(user + system) / 1000} ms of processor time`);
 });
 
 test("silent options before run keep a command of any package manager a known check", () => {
@@ -872,6 +875,373 @@ test("a rule on the name of a link inside projects/ covers the path given throug
     await assert.rejects(given(w, file), { reason: "blocked" });
 }));
 
+// ---- a lookup by ID judges the name of every link in projects/ that leads to the log
+
+const SECRET = "Read(~/.claude/projects/*secret*/**)";
+const link = (w, target, ...name) => {
+    fs.mkdirSync(path.dirname(path.join(w.projects, ...name)), { recursive: true });
+    fs.symlinkSync(target, path.join(w.projects, ...name));
+};
+const oneSession = (w) => {
+    const repo = w.at("repo");
+    w.log(w.main, [at(0, f.prompt("go"), repo)]);
+    w.log(w.agent("aaa"), agentRows(repo));
+    w.write(w.agent("aaa", "meta.json"), metaOf({}));
+};
+
+for (const [what, links] of [
+    ["a link to its folder", (w) => link(w, "-repo", "-secret-client")],
+    ["the second of two links", (w) => { link(w, "-repo", "-plain"); link(w, "-repo", "-secret-client"); }],
+    ["a chain of links", (w) => { link(w, "-repo", "-middle"); link(w, "-middle", "-secret-client"); }],
+    ["a chain that leaves projects/", (w) => {
+        fs.symlinkSync(path.join(w.projects, "-repo"), w.at("hop"));
+        link(w, w.at("hop"), "-secret-client");
+    }],
+    ["a link to projects/ itself", (w) => link(w, ".", "-secret-client")],
+    ["a linked log in another folder", (w) => link(w, `../-repo/${ID}.jsonl`, "-secret-client", "other.jsonl")],
+    ["a linked session folder", (w) => link(w, `../-repo/${ID}`, "-secret-client", ID)],
+]) {
+    test(`a lookup by ID asks the rules about ${what}`, () => world(async (w) => {
+        oneSession(w);
+        links(w);
+        const isFolderOnly = what === "a linked session folder";
+        w.settings({ permissions: { deny: [SECRET] } });
+        if (isFolderOnly)
+            assert.strictEqual((await given(w, ID)).overview.hidden, 1);
+        else
+            await assert.rejects(given(w, ID), { reason: "blocked" });
+    }));
+}
+
+// The rule names agent logs only, so the answer shows that the files below the log's folder were judged.
+for (const [what, linkName, target] of [
+    ["a linked folder", ["-secret-client"], "-repo"],
+    ["a linked log in another folder", ["-secret-client", "other.jsonl"], `../-repo/${ID}.jsonl`],
+    ["a link in projects/ that is the log itself", ["-secret-client.jsonl"], `-repo/${ID}.jsonl`],
+]) {
+    test(`by ID, agent files are judged as by the path through ${what}`, () => world(async (w) => {
+        oneSession(w);
+        link(w, target, ...linkName);
+        w.settings({ permissions: { deny: ["Read(~/.claude/projects/*secret*/**/agent-*.jsonl)"] } });
+        assert.strictEqual((await given(w, ID)).overview.hidden, 1);
+        // Only after the lookup by ID: a path that was given is remembered.
+        const through = path.join(w.projects, ...linkName, ...(what === "a linked folder" ? [`${ID}.jsonl`] : []));
+        assert.strictEqual((await given(w, through)).overview.hidden, 1);
+    }));
+}
+
+test("a log that only a link gives a second folder is not found by ID, and is judged by its path", () => world(async (w) => {
+    const file = path.join(w.projects, "-repo", "nested", `${ID}.jsonl`);
+    w.log(file, [at(0, f.prompt("go"), w.at("repo"))]);
+    link(w, "-repo/nested", "-secret-client");
+    w.settings({ permissions: { deny: [SECRET] } });
+    assert.throws(() => findSession(ID, w.projects), /No session starts with/);
+    await assert.rejects(given(w, path.join(w.projects, "-secret-client", `${ID}.jsonl`)), { reason: "blocked" });
+}));
+
+test("a link with the log's own name in a second folder still makes the ID ambiguous", () => world(async (w) => {
+    oneSession(w);
+    link(w, `../-repo/${ID}.jsonl`, "-other", `${ID}.jsonl`);
+    assert.throws(() => findSession(ID, w.projects), /matches 2 sessions/);
+}));
+
+test("a link added after a session was opened is judged before the next answer",() => world(async (w) => {
+    oneSession(w);
+    w.settings({ permissions: { deny: [SECRET] } });
+    const kept = await given(w, ID);
+    assert.strictEqual(kept.overview.hidden, 0);
+    link(w, "-repo", "-secret-client");
+    assert.strictEqual(stillAllowed(kept), "blocked");
+    await assert.rejects(given(w, w.main), { reason: "blocked" });
+}));
+
+test("a link added to folders already listed is still judged", { timeout: 30000 }, () => world(async (w) => {
+    oneSession(w);
+    fs.mkdirSync(path.join(w.projects, "-other"));
+    w.settings({ permissions: { deny: [SECRET] } });
+    // Old enough for the listings to be kept.
+    await new Promise((done) => setTimeout(done, 3200));
+    const kept = await given(w, ID);
+    assert.strictEqual(stillAllowed(kept), "same");
+    link(w, `../-repo/${ID}.jsonl`, "-other", "secret.jsonl");
+    assert.strictEqual(stillAllowed(kept), "same", "the rule is about folder names");
+    link(w, "-repo", "-secret-client");
+    assert.strictEqual(stillAllowed(kept), "blocked");
+}));
+
+test("a project folder that can't be listed does not close other sessions", () => world(async (w) => {
+    oneSession(w);
+    fs.mkdirSync(path.join(w.projects, "-locked"), { mode: 0 });
+    w.settings(ANY_RULE);
+    try {
+        assert.strictEqual((await given(w, ID)).overview.hidden, 0);
+    }
+    finally {
+        fs.chmodSync(path.join(w.projects, "-locked"), 0o700);
+    }
+}));
+
+test("links that lead elsewhere or nowhere change nothing",() => world(async (w) => {
+    oneSession(w);
+    link(w, "-secret-loop", "-secret-loop");
+    link(w, "-gone", "-secret-gone");
+    fs.mkdirSync(w.at("outside"));
+    w.write(w.at("outside", "other.jsonl"), "");
+    link(w, w.at("outside"), "-secret-outside");
+    w.settings({ permissions: { deny: [SECRET] } });
+    assert.strictEqual((await given(w, ID)).overview.hidden, 0);
+    // Without a rule about the name, a linked folder stays as open as it was.
+    link(w, "-repo", "-plain");
+    assert.strictEqual((await given(w, ID)).overview.hidden, 0);
+    // A log that is only reachable out of projects/ is still not readable.
+    const other = "11111111-2222-3333-4444-555555555555";
+    w.write(w.at("outside", `${other}.jsonl`), "");
+    assert.throws(() => findSession(other, w.projects), /No session starts with/);
+    assert.throws(() => findSession(path.join(w.projects, "-secret-outside", `${other}.jsonl`), w.projects),
+        /inside Claude Code's projects folder/);
+}));
+
+test("New terminal by ID refuses a log that a rule names through a link", () => world(async (w) => {
+    oneSession(w);
+    const show = () => spawnSync(process.execPath,
+        [path.join(__dirname, "..", "dist", "chip", "session.js"), "--show", "--session", ID],
+        { encoding: "utf8", timeout: 20000, env: { ...process.env, CLAUDE_PLUGIN_ROOT: w.at("plugin") } }).stdout;
+    link(w, "-repo", "-secret-client");
+    const open = show();
+    w.settings({ permissions: { deny: [SECRET] } });
+    const shut = show();
+    assert.ok(shut.includes(REASONS.blocked), "refused");
+    assert.ok(open.length > 200 && !open.includes(REASONS.blocked), "and it opened before the rule");
+}));
+
+// How often projects/ is listed while `run` works.
+async function listings(w, run) {
+    const real = fs.readdirSync;
+    let n = 0;
+    fs.readdirSync = (dir, ...rest) => {
+        n += String(dir) === w.projects ? 1 : 0;
+        return real(dir, ...rest);
+    };
+    try {
+        await run();
+    }
+    finally {
+        fs.readdirSync = real;
+    }
+    return n;
+}
+
+test("links to projects/ or above are not listed, and still name the log", () => world(async (w) => {
+    oneSession(w);
+    for (let i = 0; i < 6; i++)
+        link(w, ".", `-self${i}`);
+    link(w, "..", "-up");
+    w.settings(ANY_RULE);
+    assert.ok(await listings(w, () => given(w, ID)) <= 3);
+    w.settings({ permissions: { deny: ["Read(~/.claude/projects/-self3/**)"] } });
+    await assert.rejects(given(w, ID), { reason: "blocked" });
+}));
+
+// A rule that names no link: it only makes the links be looked at.
+const ANY_RULE = { permissions: { deny: [SECRET] } };
+
+test("a log with more link names than the cap, or projects/ with too many links, is not opened", () => world(async (w) => {
+    oneSession(w);
+    w.settings(ANY_RULE);
+    for (let i = 0; i < 64; i++)
+        link(w, "-repo", `-l${i}`);
+    await given(w, ID);
+    link(w, "-repo", "-one-more");
+    await assert.rejects(given(w, ID), { reason: "blocked" });
+    for (let i = 0; i < 64; i++)
+        fs.rmSync(path.join(w.projects, `-l${i}`));
+    fs.mkdirSync(w.at("empty"));
+    for (let i = 0; i < 1999; i++)
+        link(w, w.at("empty"), `-e${i}`);
+    await given(w, ID);
+    link(w, w.at("empty"), "-e1999");
+    await assert.rejects(given(w, ID), { reason: "blocked" });
+}));
+
+// More than every cap, and a folder that can be entered but not listed.
+const unknowable = (w) => {
+    for (let i = 0; i < 65; i++)
+        link(w, "-repo", `-l${i}`);
+    for (let i = 0; i < 2001; i++)
+        link(w, "-gone", `-d${i}`);
+    fs.mkdirSync(path.join(w.projects, "-shut"), { mode: 0o300 });
+};
+
+for (const [what, settings] of [["no rules", null], ["only rules about edits",
+    { permissions: { deny: ["Edit(~/secret/**)"], allow: ["Read(~/secret/**)"] } }]]) {
+    test(`with ${what}, links are not looked at and refuse nothing`, () => world(async (w) => {
+        oneSession(w);
+        unknowable(w);
+        if (settings)
+            w.settings(settings);
+        try {
+            // Once, to find the session by its ID.
+            assert.strictEqual(await listings(w, async () => {
+                const kept = await given(w, ID);
+                assert.strictEqual(stillAllowed(kept), "same");
+            }), 1);
+        }
+        finally {
+            fs.chmodSync(path.join(w.projects, "-shut"), 0o700);
+        }
+    }));
+}
+
+test("with no rules but a session folder that is gone, the links are still looked at", () => world(async (w) => {
+    oneSession(w);
+    for (let i = 0; i < 2001; i++)
+        link(w, "-gone", `-d${i}`);
+    fs.rmSync(w.at("repo"), { recursive: true });
+    await assert.rejects(given(w, ID), { reason: "blocked" });
+}));
+
+test("an ask rule about reading makes the links be looked at", () => world(async (w) => {
+    oneSession(w);
+    link(w, "-repo", "-secret-client");
+    w.settings({ permissions: { ask: [SECRET] } });
+    await assert.rejects(given(w, ID), { reason: "blocked" });
+}));
+
+for (const mode of [0o300, 0o100]) {
+    test(`a folder that can be entered but not listed closes the log (${mode.toString(8)})`, () => world(async (w) => {
+        oneSession(w);
+        link(w, `../-repo/${ID}.jsonl`, "-secret-client", "x.jsonl");
+        fs.chmodSync(path.join(w.projects, "-secret-client"), mode);
+        w.settings({ permissions: { deny: [SECRET] } });
+        try {
+            await assert.rejects(given(w, ID), { reason: "blocked" });
+        }
+        finally {
+            fs.chmodSync(path.join(w.projects, "-secret-client"), 0o700);
+        }
+    }));
+}
+
+// A path with one byte that no UTF-8 name has. macOS refuses to make one.
+const odd = (...parts) => Buffer.concat([Buffer.from(path.join(...parts)), Buffer.from([0xff])]);
+for (const [what, make] of [
+    ["a link", (w) => fs.symlinkSync("-repo", odd(w.projects, "-secret-"))],
+    ["a link in a folder", (w) => {
+        fs.mkdirSync(path.join(w.projects, "-other"));
+        fs.symlinkSync(`../-repo/${ID}.jsonl`, odd(w.projects, "-other", "secret"));
+    }],
+    ["the folder a link is in", (w) => {
+        fs.mkdirSync(odd(w.projects, "-secret-"));
+        fs.symlinkSync(`../-repo/${ID}.jsonl`, Buffer.concat([odd(w.projects, "-secret-"), Buffer.from("/x.jsonl")]));
+    }],
+]) {
+    test(`a name that is not UTF-8 closes the log it names: ${what}`, { skip: process.platform === "darwin" }, () =>
+        world(async (w) => {
+            oneSession(w);
+            make(w);
+            w.settings(ANY_RULE);
+            await assert.rejects(given(w, ID), { reason: "blocked" });
+        }));
+}
+
+test("a name that is not UTF-8 and leads elsewhere closes nothing", { skip: process.platform === "darwin" }, () =>
+    world(async (w) => {
+        oneSession(w);
+        w.settings(ANY_RULE);
+        fs.mkdirSync(w.at("empty"));
+        fs.symlinkSync(w.at("empty"), odd(w.projects, "-elsewhere"));
+        fs.mkdirSync(odd(w.projects, "-folder"));
+        fs.symlinkSync(w.at("empty"), Buffer.concat([odd(w.projects, "-folder"), Buffer.from("/x")]));
+        link(w, "-repo", "-real-\ufffd");
+        assert.strictEqual((await given(w, ID)).overview.hidden, 0);
+    }));
+
+test("a listing is not kept when the folder changed while it was read", { timeout: 30000 }, () => world(async (w) => {
+    oneSession(w);
+    fs.mkdirSync(w.at("empty"));
+    fs.mkdirSync(w.at("full"));
+    fs.symlinkSync(w.main, w.at("full", "x.jsonl"));
+    link(w, w.at("empty"), "-secret-client");
+    const name = path.join(w.projects, "-secret-client");
+    const point = (to) => {
+        fs.rmSync(name);
+        fs.symlinkSync(to, name);
+    };
+    w.settings({ permissions: { deny: [SECRET] } });
+    // The folder it leads to when listed is old enough to be kept, and is swapped under the reader.
+    point(w.at("full"));
+    await new Promise((done) => setTimeout(done, 3200));
+    const real = fs.readdirSync;
+    fs.readdirSync = (dir, ...rest) => {
+        if (String(dir) !== name)
+            return real(dir, ...rest);
+        fs.readdirSync = real;
+        point(w.at("empty"));
+        return real(dir, ...rest);
+    };
+    const ask = () => mayOpenByEveryName((n) => !n.includes("secret"), w.projects)(fs.realpathSync(w.main));
+    try {
+        ask();
+    }
+    finally {
+        fs.readdirSync = real;
+    }
+    point(w.at("full"));
+    assert.strictEqual(ask(), false);
+}));
+
+test("one build looks at the links once, and each check before an answer looks again", () => world(async (w) => {
+    oneSession(w);
+    // Each look follows it once; a listing may be kept, so listings say nothing.
+    link(w, "..", "-up");
+    w.settings(ANY_RULE);
+    const up = path.join(w.projects, "-up");
+    const looks = async (run) => {
+        const real = fs.statSync;
+        let n = 0;
+        fs.statSync = (file, ...rest) => {
+            n += String(file) === up ? 1 : 0;
+            return real(file, ...rest);
+        };
+        try {
+            await run();
+        }
+        finally {
+            fs.statSync = real;
+        }
+        return n;
+    };
+    let kept;
+    // Once before the log is read for its folders, once for the rest of the build.
+    assert.strictEqual(await looks(async () => { kept = await w.snapshot(); }), 2);
+    assert.strictEqual(await looks(() => stillAllowed(kept)), 1);
+}));
+
+test("links that lead nowhere count towards the cap", () => world(async (w) => {
+    oneSession(w);
+    w.settings(ANY_RULE);
+    for (let i = 0; i < 2001; i++)
+        link(w, "-gone", `-d${i}`);
+    await assert.rejects(given(w, ID), { reason: "blocked" });
+}));
+
+test("a shared look at the links that failed stays failed", () => world(async (w) => {
+    oneSession(w);
+    const scan = linkScan(w.projects);
+    const ask = () => mayOpenByEveryName(() => true, w.projects, scan)(fs.realpathSync(w.main));
+    const real = fs.readdirSync;
+    fs.readdirSync = () => {
+        throw Object.assign(new Error("made up"), { code: "EIO" });
+    };
+    try {
+        assert.strictEqual(ask(), false);
+    }
+    finally {
+        fs.readdirSync = real;
+    }
+    assert.strictEqual(ask(), false);
+}));
+
 test("unusable saved rules are named, and saving them again helps", () => world(async (w) => {
     w.log(w.main, [at(0, f.prompt("go"), w.at("repo"))]);
     const kept = await w.snapshot();
@@ -881,4 +1251,210 @@ test("unusable saved rules are named, and saving them again helps", () => world(
     assert.match(REASONS.saved, /saved rules.*\/metamorph/);
     saveLiveRules(w.at("data"), ID, CURRENT.live);
     await w.build();
+}));
+
+// ---- known small faults
+
+const done = (row) => ({ ...row, message: { ...row.message, stop_reason: "end_turn" } });
+const answered = (second, repo, text = "ok") => at(second, done(f.assistant([f.text(text)],
+    { requestRef: `r${second}`, usage: usage(1, 1, 1, 1) })), repo);
+const slash = (second, repo, name) => at(second, f.user(`<command-name>/${name}</command-name>\n`
+    + `<command-message>${name}</command-message>\n<command-args></command-args>`), repo);
+const printed = (second, repo) => at(second, f.user("<local-command-stdout>Set</local-command-stdout>"), repo);
+const doings = async (w) => (await w.snapshot()).flame.agents[0].segments.map((s) => [s.doing, s.end]);
+
+test("a local command owes no reply", () => world(async (w) => {
+    const repo = w.at("repo");
+    const before = [at(0, f.prompt("go"), repo), answered(1, repo), slash(5, repo, "model"), printed(8, repo)];
+    w.log(w.main, before);
+    assert.deepStrictEqual(await doings(w), [["model", "known"], ["waiting for you", "known"]]);
+    w.log(w.main, [...before, at(9, f.prompt("next"), repo), answered(10, repo)]);
+    assert.deepStrictEqual(await doings(w), [["model", "known"], ["waiting for you", "known"], ["model", "known"]]);
+    // As the first thing of a session.
+    w.log(w.main, [slash(0, repo, "model"), printed(0, repo)]);
+    assert.deepStrictEqual(await doings(w), []);
+}));
+
+test("after main was interrupted, a local command still owes no reply", () => world(async (w) => {
+    const repo = w.at("repo");
+    w.log(w.main, [at(0, f.prompt("go"), repo), calling(1, repo, "a"), at(2, f.user("[Request interrupted by user]"), repo),
+        slash(5, repo, "model"), printed(8, repo)]);
+    const { segments } = (await w.snapshot()).flame.agents[0];
+    assert.strictEqual(segments.at(-1).doing, "waiting for you", "the command is not taken for a reply that is still coming");
+}));
+
+test("an agent type of the user's own that reads main is no type", () => world(async (w) => {
+    const repo = w.at("repo");
+    w.write(w.at("repo/.claude/agents/main.md"), "made up");
+    w.log(w.main, [at(0, f.prompt("go"), repo), calling(1, repo, "c", "Agent")]);
+    w.log(w.agent("aaa"), [at(2, f.user("go", { isSidechain: true }), repo)]);
+    w.write(w.agent("aaa", "meta.json"), { agentType: "main", toolUseId: "c" });
+    const { overview } = await w.snapshot();
+    assert.deepStrictEqual(overview.agents.map((a) => a.agentType), [null, null]);
+}));
+
+test("a local command's output in a system row owes no reply either", () => world(async (w) => {
+    const repo = w.at("repo");
+    const system = (second) => at(second, { type: "system", subtype: "local_command", uuid: `s${second}`,
+        content: "<local-command-stdout>Set</local-command-stdout>" }, repo);
+    const start = [at(0, f.prompt("go"), repo), answered(1, repo)];
+    const waited = [["model", "known"], ["waiting for you", "known"], ["model", "known"]];
+    w.log(w.main, [...start, slash(5, repo, "model"), system(8)]);
+    assert.deepStrictEqual(await doings(w), waited.slice(0, 2));
+    w.log(w.main, [...start, slash(5, repo, "model"), system(8), at(9, f.prompt("next"), repo), answered(10, repo)]);
+    assert.deepStrictEqual(await doings(w), waited);
+    // Without the command's own row there is nothing to take back, and the wait stays a wait.
+    w.log(w.main, [...start, system(8), at(9, f.prompt("next"), repo), answered(10, repo)]);
+    assert.deepStrictEqual(await doings(w), waited);
+    // Not while a prompt is unanswered.
+    w.log(w.main, [at(0, f.prompt("go"), repo), slash(1, repo, "status"), system(2)]);
+    assert.deepStrictEqual((await doings(w)).at(-1), ["model", "running"]);
+}));
+
+test("a command with a reply, and output while a prompt is unanswered, keep the model's time", () => world(async (w) => {
+    const repo = w.at("repo");
+    w.log(w.main, [at(0, f.prompt("go"), repo), answered(1, repo), slash(5, repo, "review")]);
+    assert.deepStrictEqual((await doings(w)).at(-1), ["model", "running"]);
+    w.log(w.main, [at(0, f.prompt("go"), repo), slash(1, repo, "status"), printed(2, repo)]);
+    assert.deepStrictEqual((await doings(w)).at(-1), ["model", "running"]);
+}));
+
+// Counted, not timed: the calls to path.resolve and the characters each is given.
+async function resolved(run) {
+    const before = path.resolve;
+    const seen = { calls: 0, longest: 0, total: 0 };
+    path.resolve = (...args) => {
+        seen.calls += 1;
+        const { length } = args.join("");
+        seen.longest = Math.max(seen.longest, length);
+        seen.total += length;
+        return before(...args);
+    };
+    try {
+        await run();
+    }
+    finally {
+        path.resolve = before;
+    }
+    return seen;
+}
+
+test("a search result that lists many files costs no work for each of them", () => world(async (w) => {
+    const repo = w.at("repo");
+    const work = async (filenames) => {
+        w.log(w.main, [f.assistant([f.toolUse("a", "Grep", { pattern: "x", path: `${repo}/a.js` })]),
+            f.toolResult("a", "ok", { toolUseResult: { mode: "files_with_matches", filenames } })]
+            .map((row, i) => at(i, row, repo)));
+        return (await resolved(() => w.build())).calls;
+    };
+    await work([]); // the first build also resolves what is then kept
+    assert.strictEqual(await work(Array(1000).fill("a.js")), await work([]));
+}));
+
+test("a folder longer than any real one is not resolved against for each path of a command", () => world(async (w) => {
+    const rows = [f.assistant([f.toolUse("a", "Bash", { command: "cat one two three" })]), f.toolResult("a", "ok")];
+    // Only the main log's folders are checked before a log is read, so an agent's log can name any folder.
+    w.log(w.main, [at(0, f.prompt("x"), w.at("repo"))]);
+    w.log(w.agent("bbb"), rows.map((row, i) => at(i + 1, row, `/${"d".repeat(100000)}`)));
+    const { longest } = await resolved(() => w.build());
+    assert.ok(longest < 10000, `${longest} characters were resolved at once`);
+}));
+
+test("the commands of one log stop being read when their paths have cost too much", () => world(async (w) => {
+    const command = `cat ${Array.from({ length: 1000 }, (_, i) => `f${i}`).join(" ")}`;
+    const folder = `/${"d".repeat(4000)}`;
+    w.log(w.main, [at(0, f.prompt("x"), w.at("repo"))]);
+    w.log(w.agent("bbb"), Array.from({ length: 40 }, (_, i) => at(i + 1,
+        f.assistant([f.toolUse(`a${i}`, "Bash", { command })], { requestRef: `r${i}` }), folder)));
+    const { total } = await resolved(() => w.build()); // 160 million without a limit
+    assert.ok(total < 90e6, `${total} characters were resolved`);
+}));
+
+test("a searched folder is not counted as a file", () => world(async (w) => {
+    const repo = w.at("repo");
+    const search = (id, name, path, toolUseResult) => [
+        f.assistant([f.toolUse(id, name, { pattern: "x", path })], { requestRef: `r${id}`, usage: usage(1, 1, 1, 1) }),
+        f.toolResult(id, "ok", { toolUseResult })];
+    const files = async (...rows) => {
+        w.log(w.main, rows.flat().map((row, i) => at(i, row, repo)));
+        return (await w.build()).agents[0].files.length;
+    };
+    const found = (filenames) => ({ mode: "files_with_matches", filenames, numFiles: filenames.length });
+    const content = (text) => ({ mode: "content", filenames: [], numFiles: 0, content: text });
+    assert.strictEqual(await files(search("a", "Grep", `${repo}/src`, found(["src/a.js"]))), 0);
+    assert.strictEqual(await files(search("b", "Glob", `${repo}/src`, { filenames: ["src/a.js"], numFiles: 1 })), 0);
+    assert.strictEqual(await files(search("c", "Grep", `${repo}/src`, content("a.js:1:x"))), 0);
+    assert.strictEqual(await files(search("d", "Grep", `${repo}/src`, undefined)), 0);
+    assert.strictEqual(await files(search("e", "Grep", `${repo}/a.js`, found(["a.js"]))), 1);
+    assert.strictEqual(await files(search("f", "Grep", `${repo}/a.js`, content("1:x\n9:x"))), 1);
+    assert.strictEqual(await files(search("g", "Grep", `${repo}/src`, content("001-init.sql:x"))), 0);
+}));
+
+test("a check after exit, or in a command bash can't read, never ran", () => {
+    for (const command of ["exit 0; npm test", "cd a\nexit\nnpm run build", "npm test (", "if true; then\nnpm run lint"])
+        assert.deepStrictEqual(checksOf(command), [], command);
+    for (const command of ["npm test; exit 1", "cd a || exit 1; npm test", "exit | cat; npm test", "exit |& cat; npm test", "(exit 1); npm test",
+        "if x; then\nexit 1\nfi; npm test"])
+        assert.strictEqual(checksOf(command).length, 1, command);
+});
+
+// main's Agent call started "aaa", which stopped in the middle of a call.
+function deadChild(w, result, ...later) {
+    const repo = w.at("repo");
+    w.log(w.main, [at(0, f.prompt("go"), repo), calling(1, repo, "c", "Agent"), ...(result ? [at(6,
+        f.toolResult("c", "report", result), repo)] : [])]);
+    w.log(w.agent("aaa"), [at(2, f.user("go", { isSidechain: true }), repo), calling(3, repo, "d"), ...later]);
+    w.write(w.agent("aaa", "meta.json"), { agentType: "Explore", toolUseId: "c" });
+    // Quiet for longer than a recent log, and for less than an open call is given.
+    age(w.agent("aaa"), 8);
+}
+const childStatus = async (w) => (await statuses(w))[1];
+const COMPLETED = { toolUseResult: { status: "completed", agentId: "aaa" } };
+
+test("a child whose call main has the end of is not running", () => world(async (w) => {
+    deadChild(w, COMPLETED);
+    assert.strictEqual(await childStatus(w), "finished");
+    // Even when it was written to a moment ago.
+    age(w.agent("aaa"), 0);
+    assert.strictEqual(await childStatus(w), "finished");
+    deadChild(w, { isError: true, toolUseResult: "Error" });
+    assert.strictEqual(await childStatus(w), "unknown");
+    deadChild(w, { toolUseResult: { agentId: "aaa" } });
+    assert.strictEqual(await childStatus(w), "unknown");
+}));
+
+test("a child that main's log says nothing final about keeps running", () => world(async (w) => {
+    deadChild(w);
+    assert.strictEqual(await childStatus(w), "running");
+    age(w.agent("aaa"), 20);
+    assert.strictEqual(await childStatus(w), "unknown");
+    deadChild(w, { toolUseResult: { status: "async_launched", isAsync: true, agentId: "aaa" } });
+    assert.strictEqual(await childStatus(w), "running");
+    // Started again after its result.
+    deadChild(w, COMPLETED, calling(30, w.at("repo"), "e"));
+    assert.strictEqual(await childStatus(w), "running");
+}));
+
+test("a log is read up to 200 MB and no further", (t) => world(async (w) => {
+    const repo = w.at("repo");
+    w.log(w.main, [at(0, f.prompt("go"), repo)]);
+    w.log(w.agent("aaa"), agentRows(repo, ["d1", "Read", { file_path: `${repo}/b.js` }]));
+    const open = fs.promises.open;
+    let target = w.agent("aaa");
+    let size = 200 * 1024 * 1024;
+    t.mock.method(fs.promises, "open", async (file, ...rest) => {
+        const handle = await open(file, ...rest);
+        if (file === fs.realpathSync(target)) {
+            const stat = handle.stat.bind(handle);
+            handle.stat = async () => Object.assign(await stat(), { size });
+        }
+        return handle;
+    });
+    assert.strictEqual((await w.build()).agents[1].steps, 3);
+    size += 1;
+    const over = await w.build();
+    assert.deepStrictEqual([over.agents[0].steps, over.agents[1].steps], [1, null]);
+    assert.ok(over.notices.includes("A log could not be read in full, so its numbers are unknown."));
+    target = w.main;
+    await assert.rejects(w.build(), { reason: "too-large" });
 }));

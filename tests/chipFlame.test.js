@@ -403,6 +403,12 @@ test("2,000 made-up sessions keep the rules", () => {
     }
 });
 
+test("only the part of a block that is guessed says about", () => {
+    const s = session([{ segments: [model(0, 1000), tool("Bash", 1000, 4000, { n: 2, end: "guessed" }), tool("Read", 5000, 500, { n: 3 })] }]);
+    assert.deepStrictEqual(agentsOf(s.flame, s.overview)[0].parts.map((p) => [p.label, p.about]), [["Bash", true], ["model", false], ["Read", false]]
+        .sort((a, b) => (b[0] === "model") - (a[0] === "model")));
+});
+
 test("a tool with a lost call is not complete, and one with only lost calls still has a box", () => {
     const s = session([{ segments: [model(0, 1000), tool("Bash", 1000, 4000, { n: 2 })], missing: true, lost: ["Bash", "Read", "Agent"] }]);
     const root = totalsOf(s.flame, s.overview, "time");

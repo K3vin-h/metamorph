@@ -5,7 +5,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { confinePath, sha256 } = require("../security.js");
-const { sessionFolders, mayOpenByEveryName, RUNNING_MS, OPEN_CALL_MS } = require("./findSession.js");
+const { sessionFolders, mayOpenByEveryName, linkScan, RUNNING_MS, OPEN_CALL_MS } = require("./findSession.js");
 const { openSession } = require("./readSession.js");
 const { configRoot, loadLimits } = require("./limits.js");
 const { settingsDirs } = require("./limitSources.js");
@@ -37,11 +37,16 @@ async function open(mainFile, projectsRoot, options) {
     const id = path.basename(file, ".jsonl");
     const given = Object.fromEntries(LIMIT_OPTIONS.filter((k) => options[k] !== undefined).map((k) => [k, options[k]]));
     let folders = [];
-    const limitsNow = () => {
+    // One look at the links for the whole build, taken after sessionFolders.
+    let scan;
+    const limitsNow = (links = scan) => {
         try {
             const limits = loadLimits({ ...given, folders, sessionId: id });
             // Every question about a log or an info file is asked about both of its names.
-            return { ...limits, mayOpenLog: mayOpenByEveryName(limits.mayOpenLog, projectsRoot) };
+            // With no rule to refuse another name, the links are not looked at. Before the session's folders are read
+            // only the user's and the organization's rules can be known; after that, all of them must be.
+            const look = limits.noReadRules && (scan === undefined || limits.contents) ? () => [] : links;
+            return { ...limits, mayOpenLog: mayOpenByEveryName(limits.mayOpenLog, projectsRoot, look) };
         }
         catch {
             throw new FactsError("settings");
@@ -60,6 +65,7 @@ async function open(mainFile, projectsRoot, options) {
         // Only TraceError's own fixed words are looked at.
         throw new FactsError(/ over \d+ MB$/.test(err.message) ? "too-large" : "no-log");
     }
+    scan = linkScan(projectsRoot);
     const limits = limitsNow();
     if (limits.excludesSession({ id, folder: folders[0] }))
         throw new FactsError("excluded");
@@ -459,6 +465,10 @@ function statusOf(agent, session, isBelowRunning) {
         return "stopped";
     if (isOver && agent.finished)
         return "finished";
+    // The result of the call that started it, when nothing of the agent is later.
+    const { ended, result } = agent.call ?? {};
+    if (ended && result && !(agent.log?.moments ?? []).some((m) => m.at > result.at + META_SLACK_MS))
+        return ended;
     if (session.isRecent(agent.file))
         return "running";
     // A log does not change while a call is open. In the pane, main's session is known to be there.
@@ -797,7 +807,7 @@ async function snapshot(mainFile, projectsRoot, options) {
     const again = () => {
         if (isDeleted(session.file))
             return "no-log";
-        const limits = session.limitsNow();
+        const limits = session.limitsNow(linkScan(projectsRoot));
         if (limits.excludesSession({ id: session.id, folder: session.folders[0] }))
             return "excluded";
         if (!limits.mayOpenLog(session.file))

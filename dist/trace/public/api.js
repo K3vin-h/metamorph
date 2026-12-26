@@ -8,7 +8,8 @@
     // A full URL pasted into this tab only changes the fragment.
     addEventListener("hashchange", () => location.reload());
 
-    // Above any rebuild that is followed. A server that is gone refuses at once, so this is only for a stuck one.
+    // A rebuild lets the server answer between its reads: with a 158 MB log, 50 s to rebuild, a ping waited 3 s. A server
+    // that is gone refuses at once, so this is only for a stuck one.
     const ANSWER_MS = 15000;
 
     // The page's own words: its controls, and the few that words.js doesn't have.
@@ -17,8 +18,10 @@
         ...globalThis.metamorphWords.SAYS,
         needsUrl: "Open the full URL printed in the terminal: this link's access token is missing or wrong.",
         restarted: "Disconnected. Open the new URL printed in the terminal.",
-        silent: "Disconnected. Trying again.", trouble: "The session can't be shown right now. Trying again.",
-        lost: (reason, retrying) => `Not following: ${reason}. ${retrying ? "Trying again" : "Run the command again to update"}.`,
+        silent: "Disconnected. Trying again.", trouble: "The session can't be shown right now. Trying again.", reading: "The second session is being read.",
+        otherTrouble: "The second session can't be shown right now. Trying again.",
+        lost: (reason) => `Not following: ${reason}. Trying again.`,
+        compare: "Compare",
     };
 
     const byId = (id) => document.getElementById(id);
@@ -64,7 +67,6 @@
     function tell(kind, text) {
         lines[kind] = text;
         const node = byId("tell"), shown = lines.connection || lines.gone || lines.following;
-        node.hidden = !shown;
         if (node.textContent !== shown)
             node.textContent = shown;
     }

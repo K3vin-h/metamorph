@@ -483,6 +483,12 @@ function readParts(tokens, hasFailed) {
     }));
 }
 
+// The top-level parts; null when constructs don't pair up, undefined when the text can't be read.
+function partsOf(text) {
+    const tokens = ODD_HEREDOC.test(text) ? null : read(text);
+    return tokens ? splitParts(tokens) : undefined;
+}
+
 // hasFailed: the call ended in an error, so what came after "&&" may never have run.
 function commandOf(text, hasFailed = false) {
     const none = { command: NO_MATCH, program: null };
@@ -511,4 +517,4 @@ function commandOf(text, hasFailed = false) {
     return { command: hasMore ? words + MORE : words, program };
 }
 
-module.exports = { commandOf, COMMANDS, PROGRAMS, NO_MATCH, NOT_RUN };
+module.exports = { commandOf, partsOf, COMMANDS, PROGRAMS, NO_MATCH, NOT_RUN };

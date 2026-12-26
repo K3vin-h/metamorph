@@ -26,7 +26,7 @@ async function following(run, { build, took = 0, clock, watch, snapshot } = {}) 
             count.builds += 1;
             world.made.push(given);
             at += took;
-            const own = await build?.(count.builds, file);
+            const own = await build?.(count.builds, file, given);
             return own ?? { revision: given.revision, n: count.builds, ...snapshot };
         }, { now: () => at, wall: () => at, log: (line) => logged.push(line), stillAllowed: (s) => world.said(s),
             ...watch && { watch: () => watch(root) } });
@@ -56,8 +56,26 @@ test("a grown log gives a new snapshot and revision; an unchanged one is not rea
         await later();
         assert.equal(count.builds, 2);
         assert.deepEqual(world.made.map((g) => g.revision), [1, 2]);
-        assert.equal(world.made[0].numbers, world.made[1].numbers, "kept while nothing is dropped");
+        assert.deepEqual(world.made[0].numbers, world.made[1].numbers, "kept while nothing is dropped");
     }));
+
+test("numbers are kept from a result that is used, and not from one that is thrown away", async () => {
+    const given = [];
+    // As buildSnapshot does: each build numbers one more file in the maps it is given.
+    const build = (n, file, { numbers }) => {
+        given.push([...numbers.files.values()]);
+        numbers.files.set(`file${n}`, numbers.files.size + 1);
+    };
+    await following(async ({ file, later, world }) => {
+        world.said = (snapshot) => snapshot.n === 2 ? "changed" : "same";
+        append(file, f.prompt("two"));
+        await later(); // thrown away, the first is still held
+        await later();
+        append(file, f.prompt("three"));
+        await later();
+        assert.deepEqual(given, [[], [1], [1], [1, 2]]);
+    }, { build });
+});
 
 test("polls wait for the pause: five times a slow build, and at least 2 seconds", async () => {
     for (const [took, pause] of [[1000, 5000], [0, 2000]]) {
@@ -173,24 +191,19 @@ test("after a failure the rebuild runs again, log unchanged, with a pause that g
     } });
 });
 
-const STOPPED = "trace: this log is too large to follow. Run the command again to update.";
-
-test("the first build does not count; then one slow build is still followed, two in a row are not", () => {
+test("slow builds never end the following: each is waited for five times as long as it took", () => {
     let slow;
-    const took = [9000, 5000, 10, 5000, 5000];
     return following(async ({ file, count, later, logged }) => {
         for (let n = 2; n <= 5; n++) {
             append(file, f.prompt(`row ${n}`));
-            const state = await later();
+            await later(24900);
+            assert.equal(count.builds, n - 1);
+            const state = await later(200);
             assert.equal(count.builds, n);
-            assert.equal(state.reason, n < 5 ? null : "this log is too large to follow");
-            assert.equal(state.retrying, false);
+            assert.deepEqual([state.reason, state.retrying], [null, false]);
         }
-        append(file, f.prompt("more"));
-        await later();
-        assert.equal(count.builds, 5);
-        assert.deepEqual(logged, [STOPPED], "said once");
-    }, { build: (n) => { slow(took[n - 1]); }, clock: (wait) => { slow = wait; } });
+        assert.deepEqual(logged, []);
+    }, { build: () => { slow(5000); }, clock: (wait) => { slow = wait; } });
 });
 
 test("builds are timed by a clock that a change of the system time does not move", async () => {
@@ -219,7 +232,7 @@ test("builds are timed by a clock that a change of the system time does not move
     }
 });
 
-test("what the ping says in each state: following, reading again, refused, stopped, log gone", () => {
+test("what the ping says in each state: following, reading again, refused, log gone, slow", () => {
     let slow;
     let took = 0;
     let error = null;
@@ -253,7 +266,7 @@ test("what the ping says in each state: following, reading again, refused, stopp
             append(file, f.prompt(row));
             await later();
         }
-        assert.deepEqual(says(), ["this log is too large to follow", false], "stopped");
+        assert.deepEqual(says(), [null, false], "slow builds are followed like any other");
     }, { build: () => {
         slow(took);
         if (error)
@@ -296,6 +309,18 @@ test("a ticking snapshot is rebuilt 10 seconds after the last build began", () =
         await later(200);
         assert.equal(count.builds, 2);
     }, { snapshot: { ticking: true } }));
+
+test("a ticking snapshot that is slow to build waits for the pause, not for the 10 seconds", () => {
+    let slow;
+    return following(async ({ count, later }) => {
+        for (let n = 2; n <= 4; n++) {
+            await later(24900);
+            assert.equal(count.builds, n - 1);
+            await later(200);
+            assert.equal(count.builds, n);
+        }
+    }, { snapshot: { ticking: true }, build: () => { slow(5000); }, clock: (wait) => { slow = wait; } });
+});
 
 test("changed limits or names: dropped with the numbers before any answer, and built again at once", () =>
     following(async ({ live, count, world }) => {
@@ -445,49 +470,75 @@ test("a changed sentence replaces the first one, also when nothing is held any m
     } });
 });
 
-test("following stopped because the log is slow: changed limits still take the facts away", () => {
-    let slow;
-    let fast = false;
-    return following(async ({ live, file, later, world, count }) => {
+test("with slow builds, changed limits take the facts away at once: between builds and during one", () => {
+    let slow, finish;
+    let isHeldUp = false;
+    return following(async ({ live, file, wait, later, world, count }) => {
         for (const row of ["two", "three"]) {
             append(file, f.prompt(row));
             await later();
         }
-        assert.equal(live.poll().reason, "this log is too large to follow");
+        // Between builds: the pause is running, and the next build starts all the same.
         world.said = (s) => s.n < 4 ? "excluded" : "same";
-        fast = true;
         assert.equal(live.check().error, REASONS.excluded);
         assert.equal(live.snapshot(), null);
         await live.idle();
         assert.deepEqual([count.builds, live.snapshot().n], [4, 4]);
-    }, { build: () => { slow(fast ? 0 : 5000); }, clock: (wait) => { slow = wait; } });
-});
-
-test("with nothing held it is tried again, also after following has stopped", () => {
-    let slow;
-    let error = null;
-    return following(async ({ live, file, later, world, count }) => {
-        for (const row of ["two", "three"]) {
-            append(file, f.prompt(row));
-            await later();
-        }
-        error = new FactsError("failed");
+        // During a build: its result was made under the old limits and is never shown.
+        isHeldUp = true;
+        append(file, f.prompt("four"));
+        wait(60000);
+        live.poll();
         world.said = () => "changed";
-        live.check();
-        await live.idle();
+        assert.deepEqual(live.check(), { status: 409, error: CHANGED });
+        assert.equal(live.snapshot(), null);
         world.said = () => "same";
-        error = null;
+        finish();
+        await live.idle();
+        assert.deepEqual([live.snapshot(), live.check()], [null, { status: 409, error: CHANGED }]);
+        isHeldUp = false;
         await later();
-        assert.deepEqual([count.builds, live.snapshot()?.n], [5, 5]);
+        assert.equal(live.snapshot().n, 6);
     }, { build: () => {
-        slow(error ? 0 : 5000);
-        if (error)
-            throw error;
-    }, clock: (wait) => { slow = wait; } });
+        slow(5000);
+        return isHeldUp ? new Promise((resolve) => { finish = () => resolve({ n: 5 }); }) : undefined;
+    }, clock: (advance) => { slow = advance; } });
 });
 
-test("a build from before a drop that fails is not reported", () => {
-    let break_;
+test("with nothing held, each thrown away result in a row is waited for longer: 2 seconds up to the usual pause", () => {
+    let slow;
+    let isChanging = false;
+    return following(async ({ live, later, world, count }) => {
+        world.said = () => isChanging ? "changed" : "same";
+        const drop = async () => {
+            isChanging = true;
+            assert.deepEqual(live.check(), { status: 409, error: CHANGED });
+            await live.idle();
+        };
+        const waits = async (pauses) => {
+            for (const pause of pauses) {
+                const before = count.builds;
+                await later(pause - 100);
+                assert.equal(count.builds, before, `not before ${pause}`);
+                await later(200);
+                assert.equal(count.builds, before + 1, `after ${pause}`);
+                assert.equal(live.snapshot(), null);
+                // Numbers a thrown away result has used would leave gaps that tell of what may not be shown.
+                assert.notEqual(world.made.at(-1).numbers, world.made.at(-2).numbers);
+            }
+        };
+        await drop();
+        await waits([2000, 4000, 8000, 16000, 25000, 25000]);
+        isChanging = false;
+        await later();
+        assert.equal(live.snapshot().n, count.builds);
+        await drop();
+        await waits([2000]);
+    }, { build: () => { slow(5000); }, clock: (wait) => { slow = wait; } });
+});
+
+test("a build from before a drop that fails is not reported, and the next one does not wait out its length", () => {
+    let break_, slow;
     return following(async ({ live, file, wait, later, logged, world, count }) => {
         append(file, f.prompt("two"));
         wait(60000);
@@ -499,9 +550,14 @@ test("a build from before a drop that fails is not reported", () => {
         break_(new Error("/secret/path"));
         await old;
         assert.deepEqual([live.check(), live.revision(), logged], [{ status: 409, error: CHANGED }, 2, []]);
-        await later(2100);
+        await later(1900);
+        assert.equal(count.builds, 2);
+        await later(200);
         assert.deepEqual([count.builds, live.snapshot().n], [3, 3]);
-    }, { build: (n) => n === 2 ? new Promise((_, reject) => { break_ = reject; }) : undefined });
+    }, { build: (n) => {
+        slow(5000);
+        return n === 2 ? new Promise((_, reject) => { break_ = reject; }) : undefined;
+    }, clock: (advance) => { slow = advance; } });
 });
 
 test("a watched file that can't be looked at after a build leaves the last snapshot whole", () => {

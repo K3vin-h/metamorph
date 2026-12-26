@@ -6,12 +6,10 @@ const { FactsError, REASONS } = require("./factsCheck.js");
 const { RUNNING_MS, OPEN_CALL_MS } = require("./findSession.js");
 
 const MIN_PAUSE_MS = 2000;
-// A rebuild blocks the server while it works, so the pause after one is five times its length.
+// A rebuild uses the thread that answers, so the pause after one is five times its length: rebuilds get at most a
+// sixth of the time, however long one takes.
 const PAUSE_FACTOR = 5;
 const MAX_RETRY_MS = 60000;
-// Well under the page's 15 second limit, so following never looks like a lost connection.
-const MAX_BUILD_MS = 4000;
-const STOPPED = "trace: this log is too large to follow. Run the command again to update.";
 // Running times go on when no file changes.
 const TICK_MS = 10000;
 // File times come from a coarser clock, which can be some milliseconds behind.
@@ -53,9 +51,7 @@ async function followTrace(file, build, { stillAllowed = (snapshot) => facts.sti
     let next = 0;
     let pause = 0;
     let failures = 0;
-    let slow = 0; // Builds in a row over the limit; two end the following.
-    let isCold = true; // The first build reads from a cold disk and is not counted.
-    let isStopSaid = false;
+    let discards = 0; // Results in a row that were thrown away with nothing held.
 
     // Throws when the log itself is gone.
     function look() {
@@ -95,17 +91,23 @@ async function followTrace(file, build, { stillAllowed = (snapshot) => facts.sti
             refuse(403, err instanceof FactsError ? err.message : REASONS[err?.closes ? "settings" : "failed"]);
     }
 
+    // With nothing on show the next build comes soon, but less soon each time, so limits that keep changing don't loop.
+    function discard(took) {
+        const usual = pauseAfter(took);
+        next = now() + (held ? usual : Math.min(usual, MIN_PAUSE_MS * 2 ** discards++));
+    }
+
     async function rebuild(found) {
         const from = drops;
         const began = wall();
-        const counts = !isCold;
-        isCold = false;
         started = now();
-        const snapshot = await build({ revision: revision + 1, numbers });
+        // On copies: a result that is thrown away must not use up a number.
+        const used = Object.fromEntries(Object.entries(numbers).map(([kind, map]) => [kind, new Map(map)]));
+        const snapshot = await build({ revision: revision + 1, numbers: used });
         const took = now() - started;
         // A result from before a drop, or one that is already out of date, is never used.
         if (from !== drops || stillAllowed(snapshot) !== "same") {
-            next = now() + pauseAfter(took);
+            discard(took);
             if (!held && !refused)
                 refuse(409, REASONS.changed);
             return;
@@ -116,6 +118,7 @@ async function followTrace(file, build, { stillAllowed = (snapshot) => facts.sti
         const looked = new Map([file, ...files].map((one) => [one, found?.get(one)
             ?? (fs.statSync(one, { throwIfNoEntry: false })?.mtimeMs >= began - CLOCK_MARGIN_MS ? "new" : watched(one, wall))]));
         held = snapshot;
+        numbers = used;
         refused = null;
         revision += 1;
         watching = files;
@@ -123,12 +126,8 @@ async function followTrace(file, build, { stillAllowed = (snapshot) => facts.sti
         pause = pauseAfter(took);
         next = now() + pause;
         failures = 0;
-        slow = counts && took > MAX_BUILD_MS ? slow + 1 : 0;
-        reason = slow < 2 ? null : "this log is too large to follow";
-        if (slow >= 2 && !isStopSaid) {
-            isStopSaid = true;
-            log(STOPPED);
-        }
+        discards = 0;
+        reason = null;
     }
 
     function start(found) {
@@ -137,7 +136,7 @@ async function followTrace(file, build, { stillAllowed = (snapshot) => facts.sti
             if (from === drops)
                 fail(err, "the log or the settings can't be read", now() - started);
             else
-                next = now() + pauseAfter(now() - started);
+                discard(now() - started);
         }).finally(() => { building = null; });
     }
 
@@ -159,7 +158,7 @@ async function followTrace(file, build, { stillAllowed = (snapshot) => facts.sti
         else
             refuse(403, REASONS[said] ?? REASONS.settings);
         failures = 0;
-        // At once, also when following has stopped.
+        // At once, whatever is left of the pause.
         if (!building) {
             let found = null;
             try {
@@ -175,8 +174,7 @@ async function followTrace(file, build, { stillAllowed = (snapshot) => facts.sti
 
     function poll() {
         check();
-        // With nothing held it is tried again, also when following has stopped.
-        if (!building && now() >= next && (slow < 2 || !held)) {
+        if (!building && now() >= next) {
             let found = null;
             let gone = null;
             try {
@@ -193,7 +191,7 @@ async function followTrace(file, build, { stillAllowed = (snapshot) => facts.sti
                 start(found);
         }
         if (held)
-            return { revision, reason, retrying: failures > 0 && slow < 2 };
+            return { revision, reason, retrying: failures > 0 };
         // Nothing held is always tried again. A change is only being read again, so there is nothing to say.
         return { revision, reason: refused.status === 409 ? null : refused.error.slice(0, -1), retrying: true };
     }

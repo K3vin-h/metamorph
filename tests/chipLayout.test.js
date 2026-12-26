@@ -138,6 +138,10 @@ function checkFlame(root, at) {
         const p = byKey.get(box.key);
         assert.ok(p.w >= 12, `${at}: narrow`);
         checkInside(p, WEB, at);
+        if (box.kind === "small") {
+            assert.deepStrictEqual(p.words, [], `${at}: no words in a small box`);
+            assert.ok(p.art.every((a) => a.y === p.y), `${at}: art from the top of a small box`);
+        }
         const kids = box.kind === "small" ? [] : box.children;
         if (!kids.length) assert.strictEqual(p.y + p.h, 400, `${at}: reaches the bottom`);
         kids.forEach(each);
@@ -366,4 +370,36 @@ test("a long name takes as many rows as it needs, at a smaller size on the web",
     assert.deepStrictEqual(names("custom agent 1", cellsSpace(12, 6)), [["custom", 1], ["agent 1", 1]]);
     assert.deepStrictEqual(names("general-purpose ×6", { ...WEB, w: 69, h: 112 }), [["general-", 10], ["purpose", 10], ["×6", 10]]);
     assert.deepStrictEqual(names("general-purpose 3", cellsSpace(12, 4)), [], "two rows are not enough");
+});
+
+test("a guessed or running part says about where it fits, else its name alone, never a bare time", () => {
+    const { agentsOf } = require("../dist/chip/flame.js");
+    const { overview, flame } = require("../dist/chip/demo.json").snapshot;
+    const guessed = { ...flame, agents: flame.agents.map((a) => ({ ...a, segments: a.segments && a.segments.map((s) => ({ ...s, end: "guessed" })) })) };
+    const texts = (f, space) => chipOf(agentsOf(f, overview, { most: 4 }), space).flatMap((p) => p.words.map((w) => w.text));
+    const timed = /^(\S+) (?:about )?\d.*(?:min|s|h)/;
+    for (const space of [WEB, cellsSpace(60, 20), cellsSpace(36, 14)]) {
+        const exact = texts(flame, space).filter((t) => timed.test(t));
+        const said = texts(guessed, space).filter((t) => timed.test(t));
+        assert.ok(exact.every((t) => !/about/.test(t)));
+        assert.ok(said.every((t) => /about/.test(t)), said.join("|"));
+        for (const t of exact)
+            assert.ok(texts(guessed, space).some((x) => x.startsWith(timed.exec(t)[1])), t);
+    }
+    assert.ok(texts(guessed, WEB).some((t) => /^\S+ about \d/.test(t)));
+});
+
+test("a part with a lost call keeps its mark beside about, and joined parts say it too", () => {
+    const block = (parts) => ({ key: "main", label: "main", state: "known", about: false, parts });
+    const part = (label, o) => ({ label, art: "cells", value: 6 * MIN, missing: false, about: false, ...o });
+    const texts = (parts, space) => chipOf([block(parts)], space)[0].words.map((w) => w.text);
+    const seen = [];
+    for (let columns = 8; columns <= 40; columns++)
+        seen.splice(seen.length, 0, ...texts([part("AskUserQuestion", { about: true, missing: true })], cellsSpace(columns, 12)).filter((t) => /\d min/.test(t)));
+    // Never a bare time: "+" says it too, and stays where "about" no longer fits.
+    assert.ok(seen.every((t) => /about|at least|\+/.test(t)), seen.join("|"));
+    assert.ok(seen.includes("AskUserQuestion 6 min+"), seen.join("|"));
+    assert.ok(seen.includes("AskUserQuestion about 6 min+"), seen.join("|"));
+    const parts = ["a", "b", "c", "d", "e", "f", "g", "h"].map((n) => part(n, { about: n === "h" }));
+    assert.ok(texts(parts, cellsSpace(60, 14)).some((t) => /more about /.test(t)), texts(parts, cellsSpace(60, 14)).join("|"));
 });

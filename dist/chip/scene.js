@@ -200,6 +200,11 @@ function settle(snapshot, asked, size, line) {
             if (!PARTS.includes(state.part))
                 lost({ part: "" });
         }
+        else if (state.view === "agents" && words.sharedPart(overview, state.part) !== null) {
+            const part = words.sharedPart(overview, state.part);
+            if (part !== state.part)
+                lost({ part });
+        }
         else if (state.view === "agents") {
             const most = layout.most(layout.cellsSpace(size.columns, size.rows));
             const { path } = opened(flame, overview, state.part, most);
@@ -300,6 +305,10 @@ function answerOf(snapshot, asked, size, before) {
     const total = rows.length;
     const at = Math.max(0, Math.min(state.at, total - 1));
     state.at = at;
+    // The link to the shared files stands under the first page of All agents, and takes one of its rows.
+    const files = state.view === "agents" && !agent && at === 0 && details.more.find((m) => m.go.part === "files");
+    if (files)
+        pageSize -= 1;
     let shown = rows.slice(at, at + pageSize);
     if (state.view === "steps") {
         // The open step's links stand under it, and a page holds them too.
@@ -308,7 +317,9 @@ function answerOf(snapshot, asked, size, before) {
         if (open >= 0)
             shown.splice(open + 1, 0, ...links);
     }
-    const move = (to) => ({ ...state, at: to, step: 0 });
+    if (files)
+        shown = [...shown, { key: "files", label: files.label, text: "", end: "", bar: null, tone: "plain", go: files.go, detail: [] }];
+    const move = (to) =>({ ...state, at: to, step: 0 });
     let down = at + pageSize < total ? move(at + pageSize) : null;
     if (beyond) {
         notes.splice(notes.length, 0, beyond.label);

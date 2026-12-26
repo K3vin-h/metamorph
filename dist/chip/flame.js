@@ -98,7 +98,7 @@
             running: members.some((m) => m.row.status === "running"),
             start: starts.length ? Math.min(...starts) : null,
             parts: workByLabel(members).filter((p) => p.value !== null).map((p) => ({
-                key: p.label, label: p.label, art: artOf(p.label), value: p.value, share: p.value / value, missing: p.missing,
+                key: p.label, label: p.label, art: artOf(p.label), value: p.value, share: p.value / value, about: Boolean(p.about), missing: p.missing,
             })),
         };
     }

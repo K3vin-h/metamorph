@@ -518,10 +518,14 @@
         const some = isPartly(rows.map(callsOf)) || isPartly(rows.map(failedOf)) ? SOME : "";
         const api = apiNums(total(rows.map(apiOf)));
         const shown = agentRows(overview, ids, state);
-        if (!block)
+        if (!block) {
+            const files = sharedEdits(overview).length;
             return details(many(ids.length, "agent"), "Pick one to see what it did.", {
                 nums: [...clockNums(overview), calls, failed, ...api], rows: shown, note: noted(sessionNotes(overview), some),
+                // `key`: the focus finds the link again after its count changed.
+                more: files ? [{ key: "files", label:`${many(files, "file")} edited by more than one agent`, go: stateOf(state, { part: "files" }) }] : [],
             });
+        }
         return details(block.label, "Pick one to see what it did.", {
             nums: [num(amount({ ms: block.value, about: block.about, missing: block.missing }), "of work"), calls, failed, ...api],
             rows: shown, note: some, back: backTo(state, "All agents", { part: path.slice(0, -1).join("/") }),
@@ -539,8 +543,80 @@
         });
     }
 
+    // ---- files that more than one agent edited ----
+
+    const FILE_NAMES = "File names stay hidden while metamorph shows facts only.";
+    const SHARED = "Files edited by more than one agent";
+    const usedWords = (f) => [f.read ? `read ${times(f.read)}` : "", f.edited ? `edited ${times(f.edited)}` : ""].filter(Boolean).join(", ");
+    const editsOf = (by) => total(by.map((b) => b.edited));
+
+    // Files with a successful edit by two or more shown agents; rows whose files are unknown are left out.
+    function sharedEdits(overview) {
+        const files = new Map();
+        for (const { id, files: used } of overview.agents) {
+            for (const { file, read, edited, first } of used || []) {
+                if (!(edited > 0))
+                    continue;
+                if (!files.has(file))
+                    files.set(file, []);
+                files.get(file).push({ agent: id, read, edited, first });
+            }
+        }
+        return [...files].filter(([, by]) => by.length > 1).map(([file, by]) => ({ file, by }))
+            .sort((a, b) => b.by.length - a.by.length || editsOf(b.by) - editsOf(a.by) || a.file - b.file);
+    }
+
+    // The file page a part stands for now: itself, "files" when its file is no longer shared, "" when none is. null: another part.
+    function sharedPart(overview, part) {
+        const found = /^files(?:\/([1-9]\d*))?$/.exec(part);
+        if (!found)
+            return null;
+        const shared = sharedEdits(overview);
+        if (!shared.length)
+            return "";
+        return shared.some((s) => s.file === Number(found[1])) ? part : "files";
+    }
+
+    function sharedNote(overview) {
+        return noted(FILE_NAMES, "Edits made by commands aren't seen.",
+            overview.hidden > 0 ? `Without ${many(overview.hidden, "hidden agent")}.` : "",
+            overview.agents.some((a) => !a.files) ? SOME : "");
+    }
+
+    function sharedList(overview, state) {
+        const shared = sharedEdits(overview);
+        const who = (by) => by.length > 3 ? `${many(by.length, "agent")}, ${many(editsOf(by), "edit")}`
+            : by.map((b) => `${nameOf(overview, b.agent)} ${times(b.edited)}`).join(", ");
+        const rows = shared.map((s) => infoRow(`file ${s.file}`, `file ${s.file}`, {
+            text: who(s.by), go: stateOf(state, { part: `files/${s.file}` }),
+        }));
+        return paged(details(SHARED, "Whether the edits got in each other's way isn't known.", {
+            nums: [num(short(shared.length), plural(shared.length, "file"))], rows, note: sharedNote(overview),
+            back: backTo(state, "All agents", {}),
+        }), state, null);
+    }
+
+    function sharedFile(overview, state) {
+        const file = Number(state.part.slice("files/".length));
+        const { by } = sharedEdits(overview).find((s) => s.file === file);
+        const rows = by.map((b) => infoRow(b.agent, nameOf(overview, b.agent), {
+            text: usedWords(b), end: `first in step ${b.first}`, go: stateOf(state, { view: "steps", agent: b.agent, step: b.first }),
+        }));
+        const edits = editsOf(by);
+        return paged(details(`file ${file}`, `Edited by ${many(by.length, "agent")}.`, {
+            nums: [num(short(edits), plural(edits, "edit")), num(short(by.length), "agents")], rows, note: sharedNote(overview),
+            back: backTo(state, SHARED, { part: "files" }),
+        }), state, null);
+    }
+
+    function alsoEdited(overview, others) {
+        if (!others.length)
+            return "";
+        return `, also edited by ${others.length > 2 ? many(others.length, "agent") : andList(others.map((b) => nameOf(overview, b.agent)))}`;
+    }
+
     // What one agent's part holds: [sentence, numbers, rows, note].
-    function partContent({ flame, trace }, state, row) {
+    function partContent({ flame, overview, trace }, state, row) {
         const mine = trace && trace.agent === row.id ? trace.steps || [] : [];
         const toStep = (step) => step === undefined ? null : stateOf(state, { view: "steps", agent: row.id, step });
         const usedBy = `Used by ${row.name}.`;
@@ -583,10 +659,12 @@
             const notes = [];
             if (files.some((f) => f.label === "inferred"))
                 notes.push("The list may be incomplete.");
-            notes.push("File names stay hidden while metamorph shows facts only.");
+            notes.push(FILE_NAMES);
+            const shared = new Map(sharedEdits(overview).map((s) => [s.file, s.by]));
+            const others = (f) => f.edited ? (shared.get(f.file) || []).filter((b) => b.agent !== row.id) : [];
             return [usedBy, [num(row.files ? files.length : UNKNOWN, row.files && files.length === 1 ? "file" : "files")],
                 files.map((f) => infoRow(`file ${f.file}`, `file ${f.file}`, {
-                    text: [f.read ? `read ${times(f.read)}` : "", f.edited ? `edited ${times(f.edited)}` : ""].filter(Boolean).join(", "),
+                    text: usedWords(f) + alsoEdited(overview, others(f)),
                     end: `first in step ${f.first}`, go: toStep(f.first),
                 })), notes.join(" ")];
         }
@@ -645,9 +723,15 @@
         const value = lengthOf(box, state.measure === "tokens");
         return all && box.value ? `${value}, ${percent(box.value / all)}` : value;
     }
+    const hasStarted = (box) => (box.kind === "agent" || box.kind === "group")
+        && box.children.some((c) => c.agents.some((id) => !box.agents.includes(id)));
+    const whoStarted = (box) => `with the agents ${box.agents.length === 1 ? "it" : "they"} started`;
+    // A row's time and bar hold the agents started too, while the box's own page says its own time first.
+    // isWhole: these words are never to be cut.
     const boxRow = (box, state, all, o) => infoRow(box.key, box.label, {
         end: boxEnd(box, state, all), bar: box.value && all ? box.value / all : null,
-        tone: box.failed || box.apiErrors ? "bad" : "plain", go: stateOf(state, { view: "flame", part: box.key }), ...o,
+        tone: box.failed || box.apiErrors ? "bad" : "plain", go: stateOf(state, { view: "flame", part: box.key }),
+        ...(hasStarted(box) ? { text: whoStarted(box), isWhole: true } : {}), ...o,
     });
     const parentOf = (box, key) => box.children.some((c) => c.key === key) ? box
         : box.children.reduce((found, c) => found || parentOf(c, key), null);
@@ -705,16 +789,15 @@
         const members = new Set(box.agents);
         const counts = overview.agents.filter((a) => members.has(a.id));
         // A box with agents below it says its own numbers; only its share, like its width, holds theirs too.
-        const hasStarted = isWorker && box.children.some((c) => c.agents.some((id) => !members.has(id)));
-        const shown = hasStarted ? { ...box, value: box.own, about: counts.some((a) => a.time && a.time.about),
+        const isStarter = hasStarted(box);
+        const shown = isStarter ? { ...box, value: box.own, about: counts.some((a) => a.time && a.time.about),
             missing: counts.some((a) => isTime ? !a.time || a.time.missing : !a.tokens) } : box;
-        const value = hasStarted && isTime && counts.length === 1 ? worked(counts[0])
+        const value = isStarter && isTime && counts.length === 1 ? worked(counts[0])
             : isTime && isWorker && shown.value === 0 && !shown.missing ? "no work" : boxAmount(shown, state);
         const nums = [num(value, !isTime ? token(shown.value) : isWorker ? "worked" : "in total")];
         if (box.share !== null) {
             const of = isTime ? "of all work" : "of all tokens";
-            const who = counts.length === 1 ? "it" : "they";
-            nums.push(num(percent(box.share), hasStarted ? `${of}, with the agents ${who} started` : of));
+            nums.push(num(percent(box.share), isStarter ? `${of}, ${whoStarted(box)}` : of));
         }
         // A small box says calls only where they apply: not for tokens, and not for replies alone.
         if (box.kind === "small" ? isTime && box.calls !== null : isTime || holdsAgents(box))
@@ -890,8 +973,12 @@
         if (state.view === "steps")
             return stepsDetails(data, state);
         const row = state.agent ? rowOf(data.overview, state.agent) : null;
-        if (!row)
-            return sessionDetails(data, state);
+        if (!row) {
+            const part = sharedPart(data.overview, state.part);
+            if (!part)
+                return sessionDetails(data, state);
+            return (part === "files" ? sharedList : sharedFile)(data.overview, { ...state, agent: null, part });
+        }
         return PARTS.some(([key]) => key === state.part) ? partDetails(data, state, row) : agentDetails(data, state, row);
     }
 
@@ -935,7 +1022,13 @@
         let isGone = false;
         const lost = (o) => { Object.assign(next, o); isGone = true; };
         const to = state.agent === null ? "main" : agent(state.agent);
-        if (to === null)
+        // A file page of the Agents view. File numbers are kept while a program runs.
+        const files = state.view === "agents" && state.agent === null ? sharedPart(fresh.overview, state.part) : null;
+        if (files !== null) {
+            if (files !== state.part)
+                lost({ part: files });
+        }
+        else if (to === null)
             lost({ agent: null, part: "", step: 0 });
         else {
             if (state.agent !== null)
@@ -980,6 +1073,7 @@
         spent, at, amount, short, many, percent, modelWords, didOf, meaning, bits, links, carry, partsOf, detailsOf,
         status, info, turn, barLine, atWork, GONE,
         SAYS, WAITING, isFailed, tip, lengthOf, cutName, nameParts, PAGE,
+        sharedEdits, sharedPart, callsOf, failedOf, apiOf, unknownOf, counted, isPartly, SOME,
     };
     if (typeof module === "object")
         module.exports = api;

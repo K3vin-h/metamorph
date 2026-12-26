@@ -55,9 +55,11 @@
             return { depth: Infinity, members: [row.id], places: layout.partsChip(parts, WEB).map((place, i) => ({ ...place,
                 tip: words.tip(parts[i].name, parts[i].value), rows: [place.key], go: { ...state, part: place.key, at: 0 } })) };
         }
-        const blocks = blocksAt(data, state.part) || blocksAt(data, "");
+        // A part that is no path of blocks, such as a file page, leaves the chip of all agents.
+        const open = blocksAt(data, state.part) ? state.part : "";
+        const blocks = blocksAt(data, open);
         const byKey = new Map(blocks.map((b) => [b.key, b]));
-        const path = state.part ? `${state.part}/` : "";
+        const path = open ? `${open}/` : "";
         return { depth: path.split("/").length, members: blocks.flatMap((b) => b.agents), places: layout.chipOf(blocks, WEB).map((place) => {
             const b = byKey.get(place.key), isOne = b.agents.length === 1;
             return { ...place, tip: words.tip(b.label, words.lengthOf(b)), rows: b.agents, start: b.start,
@@ -98,7 +100,7 @@
     function layerOf({ places }, chosen) {
         const u = ++count, isOff = (p) => chosen.length > 0 && !chosen.includes(p);
         const blocks = places.map((p) => svg("g", { opacity: !chosen.length ? 0.8 : isOff(p) ? 0.4 : 0.98 }, ...artOf(p)));
-        const names = svg("g", {}, ...places.map((p) => svg("g", { opacity: isOff(p) ? 0.62 : 1 }, ...p.words.map(wordNode))));
+        const names = svg("g", {}, ...places.map((p) => svg("g", { opacity: isOff(p) ? 0.76 : 1 }, ...p.words.map(wordNode))));
         const picks = svg("g", { fill: "none", stroke: "#fff", "stroke-width": 3 },
             ...chosen.map((p) => svg("rect", { x: p.x + 1.5, y: p.y + 1.5, width: p.w - 3, height: p.h - 3 })));
         const art = svg("svg", { viewBox: `0 0 ${WEB.w} ${WEB.h}`, "aria-hidden": "true" },
