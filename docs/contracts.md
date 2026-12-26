@@ -219,7 +219,7 @@ One pure file, `dist/trace/time.js`. It knows no log format. **This is the whole
 `factsLog.js` makes the input, `facts.js` uses the output, and neither side needs the other to test.
 
 ```js
-sweep({ now, running, moments: [Moment], calls: [Call] })
+sweep({ now, running, below, moments: [Moment], calls: [Call] })
   -> { first, stop, segments: [Segment without `failed`], forYou: [{ start, ms }], calls: [CallTime], missing }
 
 Moment   = { kind, at, order: [row, block], request, n, finishes }
@@ -227,12 +227,14 @@ Call     = { n, request, start, order: [row, block], tool, hidden, result: { at,
 CallTime = { n, ms, own, end, segment }        // in the order of the input; all null but `n` for a call without a segment
 ```
 
+- `below`: the log is a subagent's, not main's.
 - All times are absolute whole ms, in and out. `facts.js` subtracts `startedAt` and adds `failed` from the call's outcome.
 - `order`: the row's place in the log and the block's place in the row, both from 0. Numbers sort by `row`, then `block`.
 - `request`: any value that is equal for rows of one request, else different. A row without a request (synthetic, API error) gets one of its
   own. null for moments that are no reply. It is private and is not the number in `Request.n`.
 - `n`: the step, already numbered. A `reply` moment has the step of its request, so several can share one. null for `result` and `other`.
-- `finishes`: the row's `stop_reason` is `end_turn` or `stop_sequence`. False for all other kinds.
+- `finishes`: for a `reply`, the row's `stop_reason` is `end_turn` or `stop_sequence`. For a `result`, it is that of a successful
+  `SubagentHandback` call: the agent handed in its report, neither refused nor failed. False for all other kinds.
 - `tool`: the tool label. `start` null: the call has no time.
 - `first`, `stop`: the span. No moments: both null, no segments, and the row's `time` is null.
 - **Matching results to calls, repeated IDs and repeated rows are the reader's work.** Ends, shares and states are `time.js`'s. A result without a
@@ -249,7 +251,13 @@ Only rows with a valid time make moments. One for each row, but one for each blo
 | `notice` | notices, agent messages and queued notices. **In a subagent's log every prompt is one too:** its prompts come from other agents |
 | `cut` | "[Request interrupted by user" |
 | `result` | a tool result |
-| `other` | a user row with `isCompactSummary` |
+| `other` | a user row with `isCompactSummary`: the summary of a compaction |
+
+**An agent begins with its first `user` or `assistant` row that has a time.** A new subagent's log can begin with queued messages from hours before
+it existed. An `attachment` with an earlier time, wherever it stands in the log, makes no moment, no step and no start, in main too.
+
+In a subagent's log, an `isMeta` row without an origin is a message, so a `notice`, when no reply has come since the last one that finished.
+Queued notices and prompts in between don't change that.
 
 No moment: output of a local command, a skill's body, internal rows (`isMeta`) that make no step, a compact boundary, every other row type.
 
@@ -271,26 +279,42 @@ calls are **tools**.
 ### The sweep
 
 State starts as `none`. Go through the moments. After all moments of one time are handled, the interval up to the next time (half-open: the start
-belongs to it, the end doesn't) gets **the first answer that fits:**
+belongs to it, the end doesn't) gets **the first answer that fits.** Two marks stand beside the state:
+
+- **idle:** no reply has come since the last one that finished, a report, or (in main) an interruption. Prompts and notices, queued ones too, can be
+  logged for an idle agent for hours. Its silence is not work and not unknown until a reply shows otherwise.
+- **cut** (main only): the last of these moments was an interruption. You are the next to act.
 
 1. **A tool is open.** Open tools share the interval: `floor(length / count)` each, and one more ms for the earliest calls until nothing is left.
    Waiting calls get nothing.
 2. **A waiting call is open.** The earliest one gets the whole interval.
 3. **A call is lost here.** "unknown".
-4. **The state is `owed`,** and the interval ends with a `reply`, `notice` or `cut`: "model". With anything else: "unknown".
-5. **The state is `finished`,** and it ends with a `prompt`: "waiting for you". With a `notice`: "waiting for agents". With a `reply` of the request
-   that finished: "model". With anything else: "unknown".
-6. "unknown".
+4. **cut,** and it ends with a `prompt`: "waiting for you". With a `notice`: "waiting for agents".
+5. **idle,** and it ends with `other`, the summary of a compaction: "waiting for you", below main "waiting for agents". The summary changes nothing.
+6. **The state is `owed`:**
+   - idle, and it ends with a `prompt`: "waiting for you" (only main has prompts).
+   - idle, and it ends with a `notice`, longer than `MAX_SILENT_MS`: "waiting for agents". So does the last interval of a running idle agent, up
+     to `now`, when a notice was the last thing logged.
+   - it ends with a `reply` or `cut`, or with a `notice` and is at most `MAX_SILENT_MS` long: "model".
+   - else "unknown".
+7. **The state is `finished`,** and it ends with a `prompt`: "waiting for you". With a `notice`: "waiting for agents". With a `reply` of the request
+   that finished, or with any `reply` after a report: "model". With anything else: "unknown".
+8. "unknown".
+
+`MAX_SILENT_MS` is 10 minutes (600,000 ms). A notice comes whether or not the model is working, so a longer silence that ends with one is
+"unknown" as a whole (for an idle agent "waiting for agents"): nothing shows that the model worked. A reply does show it, so an interval that ends with a reply has no limit.
 
 "Ends with" is the first moment at the end time. "Open" means start ≤ interval start < end. "Earliest" is by `start`, then `order`.
 
 | Moment | State after it |
 |---|---|
-| `prompt`, `notice`, `result` | `owed` |
-| `reply` | `finished` when `finishes` and no call is open at that time; else `owed` |
-| `cut`, `other` | unchanged |
+| `prompt`, `notice`, `result` without `finishes` | `owed`; idle unchanged; not cut |
+| `result` with `finishes` | `finished` when no call is open at that time, then idle and not cut; else `owed` |
+| `reply` | `finished` when `finishes` and no call is open at that time; else `owed`. idle exactly when `finished`; not cut |
+| `cut` | unchanged; in main idle and cut |
+| `other` | unchanged |
 
-**The end.** The span is from the first to the last moment. When the agent is running, and a call is open or the state is `owed`, one more interval
+**The end.** The span is from the first to the last moment. When the agent is running, and a call is open or the state is `owed` and not cut, one more interval
 runs up to `now`; without an open call it is "model", `running`, with `n` null.
 
 **Segments.** One for each call that isn't lost: `ms` is end minus start, `own` is what the sweep gave it. Answers 3 to 6 make a segment with `ms` equal
@@ -348,8 +372,8 @@ model 0+2000, Bash 2000+7000 known, model 9000+2000. Work 11000. The prompt chan
 
 **E. Notice in the middle of a reply.** P 0; N 5000; R 8000 (no `stop_reason`); N 9000; R* 12000 (same request); P 20000;
 P 23000; R* 25000.
-model 0+12000 (one segment, one step), waiting for you 12000+8000, **unknown** 20000+3000, model 23000+2000.
-Work 14000, waiting 8000, unknown 3000.
+model 0+12000 (one segment, one step), waiting for you 12000+11000, model 23000+2000.
+Work 14000, waiting 11000. Nothing replied between the two prompts, so the agent was still idle.
 
 **F. Restarted agent** (a subagent's log). P 0; R* 6000; agent message 126000; R* 130000.
 model 0+6000, waiting for agents 6000+120000, model 126000+4000. Work 10000, waiting 120000. Same number, same row.
@@ -382,6 +406,33 @@ model 0+2000, **unknown** 2000+98000, model 100000+4000. Work at least 6000. A g
 
 **O. Notice between two parallel results.** P 0; R 2000 with Read and Bash; Read's X 3000; N 3500; Bash's X 5000; R* 6000.
 model 0+2000, Read 2000+1000 with own 500, Bash 2000+3000 with own 2500, model 5000+1000. Work 6000. The notice changes nothing.
+
+**P. A report, and a restart hours later** (a subagent's log). N 0; R 2000 with SubagentHandback; X 2100 (the report is taken); agent message
+7202100; R* 7205100.
+model 0+2000, SubagentHandback 2000+100, waiting for agents 2100+7200000, model 7202100+3000. Work 5100, waiting 7200000. Had the reply come
+right after the result, that time would be "model".
+
+**Q. A notice after a long silence.** P 0; R 2000 with Bash; X 3000; N 603001; R* 605001.
+model 0+2000, Bash 2000+1000, **unknown** 3000+600001, model 603001+2000. Work 5000, unknown 600001. With N at 603000 the stretch is 600000 long
+and still "model".
+
+**R. Idle, with queued notices.** P 0; R* 1000; N 2000; N 7202000; N 7203000; R* 7204000.
+model 0+1000, waiting for agents 1000+7201000, model 7202000+2000. Work 3000, waiting 7201000. The last notice stretch is short, and the one to
+the reply is "model" at any length.
+
+**S. It replied, then silence.** P 0; R* 1000; P 2000; R 3000; N 7203000; R* 7204000.
+model 0+1000, waiting for you 1000+1000, model 2000+1000, **unknown** 3000+7200000, model 7203000+1000. A reply is owed, so it isn't idle.
+
+**T. A compaction after a finished reply.** P 0; R* 1000; summary 7201000; N 7202000; R* 7203000.
+model 0+1000, waiting for you 1000+7200000, waiting for agents 7201000+1000, model 7202000+1000. The summary leaves the state `finished`. In a
+subagent's log the first wait is for agents too.
+
+**U. After an interruption** (main). P 0; R 1000; interrupted 2000; P 9000; R* 10000.
+model 0+2000, waiting for you 2000+7000, model 9000+1000. With a notice in place of the second prompt: waiting for agents. In a subagent's log an
+interruption changes nothing.
+
+**V. Queued messages from before the agent existed** (a subagent's log). Queued at -7200000; its task at 0; a second queued row at -3600000, after
+the task in the log; R* 4000. The queued rows make no moment and no step: model 0+4000. Its start and the span begin with the task. Work 4000.
 
 ---
 

@@ -545,6 +545,96 @@ test("1,000 agents that each name the next one as parent are placed about as fas
     assert.ok(took < 2 * flat.took + 1000, `${took} ms against ${flat.took} ms`);
 }));
 
+// ---------------------------------------------------------------- what finishes a reply
+
+test("a report that was handed in finishes the reply; one that was refused does not", () => world(async (w) => {
+    w.log(w.main, [rows(w).prompt(0)]);
+    const s = rows(w, { isSidechain: true });
+    for (const [id, extra] of [["ok", {}], ["no", { isError: true }]]) {
+        w.log(w.agent(id), [s.prompt(0), s.use(2000, `${id}1`, [`${id}h`, "SubagentHandback", {}]), s.result(2100, `${id}h`, extra),
+            // A row that says nothing about itself, hours later: after a finished reply it is a message.
+            meta(s, 7202100), s.end(7205100, `${id}2`)]);
+    }
+    const made = checked(await w.snapshot({ now: LATER() }));
+    const times = made.overview.agents.slice(1).map((a) => [a.time.work, a.time.waitingForAgents, a.time.unknown]);
+    assert.deepStrictEqual(times.sort((a, b) => b[1] - a[1]), [[5100, 7200000, 0], [7205100, 0, 0]]);
+}));
+
+test("a command's words are chosen when its outcome is known", () => world(async (w) => {
+    const commands = require("../dist/trace/commands.js");
+    const real = commands.commandOf;
+    commands.commandOf = (text, hasFailed) => ({ command: hasFailed ? "Ran a command" : "Ran the tests", program: "npm" });
+    try {
+        const r = rows(w);
+        const bash = (id) => [id, "Bash", { command: "npm test" }];
+        w.log(w.main, [r.prompt(0), r.use(1, "q1", bash("ok"), bash("failed"), bash("denied"), bash("unknown"), bash("open")),
+            r.result(2, "ok"), r.result(3, "failed", { isError: true }),
+            r.result(4, "denied", { isError: true, toolDenialKind: "user-rejected" }),
+            r.result(5, "unknown", { toolUseResult: { interrupted: true } })]);
+        const s = checked(await w.snapshot({ now: LATER() }));
+        assert.deepStrictEqual(stepsOf(s).filter((x) => x.tool).map((x) => [x.outcome, x.command]), [["ok", "Ran the tests"],
+            ["failed", "Ran a command"], ["denied", "Ran the tests"], ["unknown", "Ran a command"], ["unknown", "Ran a command"]]);
+    }
+    finally {
+        commands.commandOf = real;
+    }
+}));
+
+test("an idle agent's queued notice and the plain message after it, a summary and an interruption", () => world(async (w) => {
+    const hours = 7200000;
+    const queued = (s, ms) => s.at(ms, f.attachment({ type: "queued_command", prompt: "next", origin: { kind: "coordinator" } }));
+    const summary = (s, ms) => s.at(ms, f.user("summary", { isCompactSummary: true }));
+    const r = rows(w);
+    w.log(w.main, [r.prompt(0), r.use(1000, "q1", ["c", "Read", {}]), r.at(2000, f.user("[Request interrupted by user]")),
+        r.prompt(2000 + hours), r.end(3000 + hours, "q2"), summary(r, 3000 + 2 * hours)]);
+    const s = rows(w, { isSidechain: true });
+    w.log(w.agent("aaa"), [s.prompt(0), s.end(1000, "a1"), queued(s, 2000), meta(s, 2000 + hours), queued(s, 3000 + hours),
+        summary(s, 3000 + 2 * hours), s.end(4000 + 2 * hours, "a2")]);
+    const [main, agent] = checked(await w.snapshot({ now: LATER() })).overview.agents;
+    assert.deepStrictEqual([agent.steps, agent.time.work, agent.time.waitingForAgents, agent.time.unknown],
+        [6, 3000, 2 * hours + 1000, 0]);
+    assert.deepStrictEqual([main.time.waitingForYou, main.time.unknown], [2 * hours, 1000]);
+}));
+
+test("rows that are joined keep the usage of the last row that has one", () => world(async (w) => {
+    const row = (ms, id, requestRef, input) => {
+        const made = rows(w).say(ms, requestRef, []);
+        made.requestRef = requestRef;
+        made.requestId = undefined;
+        made.message.id = id;
+        made.message.usage = input === undefined ? undefined : { input_tokens: input, output_tokens: input };
+        return made;
+    };
+    // Whichever of the two names a request was begun under, the later usage is the one that counts.
+    for (const [first, second] of [[row(1, "m1", undefined, 1), row(2, undefined, "r", 20)],
+        [row(1, undefined, "r", 1), row(2, "m1", undefined, 20)]]) {
+        w.log(w.main, [first, second, row(3, "m1", "r")]);
+        const [agent] = checked(await w.snapshot({ now: LATER() })).overview.agents;
+        assert.deepStrictEqual([agent.requests, agent.tokens, agent.context, agent.contexts],
+            [1, { input: 20, cacheRead: 0, cacheWrite: 0, output: 20 }, 20, [20]]);
+    }
+}));
+
+test("queued rows from before an agent existed are not its own", () => world(async (w) => {
+    const queued = (s, ms) => s.at(ms, f.attachment({ type: "queued_command", prompt: "earlier", origin: { kind: "coordinator" } }));
+    const hours = 3600000;
+    const r = rows(w);
+    w.log(w.main, [queued(r, -3 * hours), r.prompt(0), r.end(5000, "q1")]);
+    const s = rows(w, { isSidechain: true });
+    // One stands before the task in the log and one after it; one that came while the agent ran counts.
+    w.log(w.agent("aaa"), [queued(s, -2 * hours), s.prompt(2000), queued(s, -hours), queued(s, 3000), s.end(4000, "a1")]);
+    w.log(w.agent("bbb"), [s.prompt(1000), s.end(1500, "b1")]);
+    const made = checked(await w.snapshot({ now: LATER() }));
+    assert.strictEqual(made.overview.startedAt, iso(0));
+    assert.deepStrictEqual(made.overview.agents.map((a) => [a.id, a.start, a.steps]),
+        [["main", 0, 2], ["agent-1", 1000, 2], ["agent-2", 2000, 3]]);
+    assert.deepStrictEqual(stepsOf(made, "agent-2").map((x) => [x.type, x.start, x.turn]), [["prompt", 0 + 2000, 0],
+        ["notice", 3000, 0], ["reply", 2000, 1]]);
+    assert.deepStrictEqual(segmentsOf(made, "agent-2").map((x) => [x.doing, x.start, x.ms]),
+        [["model", 2000, 2000]]);
+    assert.strictEqual(made.overview.time.unknown, 0);
+}));
+
 // ---------------------------------------------------------------- unknown parents
 
 // main runs a workflow; metas says what the info file of each agent in the run holds.

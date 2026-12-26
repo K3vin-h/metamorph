@@ -101,10 +101,11 @@ test("D: a prompt while a tool is open changes nothing", () => {
 
 test("E: a notice in the middle of a reply", () => {
     const rows = [P(0), N(5000), { ...R(8000), request: "r" }, N(9000), Rend(12000, "r"), P(20000), P(23000), Rend(25000)];
-    const out = expect(rows, [box("model", 0, 12000), box("waiting for you", 12000, 8000),
-        box("unknown", 20000, 3000), box("model", 23000, 2000)], [14000, 8000, 0, 3000]);
+    // Nothing has replied between the two prompts, so that stretch is a wait too.
+    const out = expect(rows, [box("model", 0, 12000), box("waiting for you", 12000, 11000), box("model", 23000, 2000)],
+        [14000, 11000, 0, 0]);
     assert.strictEqual(out.segments[0].n, input(rows).moments[2].n, "one step");
-    assert.deepStrictEqual(out.forYou, [{ start: 12000, ms: 8000 }]);
+    assert.deepStrictEqual(out.forYou, [{ start: 12000, ms: 11000 }]);
 });
 
 test("F: a restarted agent waited for agents", () => {
@@ -185,9 +186,11 @@ test("O: a notice between two parallel results changes nothing", () => {
         [6000, 0, 0, 0]);
 });
 
-test("an interruption ends a lost call and leaves the state", () => {
-    expect([P(0), R(2000, "Bash"), C(5000), P(9000), Rend(10000)],
-        [box("model", 0, 2000), box("unknown", 2000, 7000), box("model", 9000, 1000)], [3000, 0, 0, 7000]);
+test("an interruption ends a lost call, and main then waits", () => {
+    expect([P(0), R(2000, "Bash"), C(5000), P(9000), Rend(10000)], [box("model", 0, 2000), box("unknown", 2000, 3000),
+        box("waiting for you", 5000, 4000), box("model", 9000, 1000)], [3000, 4000, 0, 3000]);
+    // A running session that was interrupted owes nothing.
+    assert.strictEqual(sweep(input([P(0), R(2000), C(5000)], { running: true, now: 60000 })).stop, 5000);
 });
 
 test("a running agent that owes a reply is at the model up to now", () => {
@@ -389,4 +392,86 @@ test("work past the budget gives no times at all", () => {
     assert.strictEqual(sweep(given, 9), null);
     assert.notStrictEqual(sweep(given, 10), null);
     assert.strictEqual(sweep(input([P(0), Rend(1)]), 1), null);
+});
+
+// A result that hands in an agent's report.
+const Report = (at, id) => ({ kind: "result", at, id, finishes: true });
+const HOURS = 7200000;
+
+test("P: a report finishes the reply, and a restart hours later was a wait", () => {
+    const out = sweep(input([N(0), R(2000, "SubagentHandback#a"), Report(2100, "a"), N(2100 + HOURS), Rend(5100 + HOURS)]));
+    assert.deepStrictEqual(boxes(out), [box("model", 0, 2000), box("SubagentHandback", 2000, 100), box("waiting for agents", 2100, HOURS),
+        box("model", 2100 + HOURS, 3000)]);
+    assert.deepStrictEqual(totals(out), [5100, 0, HOURS, 0]);
+});
+
+test("after a report a reply of any request is model, a prompt ends a wait for you, and a running agent owes nothing", () => {
+    const rows = [P(0), R(2000, "SubagentHandback#a"), Report(2100, "a")];
+    assert.deepStrictEqual(totals(sweep(input([...rows, Rend(4000)]))), [4000, 0, 0, 0]);
+    assert.deepStrictEqual(totals(sweep(input([...rows, P(9100)]))), [2100, 7000, 0, 0]);
+    assert.strictEqual(sweep({ ...input(rows), running: true, now: 50000 }).stop, 2100);
+    // A call that is still open: its result comes later and a reply is owed again.
+    const open = input([P(0), R(2000, "SubagentHandback#a", "Bash#b"), Report(2100, "a"), X(3000, "b"), N(3000 + HOURS)]);
+    assert.strictEqual(totals(sweep(open))[3], HOURS);
+});
+
+test("Q: a notice after a long silence shows no work", () => {
+    const rows = (at) => [P(0), R(2000, "Bash#a"), X(3000, "a"), N(at), Rend(at + 2000)];
+    const limit = 10 * 60 * 1000;
+    assert.deepStrictEqual(totals(sweep(input(rows(3000 + limit)))), [5000 + limit, 0, 0, 0]);
+    const out = sweep(input(rows(3001 + limit)));
+    assert.deepStrictEqual(totals(out), [5000, 0, 0, limit + 1]);
+    assert.deepStrictEqual(boxes(out)[2], box("unknown", 3000, limit + 1));
+    // A reply that does come shows that the model worked, however long it took.
+    assert.deepStrictEqual(totals(sweep(input([P(0), Rend(5 * limit)]))), [5 * limit, 0, 0, 0]);
+});
+
+const O = (at) => ({ kind: "other", at });
+const MIN10 = 10 * 60 * 1000;
+const doings = (out) => out.segments.filter((s) => s.tool === null).map((s) => [s.doing, s.ms]);
+const below = (rows) => sweep(input(rows, { below: true }));
+
+test("R: after a finished reply an agent stays idle until it replies, whatever is logged", () => {
+    const queued = [P(0), Rend(1000), N(2000), N(2000 + HOURS), N(3000 + HOURS), Rend(4000 + HOURS)];
+    // The first notice ends a wait; the silent hours too; a short one is model, and so is the reply that comes.
+    assert.deepStrictEqual(doings(sweep(input(queued))), [["model", 1000], ["waiting for agents", 1000 + HOURS], ["model", 2000]]);
+    const prompted = sweep(input([P(0), Rend(1000), N(2000), P(2000 + HOURS), Rend(3000 + HOURS)]));
+    assert.deepStrictEqual(totals(prompted), [2000, HOURS, 1000, 0]);
+    assert.deepStrictEqual(prompted.forYou, [{ start: 2000, ms: HOURS }]);
+    // However long, a stretch that ends with a reply is model.
+    assert.deepStrictEqual(totals(sweep(input([P(0), Rend(1000), N(2000), Rend(2000 + HOURS)]))), [1000 + HOURS, 0, 1000, 0]);
+});
+
+test("S: once it has replied, a long silence is unknown again", () => {
+    const out = sweep(input([P(0), Rend(1000), P(2000), R(3000), N(3000 + HOURS), Rend(4000 + HOURS)]));
+    assert.deepStrictEqual(totals(out), [3000, 1000, 0, HOURS]);
+});
+
+test("T: the stretch before a summary is a wait, and changes nothing", () => {
+    const rows = [P(0), Rend(1000), O(1000 + HOURS), N(2000 + HOURS), Rend(3000 + HOURS)];
+    assert.deepStrictEqual(totals(sweep(input(rows))), [2000, HOURS, 1000, 0]);
+    assert.deepStrictEqual(totals(below(rows)), [2000, 0, 1000 + HOURS, 0]);
+    // Before the finished reply there is nothing to wait after.
+    assert.deepStrictEqual(totals(sweep(input([P(0), O(HOURS), Rend(HOURS + 1000)]))), [1000, 0, 0, HOURS]);
+});
+
+test("U: after an interruption main waits for who acts next", () => {
+    const start = [P(0), R(1000), C(2000)];
+    assert.deepStrictEqual(totals(sweep(input([...start, P(9000), Rend(10000)]))), [3000, 7000, 0, 0]);
+    assert.deepStrictEqual(totals(sweep(input([...start, N(9000), Rend(10000)]))), [3000, 0, 7000, 0]);
+    // It is idle after that, as after a finished reply.
+    assert.deepStrictEqual(totals(sweep(input([...start, N(3000), P(3000 + HOURS), Rend(4000 + HOURS)]))),
+        [3000, HOURS, 1000, 0]);
+    // Below main an interruption changes nothing.
+    assert.deepStrictEqual(totals(below([...start, N(9000), Rend(10000)])), [10000, 0, 0, 0]);
+});
+
+test("a running idle agent with a queued notice is waiting once the silence is long", () => {
+    const rows = [P(0), Rend(1000), N(2000)];
+    const at = (ms) => sweep(input(rows, { running: true, now: 2000 + ms }));
+    assert.deepStrictEqual(boxes(at(MIN10))[2], box("model", 2000, MIN10, MIN10, "running"));
+    assert.deepStrictEqual(boxes(at(MIN10 + 1))[2], box("waiting for agents", 2000, MIN10 + 1, MIN10 + 1, "running"));
+    // A prompt asks for a reply, and an agent that owes one is at the model.
+    assert.strictEqual(sweep(input([P(0), Rend(1000), P(2000)], { running: true, now: 2000 + HOURS })).segments.at(-1).doing, "model");
+    assert.strictEqual(sweep(input([P(0), R(1000), N(2000)], { running: true, now: 2000 + HOURS })).segments.at(-1).doing, "model");
 });

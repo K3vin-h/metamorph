@@ -491,7 +491,7 @@ const isHidden = (child) => child !== undefined && child.access !== "open";
 // Who had each moment of an agent's time; null past the work budget.
 function timesOf(agent, session, spawned) {
     const { log } = agent;
-    return time.sweep({ now: session.now, running: agent.status === "running",
+    return time.sweep({ now: session.now, running: agent.status === "running", below: agent.id !== "main",
         moments: log.moments.map((m) => {
             const owner = m.request && finalRequest(m.request);
             return { kind: m.kind, at: m.at, order: m.order, request: owner, finishes: m.finishes,
