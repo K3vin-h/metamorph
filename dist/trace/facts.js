@@ -5,7 +5,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { confinePath, sha256 } = require("../security.js");
-const { sessionFolders, RUNNING_MS } = require("./findSession.js");
+const { sessionFolders, mayOpenByBothNames, RUNNING_MS, OPEN_CALL_MS } = require("./findSession.js");
 const { openSession } = require("./readSession.js");
 const { configRoot, loadLimits } = require("./limits.js");
 const { settingsDirs } = require("./limitSources.js");
@@ -37,7 +37,9 @@ async function open(mainFile, projectsRoot, options) {
     let folders = [];
     const limitsNow = () => {
         try {
-            return loadLimits({ ...given, folders, sessionId: id });
+            const limits = loadLimits({ ...given, folders, sessionId: id });
+            // Every question about a log or an info file is asked about both of its names.
+            return { ...limits, mayOpenLog: mayOpenByBothNames(limits.mayOpenLog, projectsRoot) };
         }
         catch {
             throw new FactsError("settings");
@@ -62,9 +64,10 @@ async function open(mainFile, projectsRoot, options) {
     if (!limitsNow().mayOpenLog(file))
         throw new FactsError("blocked");
     const now = options.now ?? Date.now();
-    const isRecent = (log) => now - (fs.statSync(log, { throwIfNoEntry: false })?.mtimeMs ?? 0) < RUNNING_MS;
+    const changedWithin = (log, ms) => now - (fs.statSync(log, { throwIfNoEntry: false })?.mtimeMs ?? 0) < ms;
+    const isRecent = (log) => changedWithin(log, RUNNING_MS);
     const root = options.root ?? configRoot(options.env ?? process.env, options.home ?? os.homedir());
-    return { file, id, folders, limits, limitsNow, now, isRecent, root };
+    return { file, id, folders, limits, limitsNow, now, changedWithin, isRecent, isCurrent: options.isCurrent === true, root };
 }
 
 const isRealDir = (dir) => fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() === true;
@@ -267,7 +270,8 @@ const hash48 = (text) => Number.parseInt(sha256(text).slice(0, 12), 16);
 function stampsOf(session, list, watch) {
     const stamp = (file, isLog) => {
         const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-        return stat ? [stat.size, stat.mtimeMs, ...(isLog ? [session.now - stat.mtimeMs < RUNNING_MS] : [])] : null;
+        const age = session.now - stat?.mtimeMs;
+        return stat ? [stat.size, stat.mtimeMs, ...(isLog ? [age < RUNNING_MS, age < OPEN_CALL_MS] : [])] : null;
     };
     const logs = new Set([session.file, ...list.paths]);
     return [[...logs].map((file) => stamp(file, true)), watch.filter((file) => !logs.has(file)).map((file) => stamp(file, false))];
@@ -445,14 +449,20 @@ function ordered(main, agents) {
 // A log with a damaged line still places its agents, but its numbers would look complete.
 const whole = (log) => log && !log.broken && !log.isOver ? log : null;
 
-function statusOf(agent, session) {
+// isBelowRunning: an agent that this one started, directly or not, is running.
+function statusOf(agent, session, isBelowRunning) {
     // What an info file says holds only until the agent goes on.
     const isOver = !(agent.log?.moments ?? []).some((m) => m.at > agent.metaAt + META_SLACK_MS);
     if (isOver && agent.stopped)
         return "stopped";
     if (isOver && agent.finished)
         return "finished";
-    return session.isRecent(agent.file) ? "running" : "unknown";
+    if (session.isRecent(agent.file))
+        return "running";
+    // A log does not change while a call is open. In the pane, main's session is known to be there.
+    const isAlive = isBelowRunning || (agent.id === "main" && session.isCurrent)
+        || session.changedWithin(agent.file, OPEN_CALL_MS);
+    return isAlive && agent.log && time.hasOpenCall(timeInput(agent.log)) ? "running" : "unknown";
 }
 
 const sum = (list, value) => list.reduce((total, item) => total + value(item), 0);
@@ -491,13 +501,18 @@ const isHidden = (child) => child !== undefined && child.access !== "open";
 function timesOf(agent, session, spawned) {
     const { log } = agent;
     return time.sweep({ now: session.now, running: agent.status === "running", below: agent.id !== "main",
-        moments: log.moments.map((m) => {
+        ...timeInput(log, spawned) });
+}
+
+// What time.js needs of a log. spawned only says which calls are hidden.
+function timeInput(log, spawned = new Map()) {
+    return { moments: log.moments.map((m) => {
             const owner = m.request && finalRequest(m.request);
             return { kind: m.kind, at: m.at, order: m.order, request: owner, finishes: m.finishes,
                 n: m.step ? (owner.step ?? m.step).n : null };
         }),
         calls: log.calls.map((c) => ({ n: c.step.n, request: finalRequest(c.request), start: c.step.time, order: c.order,
-            tool: c.tool, hidden: isHidden(spawned.get(c)), result: c.result })) });
+            tool: c.tool, hidden: isHidden(spawned.get(c)), result: c.result })) };
 }
 
 // One agent's steps, requests, segments and row, from its log.
@@ -695,8 +710,15 @@ async function read(session, list, agents, names, revision, numbers) {
     }
     Object.assign(main, { id: "main", name: "main", agentType: null, shownParent: null, startedBy: null });
     const rows = arrange(main, agents, names, numbers.agents);
-    for (const agent of rows)
-        agent.status = statusOf(agent, session);
+    // From the end: an agent comes after the one that started it.
+    const above = new Set();
+    for (let i = rows.length - 1; i >= 0; i--) {
+        const agent = rows[i];
+        const isBelowRunning = i === 0 ? rows.some((a, j) => j > 0 && a.status === "running") : above.has(agent);
+        agent.status = statusOf(agent, session, isBelowRunning);
+        if (agent.shownParent && (isBelowRunning || agent.status === "running"))
+            above.add(agent.shownParent);
+    }
     const firsts = rows.map((a) => a.log?.first ?? null).filter((t) => t !== null);
     const startedAt = firsts.length > 0 ? firsts.reduce((a, b) => Math.min(a, b)) : null;
     const spawned = spawnedBy(opened, agents, byKey);

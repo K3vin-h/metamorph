@@ -3,6 +3,7 @@ const fs = require("fs");
 // Read through the module when used.
 const facts = require("./facts.js");
 const { FactsError, REASONS } = require("./factsCheck.js");
+const { RUNNING_MS, OPEN_CALL_MS } = require("./findSession.js");
 
 const MIN_PAUSE_MS = 2000;
 // A rebuild blocks the server while it works, so the pause after one is five times its length.
@@ -10,7 +11,6 @@ const PAUSE_FACTOR = 5;
 const MAX_RETRY_MS = 60000;
 // Well under the page's 15 second limit, so following never looks like a lost connection.
 const MAX_BUILD_MS = 4000;
-const RUNNING_MS = 5 * 60 * 1000;
 const STOPPED = "trace: this log is too large to follow. Run the command again to update.";
 // Running times go on when no file changes.
 const TICK_MS = 10000;
@@ -19,12 +19,13 @@ const CLOCK_MARGIN_MS = 50;
 // Failures that mean the facts held so far may not be shown any more.
 const CLOSING = new Set(["excluded", "blocked", "settings", "changed"]);
 
-// A watched file's part of the stamp. It also changes once when the file has gone quiet, since what was running in it
-// then no longer is.
+// A watched file's part of the stamp. It also changes when the file has gone quiet, and again when an open call in it
+// stops counting, since what was running then no longer is.
 function watched(file, wall) {
     try {
         const { size, mtimeMs } = fs.lstatSync(file);
-        return `${size}:${mtimeMs}:${wall() - mtimeMs < RUNNING_MS}`;
+        const age = wall() - mtimeMs;
+        return `${size}:${mtimeMs}:${age < RUNNING_MS}:${age < OPEN_CALL_MS}`;
     }
     catch {
         return "";

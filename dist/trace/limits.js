@@ -23,7 +23,7 @@ const WINDOWS_DIR = "/mnt/c/Program Files/ClaudeCode";
 const WINDOWS_FILES = ["managed-settings.json", "managed-settings.d"];
 
 // These close the logs too: a rule that can't be read may be about them.
-const CLOSES_LOGS = ["user", "project", "local", "rule", "many", "managed", "profile", "config"];
+const CLOSES_LOGS = ["user", "project", "local", "rule", "many", "managed", "profile", "config", "saved"];
 const NOTICE = {
     user: "Your user settings file could not be used, so logs are hidden and your agent and skill names are not shown. Fix that file to see them.",
     project: "This project's settings file could not be used, so logs are hidden and your agent and skill names are not shown. Fix that file to see them.",
@@ -33,6 +33,7 @@ const NOTICE = {
     managed: "Your organization's settings could not be read, so logs are hidden and your agent and skill names are not shown. Ask your administrator to fix the managed settings file.",
     profile: "Your organization sets rules in a way metamorph can't read, so logs are hidden and your agent and skill names are not shown. Sessions that run with metamorph installed save their rules and can be shown.",
     live: "The rules of this session are missing or damaged, so your agent and skill names are not shown.",
+    saved: "The saved rules of this session could not be used, so logs are hidden and your agent and skill names are not shown.",
     folder: "The folder this session ran in is gone, and its rules with it, so your agent and skill names are not shown.",
     unknown: "The folder this session ran in first is not known, so its rules may be missing and your agent and skill names are not shown.",
     main: "This session ran in a git worktree whose main checkout can't be found, so its rules may be missing and your agent and skill names are not shown.",
@@ -95,6 +96,8 @@ const fold = (name) => name.trim().normalize("NFC").toLowerCase();
 
 function exclusions({ agents, projects, sessions, names: isNamed }, { expand, home }) {
     const names = new Set(agents.map(fold));
+    // A logged name without its plugin may be the excluded plugin's agent.
+    const shorts = new Set([...names].filter((n) => n.includes(":")).map((n) => n.slice(n.lastIndexOf(":") + 1)));
     const roots = withReal(projects.map(expand)).map(foldedNames);
     const homes = withReal([home]);
     const isHidden = (folder) => {
@@ -120,7 +123,8 @@ function exclusions({ agents, projects, sessions, names: isNamed }, { expand, ho
                 return false;
             if (typeof type !== "string" || type.trim() === "")
                 return true;
-            return [type, type.split(":").pop(), String(id), `agent-${id}`].some((name) => names.has(fold(name)));
+            return shorts.has(fold(type))
+                || [type, type.split(":").pop(), String(id), `agent-${id}`].some((name) => names.has(fold(name)));
         },
         // An unknown ID or folder counts as excluded while the user excludes any. A worktree belongs to its main checkout.
         excludesSession({ id, folder }) {
@@ -205,6 +209,9 @@ function loadLimits({ dataRoot, pluginRoot, folders, sessionId, live, isCurrent 
     const known = [live, saved].filter(isLive);
     if ([live, saved].some((given) => given !== undefined && !isLive(given)) || (isCurrent && !isLive(live)))
         why.add("live");
+    // Rules that are there and can't be read may be about the logs.
+    if (saved !== undefined && !isLive(saved))
+        why.add("saved");
 
     // Claude Code reads settings in the session's first folder only, so only that one must still be there.
     const byFolder = folders.filter(isFullPath).map((f) => withReal([f]));

@@ -340,3 +340,30 @@ test("trace.names reaches the limits, and withheld contents are said to hide the
     fs.rmSync(w.at("data/config.jsonc"));
     assert.deepEqual([w.load().names, said()], [true, true]);
 }));
+
+test("excluding a plugin's agent by its full name also hides the bare name, which may be that one", () => world((w) => {
+    w.write("data/config.jsonc", { trace: { exclude: { agents: ["Acme:Reviewer"] } } });
+    const { excludesAgent } = w.load();
+    for (const type of ["acme:reviewer", "reviewer", "REVIEWER "])
+        assert.equal(excludesAgent({ id: "a1", type }), true, type);
+    assert.equal(excludesAgent({ id: "a1", type: "other:reviewer" }), false);
+    assert.equal(excludesAgent({ id: "reviewer", type: "Explore" }), false, "an ID is no name");
+}));
+
+test("saved rules that are there and can't be used close the logs; missing ones don't", () => world((w) => {
+    const log = w.at("home/.claude/projects/p/s.jsonl");
+    const saved = w.at("data/data/limits", `${ID}.json`);
+    assert.equal(w.load().mayOpenLog(log), true);
+    for (const bad of ["{", "[]", "{}", { rules: "x" }]) {
+        w.write(`data/data/limits/${ID}.json`, bad);
+        const limits = w.load({ isCurrent: true, live: live() });
+        assert.equal(limits.mayOpenLog(log), false, JSON.stringify(bad));
+        assert.match(limits.notices.join(" "), /saved rules/i);
+    }
+    fs.rmSync(saved);
+    fs.mkdirSync(saved);
+    assert.equal(w.load().mayOpenLog(log), false, "a folder");
+    fs.rmdirSync(saved);
+    fs.symlinkSync(w.at("nowhere"), saved);
+    assert.equal(w.load().mayOpenLog(log), false, "a link that leads nowhere");
+}));

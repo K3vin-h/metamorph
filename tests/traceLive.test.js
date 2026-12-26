@@ -531,3 +531,11 @@ test("a log that grew too large to read: changed limits still take the facts awa
             throw new FactsError("too-large");
     } });
 });
+
+test("the main log rebuilds again at 15 minutes, when an open call stops counting", () =>
+    following(async ({ count, later }) => {
+        await later(10 * 60000);
+        await later(6 * 60000);
+        await later();
+        assert.equal(count.builds, 3);
+    }));

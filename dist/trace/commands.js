@@ -296,6 +296,11 @@ function simpleWords(tokens) {
     return { words: rest, hasOptionSetting, hasQuotedSetting, isAssignment: settings > 0 && rest.length === 0 && !hasSubstitution };
 }
 
+// git commands that here only list or only say what they would do. words: those after the command.
+const onlyLooks = (key, words) => (key === "stash" && ["list", "show"].includes(words[0]?.word))
+    || ((key === "add" || key === "clean") && words.some((w, i) => (w.word === "--dry-run" || /^-[A-Za-z]*n[A-Za-z]*$/.test(w.word))
+        && !words.slice(0, i).some((before) => before.word === "--")));
+
 // What one simple command did, or null.
 function describe({ words, hasOptionSetting, hasQuotedSetting }) {
     // The whole word may have been quoted: 'A=b' npm test runs no test.
@@ -345,6 +350,9 @@ function describe({ words, hasOptionSetting, hasQuotedSetting }) {
     if ((name === "find" && args.some((a) => /^-(?:delete|exec|execdir|ok|okdir|fls|fprint0?|fprintf)$/.test(a.word)))
         || (name === "fd" && args.some((a) => /^(?:-[A-Za-z]*[xX]|--exec)/.test(a.word)))
         || (key === "checkout" && args.some((a) => a.word === "--"))
+        || (name === "git" && onlyLooks(key, args.slice(1)))
+        // Without a folder cmake only says how it is used.
+        || (name === "cmake" && key === "--build" && (args[1]?.word ?? "-").startsWith("-"))
         || (["merge", "rebase", "cherry-pick"].includes(key) && args.some((a) => a.word === "--abort" || a.word === "--quit")))
         return null;
     const isAllowed = isRun ? AFTER_RUN.has(key) : !(name === "npm" && NOT_WITHOUT_RUN.has(key));
