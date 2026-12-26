@@ -31,6 +31,8 @@ const BASE = { view: "agents", agent: null, part: "", step: 0, measure: "time", 
 type Facts = {
   reason?: string; stdout?: string; exitCode?: number; truncated?: boolean | "with --keep"; rejects?: boolean;
   title?: string; transcript?: string; gate?: Promise<void>; revision?: number; running?: boolean; ticking?: boolean; same?: boolean;
+  // `once`: only the first run gives the reason. `counting`: every run is a new revision.
+  once?: boolean; counting?: boolean; noHeld?: boolean; hasFailed?: boolean; noNotices?: boolean;
 };
 type Run = { argv: string[]; stdin?: string };
 
@@ -61,8 +63,9 @@ function answerOf(argv: string[], facts: Facts) {
           blocks: [{ key: "main", label: "main", col: 1, row: 1, w: 10, h: 4, go: { ...BASE, agent: "main" } }] }
       : null,
     lines: state.view === "timeline" ? [[{ text: "main ", tone: "name" }, { text: "━━", tone: "white" }], [{ text: "     ", tone: "name" }, { text: "x", tone: "bad" }]] : null,
-    notices: ["A made-up notice."],
-    held: argv.includes("--keep") ? { revision, policy: 7, overview: {}, flame: {}, traces: [] } : null,
+    notices: facts.noNotices ? [] : ["A made-up notice."], hasFailed: facts.hasFailed ?? false,
+    // The program hands the snapshot over as text the pane does not open.
+    held: argv.includes("--keep") && !facts.noHeld ? `packed ${revision}` : null,
   };
 }
 
@@ -101,7 +104,10 @@ function world(on: any, { env = {} as Record<string, string>, platform = "linux"
     if (argv[0] !== "node") return result("", osascript);
     if (facts.rejects) throw new Error("SECRET spawn");
     const isCut = facts.truncated === true || (facts.truncated === "with --keep" && argv.includes("--keep"));
-    const answer = facts.reason ? { reason: facts.reason }
+    if (facts.counting) facts.revision = seen.runs.length;
+    const reason = facts.reason;
+    if (facts.once) delete facts.reason;
+    const answer = reason ? { reason }
       : facts.same && argv.includes("--have") ? { revision: facts.revision ?? 1, same: true } : answerOf(argv, facts);
     const made = result(facts.stdout ?? JSON.stringify(answer), facts.exitCode ?? 0, isCut);
     // A gate makes this read slow: its answer is already made, and comes when the gate opens.
@@ -192,7 +198,7 @@ test("a row, a block, a tab and Back each ask for one view, with the snapshot ha
   await clock.advance(1);
   expect(after(seen.runs[1]!.argv, "--agent")).toBe("agent-1");
   expect(seen.runs[1]!.argv).not.toContain("--have");
-  expect(held(seen.runs[1]!)).toMatchObject({ revision: 1, policy: 7 });
+  expect(held(seen.runs[1]!)).toBe("packed 1");
   expect(await texts(ui)).toContain("agents agent-1");
 
   await ui.press({ key: "back" });
@@ -224,7 +230,7 @@ test("the program asks again while the pane is open: --have, --fresh when times 
   expect(seen.runs).toHaveLength(2);
   expect(after(seen.runs[1]!.argv, "--have")).toBe("1");
   expect(seen.runs[1]!.argv).toContain("--keep");
-  expect(held(seen.runs[1]!)).toMatchObject({ revision: 1 });
+  expect(held(seen.runs[1]!)).toBe("packed 1");
   expect(await texts(ui)).toContain("agents all");
 
   Object.assign(facts, { same: false, revision: 2, ticking: true, title: "SECOND" });
@@ -572,6 +578,178 @@ test("the program's words reach the pane without control characters", async ($, 
   await ui.unmount();
 });
 
+const gated = () => {
+  let open = () => {};
+  const gate = new Promise<void>(resolve => { open = resolve; });
+  return { gate, open };
+};
+
+test("after a resize only the newest revision is drawn again", async ($, on) => {
+  const facts: Facts = { title: "OLD" };
+  const { clock } = world(on, { facts });
+  await run($);
+  await (await mounted($, clock, { bodyColumns: 40 })).unmount();
+  const wide = await mounted($, clock, { bodyColumns: 60 });
+  Object.assign(facts, { revision: 2, title: "NEW" });
+  await clock.advance(61_000);
+  expect(await texts(wide)).toContain("NEW");
+  await wide.unmount();
+
+  facts.gate = gated().gate;
+  const narrow = await mounted($, clock, { bodyColumns: 40 });
+  expect(await texts(narrow)).not.toContain("OLD");
+  await narrow.unmount();
+});
+
+test("a click drops what other sizes held for the old wish", async ($, on) => {
+  const facts: Facts = {};
+  const { clock } = world(on, { facts });
+  await run($);
+  await (await mounted($, clock)).unmount();
+  const narrow = await mounted($, clock, { bodyColumns: 50 });
+  await narrow.press({ key: "row-agent-1" });
+  await clock.advance(1);
+  await narrow.unmount();
+
+  facts.gate = gated().gate;
+  const wide = await mounted($, clock);
+  expect(await texts(wide)).toContain("agents agent-1");
+  expect(await texts(wide)).not.toContain("agents all");
+  await wide.unmount();
+});
+
+test("another session's drawing does not stand in while the new one is read", async ($, on) => {
+  const facts: Facts = { title: "FIRST SESSION" };
+  const { clock } = world(on, { facts });
+  await run($);
+  await (await mounted($, clock)).unmount();
+
+  Object.assign(facts, { transcript: TRANSCRIPT.replace("0a1b", "9f9f"), gate: gated().gate });
+  const ui = await mounted($, clock);
+  expect(await texts(ui)).not.toContain("FIRST SESSION");
+  await ui.unmount();
+});
+
+test("a snapshot that can't be handed back drops the older one, also in the second try", async ($, on) => {
+  const facts: Facts = {};
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+
+  facts.truncated = "with --keep";
+  await ui.press({ key: "row-agent-1" });
+  await clock.advance(1);
+  await ui.press({ key: "row-main" });
+  await clock.advance(1);
+
+  expect(seen.runs.map(r => held(r))).toEqual([null, "packed 1", null, null]);
+  await ui.unmount();
+});
+
+test("a newer reading without a snapshot drops the older one", async ($, on) => {
+  const facts: Facts = {};
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+
+  Object.assign(facts, { revision: 2, noHeld: true });
+  await ui.press({ key: "row-agent-1" });
+  await clock.advance(1);
+  await ui.press({ key: "row-main" });
+  await clock.advance(1);
+
+  expect(held(seen.runs[2]!)).toBeNull();
+  await ui.unmount();
+});
+
+test("the snapshot of an answer that is not drawn is not kept: the numbers on screen stay its numbers", async ($, on) => {
+  const facts: Facts = {};
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+
+  const first = gated();
+  Object.assign(facts, { gate: first.gate, revision: 2 });
+  await ui.press({ key: "row-agent-1" });
+  await clock.advance(1);
+  await ui.press({ key: "row-main" });
+  await clock.advance(1);
+  facts.gate = gated().gate;
+  first.open();
+  await clock.advance(1);
+
+  expect(held(seen.runs[2]!)).toBe("packed 1");
+  expect(await texts(ui)).toContain("agents all");
+  expect(await texts(ui)).not.toContain("agents agent-1");
+  await ui.unmount();
+});
+
+for (const [name, facts] of [["an error", { reason: "excluded" }], ["a new revision each time", { counting: true }]] as const) {
+  test(`two screens of different sizes and ${name}: one run for each, then only the timer`, async ($, on) => {
+    const { seen, clock } = world(on, { facts: { ...facts } });
+    await run($);
+    const wide = await mounted($, clock);
+    const narrow = await mounted($, clock, { surface: "desktop", bodyColumns: 50 });
+    await clock.advance(400);
+
+    expect(seen.runs.length).toBeLessThan(3);
+    for (const ui of [wide, narrow]) expect(await texts(ui)).toContain("reason" in facts ? "You exclude this session." : "agents all");
+    await wide.unmount();
+    await narrow.unmount();
+  });
+}
+
+test("after `changed` the next reading follows at once, once", async ($, on) => {
+  const facts: Facts = { reason: "changed", once: true };
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+  await clock.advance(100);
+
+  expect(seen.runs).toHaveLength(2);
+  expect(await texts(ui)).toContain("agents all");
+
+  Object.assign(facts, { reason: "changed", once: false });
+  await ui.press({ key: "row-agent-1" });
+  await clock.advance(400);
+  expect(seen.runs).toHaveLength(4);
+  expect(await texts(ui)).toContain("Your settings or names changed. The session is being read again.");
+  await ui.unmount();
+});
+
+test("notices show behind a small i with their number, only when there are any", async ($, on) => {
+  const facts: Facts = {};
+  const { clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+  expect((await ui.find({ key: "info" }))?.props.label).toBe("i 1");
+  expect(await texts(ui)).not.toContain("A made-up notice.");
+  await ui.press({ key: "info" });
+  expect(await texts(ui)).toContain("A made-up notice.");
+
+  facts.noNotices = true;
+  await ui.press({ key: "row-agent-1" });
+  await clock.advance(1);
+  expect(await ui.find({ key: "info" })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("the All / Failed switch shows only when something failed", async ($, on) => {
+  const facts: Facts = {};
+  const { clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+  await ui.press({ key: "view-steps" });
+  await clock.advance(1);
+  expect(await ui.find({ key: "only" })).toBeUndefined();
+
+  facts.hasFailed = true;
+  await ui.press({ key: "row-main" });
+  await clock.advance(1);
+  expect((await ui.find({ key: "only" }))?.props.label).toBe("Failed");
+  await ui.unmount();
+});
+
 // The test kit cannot raise ui.key, so these call the hook register() gives it.
 function keyHook() {
   let hook: any;
@@ -579,7 +757,7 @@ function keyHook() {
   register(((event: string, second: any, third: any) => {
     if (event === "ui.key") [matcher, hook] = [second, third];
   }) as any, {} as any);
-  let state: any = { want: BASE, turn: 0, keys: false, shown: {}, mode: "chars" };
+  let state: any = { want: BASE, turn: 0, keys: false, info: false, shown: {}, mode: "chars" };
   let later: Array<() => unknown> = [];
   const $ = {
     clock: { after: (_: number, fn: () => unknown) => void (later = [...later, fn]) },
@@ -617,8 +795,11 @@ test("the pane's letters are taken and change what is asked for", async () => {
   expect(state().want.measure).toBe("tokens");
   await press("s");
   expect(state().want.view).toBe("steps");
+  // Nothing has failed that the pane knows of, so there is no switch.
   await press("x");
-  expect(state().want.only).toBe("failed");
+  expect(state().want.only).toBe("");
+  await press("i");
+  expect(state().info).toBe(true);
   await press("l");
   expect(state().want.view).toBe("timeline");
   await press("a");

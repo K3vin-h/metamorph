@@ -14,20 +14,34 @@ const WORDS_PAGE = 8; // words.js pages the lists of several agents by this, thr
 const NAME_MOST = 16; // columns of a name before a line of the timeline
 const SPARKS = "▁▂▃▄▅▆▇█";
 
+// A room's `most` decides which blocks share one. A path made in another room is followed with a `most` that makes its
+// blocks; 0 and less are no room.
+const MOSTS = [64, 48, 32, 24, 16, 12, 8, 6, 4, 3, 2, 1];
+
 // The blocks that a path of keys opens, as far as it can be followed.
-function opened(flame, overview, part, most) {
-    let only = null;
-    let label = "";
-    const path = [];
-    for (const key of part ? part.split("/") : []) {
-        const found = flameApi.agentsOf(flame, overview, { most, only }).find((b) => b.key === key);
-        if (!found || found.agents.length < 2)
+function opened(flame, overview, part, room) {
+    const keys = part ? part.split("/") : [];
+    let best = { only: null, label: "", path: "", depth: 0, most: room };
+    for (const most of keys.length ? [room, ...MOSTS] : []) {
+        if (most < 1)
+            continue;
+        let only = null;
+        let label = "";
+        let depth = 0;
+        for (const key of keys) {
+            const found = flameApi.agentsOf(flame, overview, { most, only }).find((b) => b.key === key);
+            if (!found || found.agents.length < 2)
+                break;
+            only = found.agents;
+            label = found.label;
+            depth++;
+        }
+        if (depth > best.depth)
+            best = { only, label, path: keys.slice(0, depth).join("/"), depth, most };
+        if (depth === keys.length)
             break;
-        only = found.agents;
-        label = found.label;
-        path.push(key);
     }
-    return { only, label, path: path.join("/") };
+    return best;
 }
 
 // The chip of the Agents view: places in character cells inside a frame, their words, and where each block leads.
@@ -165,6 +179,8 @@ function spark(contexts, columns) {
 
 // ---- one view ----
 
+const isFailed = (s) => s.outcome === "failed" || s.type === "error";
+
 // Takes out of the state what the snapshot no longer holds, and says whether something was lost.
 function settle(snapshot, asked, size, line) {
     const { flame, overview } = snapshot;
@@ -210,11 +226,14 @@ function settle(snapshot, asked, size, line) {
 // `size` is the room of the chip and of the lines. Without it the program that shows them has no room for a chip.
 function answerOf(snapshot, asked, size) {
     const { flame, overview } = snapshot;
-    const columns = size.columns;
+    // Lines of the timeline need a name and a column or two; a narrower screen cuts them.
+    const columns = Math.max(11, size.columns);
     const line = flameApi.inOrder(flame, overview, { width: columns - nameColumns(columns), smallest: 1, gap: 3 });
     const { state, isGone } = settle(snapshot, asked, size, line);
     const trace = snapshot.traces.find((t) => t.agent === (state.agent || "main")) || null;
-    const most = size.rows ? layout.most(layout.cellsSpace(columns, size.rows)) : Infinity;
+    const room = size.rows ? layout.most(layout.cellsSpace(columns, size.rows)) : Infinity;
+    // words.js follows an open group's path with this `most`.
+    const most = state.view === "agents" && !state.agent ? opened(flame, overview, state.part, room).most : room;
     const data = { flame, overview, trace, line, most,
         box: state.view === "flame" ? flameApi.totalsOf(flame, overview, state.measure) : null };
     let { details, rows, beyond } = allRows(data, state);
@@ -295,8 +314,9 @@ function answerOf(snapshot, asked, size) {
         // An open step closes first.
         back: state.view === "steps" && state.step ? { ...state, step: 0 } : back, up: at > 0 ? move(Math.max(0, at - pageSize)) : null, down,
         // Too small a room holds no block beside main, and so no chip.
-        chip: state.view === "agents" && size.rows && most ? chipOf(data, state, size) : null,
+        chip: state.view === "agents" && size.rows && room > 0 ? chipOf(data, state, size) : null,
         lines, notices: words.info(overview),
+        hasFailed: state.view === "steps" && (state.only === "failed" || Boolean(trace && (trace.steps || []).some(isFailed))),
     };
 }
 

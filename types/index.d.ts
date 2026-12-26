@@ -54,6 +54,8 @@ export type Answer = {
   chip: Chip | null;
   lines: { text: string; tone: Tone }[][] | null;
   notices: string[];
+  /** Steps only: the All / Failed switch has something to show. */
+  hasFailed: boolean;
 };
 
 /** What one size of the pane shows. `wish` is what was asked for, `session` whose facts these are. */
@@ -66,6 +68,8 @@ export type View = {
   /** Counts the wishes: an older drawing is never shown again without a run. */
   turn: number;
   keys: boolean;
+  /** The notices behind the small "i" are shown. */
+  info: boolean;
   shown: Record<string, Shown>;
   command: string;
   copied: boolean;
