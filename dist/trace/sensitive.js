@@ -892,6 +892,18 @@ function shellWords(command) {
     return [...words, ...words.filter((w) => /["'\\]/.test(w)).flatMap(read)];
 }
 
+// A quoted or escaped name holding one of these is cut by the split below: it is also checked whole.
+const CUT = /[\s"'`=:;|&<>(),{}]/;
+// A search for it can write \. for the dot.
+const ENV_CODE = /(?<![\w\/\\-]\.?)(?:(?:process|import\\?\.meta|Deno)\\?\.env|os\\?\.environ)/g;
+
+// The names to check for such a word, also after "name=" or "rev:". Without a space it can be code, where an
+// environment object is no file, and "" or "a:" would read as the working folder.
+function wholeNames(word) {
+    const names = [word, ...word.split(/[=:]/).slice(1)].flatMap((n) => n[0] === "@" ? [n, n.slice(1)] : n);
+    return /\s/.test(word) ? names : names.map((n) => n.replace(ENV_CODE, "x")).filter(slashes);
+}
+
 function deniedCommand(command, cwd, denied) {
     // read once more with $HOME written as ~, which cd and the word split can follow
     const tilded = command.replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, "~");
@@ -906,13 +918,15 @@ function deniedCommand(command, cwd, denied) {
         if (!addFolders(bases, list, cwd))
             return true; // more folders than are followed: fail closed
     }
-    // Only the words the split above cannot give: those with a space, also after "name=" or "rev:".
+    // Only the words the split above cannot give.
     // Whatever stands between two quotes, however they nest: "$(cat "a b")".
     const between = command.replace(/\\+(?=["'`])/g, "").split(/["'`]/).slice(1, -1).filter((w) => w.trim() === w);
-    const spaced = [...new Set([...whole, ...between])].filter((w) => /\s/.test(w))
-        .flatMap((w) => [w, ...w.split(/[=:]/).slice(1)]).map((w) => w.replace(/^@/, ""));
+    const spaced = [...new Set([...whole, ...between])].filter((w) => CUT.test(w))
+        .flatMap(wholeNames);
     // Also with the quotes taken out: the shell joins .e"n"v into one name.
-    const braced = command.split(/[\s"'`=:;|&<>()]+/).filter((w) => w.length <= 500 && BRACE.test(w));
+    // Escaped parentheses are part of the name: app/\(auth\)/{a,b}.tsx
+    const grouped = whole.filter((w) => /[()]/.test(w) && !/[\s"']/.test(w)).map((w) => w.replace(ENV_CODE, "x"));
+    const braced = [...command.split(/[\s"'`=:;|&<>()]+/), ...grouped].filter((w) => w.length <= 500 && BRACE.test(w));
     const pieces = new Set([...words, ...split(command.replace(/["']/g, "")), ...braced]);
     if (pieces.size + spaced.length > MAX_PIECES)
         return true; // too much to inspect: fail closed
@@ -948,9 +962,9 @@ function deniedRun(value, cwd, denied) {
         return false;
     if (Array.isArray(value)) {
         const argv = value.filter((v) => typeof v === "string"); // objects are walked
-        // an argument with a space is one name, which the joined text would cut apart
-        return argv.some((v) => /\s/.test(v) && oneGlobDenies(slashes(v), cwd, denied)) || deniedCommand(argv.join(" "), cwd, denied)
-            || deniedCommand(argv.map((v) => /\s/.test(v) ? `'${v.replace(/'/g, "'\\''")}'` : v).join(" "), cwd, denied);
+        // an argument is one name, which the joined text can cut apart
+        return argv.filter((v) => CUT.test(v)).flatMap(wholeNames).some((n) => oneGlobDenies(slashes(n), cwd, denied)) || deniedCommand(argv.join(" "), cwd, denied)
+            || deniedCommand(argv.map((v) => CUT.test(v) ? `'${v.replace(/'/g, "'\\''")}'` : v).join(" "), cwd, denied);
     }
     return typeof value !== "string" || deniedCommand(value, cwd, denied);
 }

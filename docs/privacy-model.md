@@ -53,7 +53,6 @@ Case is ignored on macOS and Windows (and everywhere by `trace`). A linked home 
 - a folder named without `/**` (`~/private`): that names the folder, not the files in it. In a `/` or `~/` pattern a trailing `/` covers them; in any other pattern a trailing `/` matches no file
 - `[abc]` and `{a,b}`: read as written. Apart from `*` and `**`, only `?` is special: it is any one character except `/`, or itself (in a pattern not starting `/` or `~/` it can also make the character before it optional, which only denies more)
 - spaces at the start or end of a pattern are not trimmed: they are part of it
-- in `trace`, a quoted path with parentheses in a shell command, such as `cat 'app/(auth)/page.tsx'`, is cut at the parentheses: it can miss a rule that names the file, and `app/**` too. A rule that names the folder above them itself (`**/app`) covers it
 - on Windows, a pattern written as a full path without the drive letter and first `/` (`Users/you/.claude/projects/**`) covers files inside `~/.claude` for `trace` but not for the watcher: write it with the leading `/`, or with `~/`
 
 A `/` or `~/` pattern does not widen what may be read: files outside `~/.claude` stay unread by the watcher whatever the list says.
@@ -128,7 +127,8 @@ Secrets are scrubbed with `scrubSecrets` plus stricter rules for `trace`. Scrubb
 - a file name built from a variable, an escape such as `\x20`, or a wildcard in the middle (`cat private*notes.txt`), when only your own rule covers it
 - `rg --heading` output without line numbers, and headings or `rg --json` output for a name with a space, such as `my prod.env`
 - a renamed or linked copy of a denied file, or a script that prints secrets without naming a file
-- when only your own rule covers the file: a path over 1,024 characters (only its end is checked), your home folder written `~yourname` or reached by a bare `cd`, a folder reached by `cd` with an option other than `--` (`cd -P folder`), and on Windows Git Bash (`/c/Users/...`) or `\\?\` paths
+- in `trace`, when only your own rule covers the file: a name with parentheses in a shell command that is not quoted (a heredoc list, a patch), is escaped or partly quoted inside nested quotes or after an unpaired apostrophe, or has more text after it in the same word (`f=@app/(auth)/page.tsx;type=text/plain`)
+- when only your own rule covers the file: a path over 1,024 characters (only its end is checked), your home folder written `~yourname` or reached by a bare `cd`, a folder reached by `cd` with an option other than `--` (`cd -P folder`), a folder with `[` in its name given to `cd`, `pushd` or `-C` (`cd 'app/[id]' && cat page.tsx`), and on Windows Git Bash (`/c/Users/...`) or `\\?\` paths
 - a secret split by `__` or `:` inside a tool or skill name, where the name is part of longer text such as a prompt or the `skill` input of a tool other than Skill; names shown as names (also hook names, `<command-name>` tags, types, and denial kinds and API error values that hold `__` or `:`) are checked piece by piece, and joined runs of pieces for recognisable token shapes, and withheld. After 1,000,000 characters of names in one session, which no real session has, names not seen before are withheld unchecked
 - the body text of an unknown block, which still shows its type
 - a fixed-length `AIza` key that holds `__` itself and is also split by another `__` inside a tool or skill name
