@@ -6,7 +6,7 @@ const utils = require("../utils.js");
 
 class TraceError extends Error {}
 // Built when needed: the command in it is known only once the data folder is.
-const usage = () => utils.usage("trace <session-id | path> [--port N]");
+const usage = () => utils.usage("trace <session-id | path> [<other session>] [--port N]");
 
 // A log that changed this recently belongs to an agent that may still be running.
 const RUNNING_MS = 5 * 60 * 1000;
@@ -43,6 +43,13 @@ function matchesById(id, projectsRoot) {
 // log is asked for again by the real path.
 const GIVEN = new Map();
 
+// Below projects/<folder>/<session>/subagents are the logs of its agents. One read as a session would pass by the
+// exclusions of that session. Compared without case, for a disk that ignores it.
+function isAgentLog(file, projectsRoot) {
+    const parts = path.relative(projectsRoot, file).split(path.sep);
+    return parts.length > 3 && parts[2].toLowerCase() === "subagents";
+}
+
 // Resolve a session ID (8+ characters) or a path to one readable log inside projectsRoot. No message quotes a folder
 // or file name; a session ID is hex, so quoting the one asked for is safe.
 function findSession(arg, projectsRoot) {
@@ -60,6 +67,9 @@ function findSession(arg, projectsRoot) {
     const real = confinePath(candidate, [projectsRoot]);
     if (!real || !real.endsWith(".jsonl"))
         throw new TraceError("The session must be a .jsonl file inside Claude Code's projects folder");
+    // The path given and where it leads: a link can stand on either side of the folder.
+    if (isAgentLog(candidate, path.resolve(projectsRoot)) || isAgentLog(real, fs.realpathSync(projectsRoot)))
+        throw new TraceError("A subagent's log can't be opened as a session.");
     let stat;
     try {
         stat = fs.statSync(real);
@@ -191,13 +201,14 @@ function linksIn(folder) {
 }
 
 // Above these, no log is opened: each check costs time for every link and name.
-const MAX_LINKS = 500;
-const MAX_NAMES = 8;
+const MAX_LINKS = 2000;
+const MAX_NAMES = 64;
 
 // The links in projects/ and in each of its folders, linked ones too, with what each leads to; `name` is relative to
 // projects/, or null when it isn't UTF-8 and no rule can be asked about it. A link is another name for a log, and a
-// lookup by ID never sees it. A link to projects/ or above it is not listed: what is there is a name already.
-// shortcut: links deeper than projects/<folder>/<name> are not looked for; walk the tree if Claude Code makes them.
+// lookup by ID never sees it. A link to projects/ or above it is not listed: it would list the same folders again.
+// shortcut: links deeper than projects/<folder>/<name>, and names below a link to projects/ or above it, are not
+// looked for; walk the tree if Claude Code makes them.
 function linksBelow(projectsRoot) {
     const above = upFrom(fs.realpathSync(projectsRoot));
     const links = [];

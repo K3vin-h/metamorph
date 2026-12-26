@@ -700,13 +700,15 @@ test("silent options of npm and make keep a command a known check", () => {
 
 test("a long row of silent options is judged at once", () => {
     const flags = " -s".repeat(3300);
-    const started = process.hrtime.bigint();
+    // Processor time, so that a busy machine does not count against the code.
+    const started = process.cpuUsage();
     for (let i = 0; i < 10; i++) {
         for (const command of ["npm", "pnpm", "make", "make build"])
             checksOf(`${command}${flags} x`);
     }
     // 40 commands: seconds when two repeated groups stand side by side, about 0.2 s otherwise.
-    assert.ok(process.hrtime.bigint() - started < 1_500_000_000n);
+    const { user, system } = process.cpuUsage(started);
+    assert.ok(user + system < 1_500_000, `${(user + system) / 1000} ms of processor time`);
 });
 
 test("silent options before run keep a command of any package manager a known check", () => {
@@ -969,6 +971,7 @@ test("a link added to folders already listed is still judged", { timeout: 30000 
 test("a project folder that can't be listed does not close other sessions", () => world(async (w) => {
     oneSession(w);
     fs.mkdirSync(path.join(w.projects, "-locked"), { mode: 0 });
+    w.settings(ANY_RULE);
     try {
         assert.strictEqual((await given(w, ID)).overview.hidden, 0);
     }
@@ -1032,25 +1035,74 @@ test("links to projects/ or above are not listed, and still name the log", () =>
     for (let i = 0; i < 6; i++)
         link(w, ".", `-self${i}`);
     link(w, "..", "-up");
+    w.settings(ANY_RULE);
     assert.ok(await listings(w, () => given(w, ID)) <= 3);
     w.settings({ permissions: { deny: ["Read(~/.claude/projects/-self3/**)"] } });
     await assert.rejects(given(w, ID), { reason: "blocked" });
 }));
 
+// A rule that names no link: it only makes the links be looked at.
+const ANY_RULE = { permissions: { deny: [SECRET] } };
+
 test("a log with more link names than the cap, or projects/ with too many links, is not opened", () => world(async (w) => {
     oneSession(w);
-    for (let i = 0; i < 8; i++)
+    w.settings(ANY_RULE);
+    for (let i = 0; i < 64; i++)
         link(w, "-repo", `-l${i}`);
     await given(w, ID);
     link(w, "-repo", "-one-more");
     await assert.rejects(given(w, ID), { reason: "blocked" });
-    for (let i = 0; i < 8; i++)
+    for (let i = 0; i < 64; i++)
         fs.rmSync(path.join(w.projects, `-l${i}`));
     fs.mkdirSync(w.at("empty"));
-    for (let i = 0; i < 499; i++)
+    for (let i = 0; i < 1999; i++)
         link(w, w.at("empty"), `-e${i}`);
     await given(w, ID);
-    link(w, w.at("empty"), "-e499");
+    link(w, w.at("empty"), "-e1999");
+    await assert.rejects(given(w, ID), { reason: "blocked" });
+}));
+
+// More than every cap, and a folder that can be entered but not listed.
+const unknowable = (w) => {
+    for (let i = 0; i < 65; i++)
+        link(w, "-repo", `-l${i}`);
+    for (let i = 0; i < 2001; i++)
+        link(w, "-gone", `-d${i}`);
+    fs.mkdirSync(path.join(w.projects, "-shut"), { mode: 0o300 });
+};
+
+for (const [what, settings] of [["no rules", null], ["only rules about edits",
+    { permissions: { deny: ["Edit(~/secret/**)"], allow: ["Read(~/secret/**)"] } }]]) {
+    test(`with ${what}, links are not looked at and refuse nothing`, () => world(async (w) => {
+        oneSession(w);
+        unknowable(w);
+        if (settings)
+            w.settings(settings);
+        try {
+            // Once, to find the session by its ID.
+            assert.strictEqual(await listings(w, async () => {
+                const kept = await given(w, ID);
+                assert.strictEqual(stillAllowed(kept), "same");
+            }), 1);
+        }
+        finally {
+            fs.chmodSync(path.join(w.projects, "-shut"), 0o700);
+        }
+    }));
+}
+
+test("with no rules but a session folder that is gone, the links are still looked at", () => world(async (w) => {
+    oneSession(w);
+    for (let i = 0; i < 2001; i++)
+        link(w, "-gone", `-d${i}`);
+    fs.rmSync(w.at("repo"), { recursive: true });
+    await assert.rejects(given(w, ID), { reason: "blocked" });
+}));
+
+test("an ask rule about reading makes the links be looked at", () => world(async (w) => {
+    oneSession(w);
+    link(w, "-repo", "-secret-client");
+    w.settings({ permissions: { ask: [SECRET] } });
     await assert.rejects(given(w, ID), { reason: "blocked" });
 }));
 
@@ -1086,6 +1138,7 @@ for (const [what, make] of [
         world(async (w) => {
             oneSession(w);
             make(w);
+            w.settings(ANY_RULE);
             await assert.rejects(given(w, ID), { reason: "blocked" });
         }));
 }
@@ -1093,6 +1146,7 @@ for (const [what, make] of [
 test("a name that is not UTF-8 and leads elsewhere closes nothing", { skip: process.platform === "darwin" }, () =>
     world(async (w) => {
         oneSession(w);
+        w.settings(ANY_RULE);
         fs.mkdirSync(w.at("empty"));
         fs.symlinkSync(w.at("empty"), odd(w.projects, "-elsewhere"));
         fs.mkdirSync(odd(w.projects, "-folder"));
@@ -1139,6 +1193,7 @@ test("one build looks at the links once, and each check before an answer looks a
     oneSession(w);
     // Each look follows it once; a listing may be kept, so listings say nothing.
     link(w, "..", "-up");
+    w.settings(ANY_RULE);
     const up = path.join(w.projects, "-up");
     const looks = async (run) => {
         const real = fs.statSync;
@@ -1163,7 +1218,8 @@ test("one build looks at the links once, and each check before an answer looks a
 
 test("links that lead nowhere count towards the cap", () => world(async (w) => {
     oneSession(w);
-    for (let i = 0; i < 501; i++)
+    w.settings(ANY_RULE);
+    for (let i = 0; i < 2001; i++)
         link(w, "-gone", `-d${i}`);
     await assert.rejects(given(w, ID), { reason: "blocked" });
 }));

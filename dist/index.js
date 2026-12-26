@@ -137,7 +137,7 @@ async function runRollbackRun(runId) {
 const USAGE = `${utils_js_1.usage("<command>")}
 
 Commands:
-  trace <session-id | path> [--port N]
+  trace <session-id | path> [<other session>] [--port N]
   improve-list
   improve-review <id>
   improve-approve <id>
