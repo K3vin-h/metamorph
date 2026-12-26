@@ -7,55 +7,16 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { spawnSync } = require("child_process");
-const { buildFacts, buildFactsTrace, checkFacts, FactsError } = require("../dist/trace/facts.js");
+const { buildFacts, buildFactsTrace, buildSnapshot, checkFacts, FactsError } = require("../dist/trace/facts.js");
 const { checksOf } = require("../dist/trace/factsLog.js");
 const { REASONS } = require("../dist/trace/factsCheck.js");
 const { sessionFolders } = require("../dist/trace/findSession.js");
-const { buildSteps } = require("../dist/trace/steps.js");
-const { run: draw } = require("../dist/chip/draw.js");
-const PANE_PROGRAM = path.join(__dirname, "..", "dist", "chip", "session.js");
 const f = require("./_traceFixture.js");
+
+const { world } = f;
 
 const ID = f.SESSION_ID;
 const LATER = () => Date.now() + 1e9;
-
-async function world(run) {
-    const top = mkTemp("mm-facts-");
-    const at = (...names) => path.join(top, ...names);
-    for (const dir of ["home/.claude/projects/-repo", "repo/.git/HEAD", "repo/src", "data", "plugin", "managed"])
-        fs.mkdirSync(at(dir), { recursive: true });
-    const env = { HOME: at("home"), CLAUDE_CONFIG_DIR: at("home/.claude"), CLAUDE_PLUGIN_DATA: at("data") };
-    const before = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
-    Object.assign(process.env, env);
-    const w = {
-        at, env,
-        projects: at("home/.claude/projects"),
-        options: { dataRoot: at("data"), pluginRoot: at("plugin"), env, home: at("home"), root: at("home/.claude"),
-            managedDir: at("managed"), profileDirs: [], windowsDir: at("windows") },
-        write(file, value) {
-            fs.mkdirSync(path.dirname(file), { recursive: true });
-            fs.writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value));
-            return file;
-        },
-        log: (file, rows) => w.write(file, rows.map((r) => typeof r === "string" ? r : JSON.stringify(r)).join("\n") + "\n"),
-        main: at("home/.claude/projects/-repo", `${ID}.jsonl`),
-        agent: (raw, ext = "jsonl") => at("home/.claude/projects/-repo", ID, "subagents", `agent-${raw}.${ext}`),
-        build: (more) => buildFacts(w.main, w.projects, { ...w.options, ...more }),
-        trace: (more) => buildFactsTrace(w.main, w.projects, { ...w.options, ...more }),
-    };
-    try {
-        return await run(w);
-    }
-    finally {
-        for (const [key, value] of Object.entries(before)) {
-            if (value === undefined)
-                delete process.env[key];
-            else
-                process.env[key] = value;
-        }
-        rmTemp(top);
-    }
-}
 
 const usage = (input, cacheRead, cacheWrite, output) => ({ input_tokens: input, cache_read_input_tokens: cacheRead,
     cache_creation_input_tokens: cacheWrite, output_tokens: output });
@@ -93,7 +54,9 @@ const agentRows = (repo, ...calls) => [f.user("Look around", { isSidechain: true
     ...calls.flatMap(([id, name, input]) => [
         f.assistant([f.toolUse(id, name, input)], { requestRef: `q${id}`, usage: usage(3, 30, 0, 4), isSidechain: true,
             cwd: repo }),
-        f.toolResult(id, "ok", { isSidechain: true, cwd: repo })])];
+        f.toolResult(id, "ok", { isSidechain: true, cwd: repo })])]
+    // After main's rows, as an agent that main started would be.
+    .map((row, i) => ({ ...row, timestamp: `2026-12-20T10:00:${20 + i}.000Z` }));
 
 const metaOf = (fields) => ({ agentType: "Explore", spawnDepth: 1, finished: true,
     model: "claude-haiku-4-5-20251001", ...fields });
@@ -115,74 +78,56 @@ function handSession(w) {
 test("counts a hand-made session", () => world(async (w) => {
     handSession(w);
     const overview = await w.build({ now: LATER() });
-    assert.strictEqual(overview.version, 1);
+    assert.strictEqual(overview.version, 2);
     assert.strictEqual(overview.factsOnly, true);
-    assert.deepStrictEqual(overview.session, { id: ID, title: null, goal: null, running: false });
+    assert.deepStrictEqual(overview.session, { id: ID, running: false });
     const [main, a, b, c] = overview.agents;
-    assert.deepStrictEqual(overview.agents.map((x) => [x.id, x.parentId, x.depth, x.linkLabel, x.status, x.type]), [
-        ["main", null, 0, "logged", "unknown", null],
-        ["agent 1", "main", 1, "logged", "finished", "Explore"],
-        ["agent 2", "agent 1", 2, "logged", "stopped", null],
-        ["agent 3", null, null, "unknown", "unknown", "Explore"]]);
+    assert.deepStrictEqual(overview.agents.map((x) => [x.id, x.parentId, x.depth, x.status, x.agentType, x.name]), [
+        ["main", null, 0, "unknown", null, "main"],
+        ["agent-1", "main", 1, "finished", "Explore", "Explore 1"],
+        ["agent-2", "agent-1", 2, "stopped", null, "custom agent"],
+        ["agent-3", null, null, "unknown", "Explore", "Explore 2"]]);
+    // A result makes no step.
     assert.strictEqual(main.steps, 12);
     assert.strictEqual(main.requests, 3);
     assert.deepStrictEqual(main.tokens, { input: 13, cacheRead: 600, cacheWrite: 9, output: 36 });
-    assert.deepStrictEqual(main.context, { totalTokens: 306 });
-    assert.deepStrictEqual(main.tools, [
-        { name: "Read", calls: 1, errors: 0, denials: 0 },
-        { name: "Bash", calls: 3, errors: 1, denials: 1 },
-        { name: "Edit", calls: 1, errors: 0, denials: 0 },
-        { name: "Agent", calls: 1, errors: 0, denials: 0 },
-        { name: "MCP tools", calls: 1, errors: 0, denials: 0 }]);
-    assert.deepStrictEqual(main.errors, [{ n: 4, title: "Bash failed" }, { n: 11, title: "API error" }]);
-    assert.deepStrictEqual(main.checks, [{ n: 3, kind: "test", ok: false }, { n: 8, kind: "lint", ok: true }]);
-    assert.deepStrictEqual(main.files, [{ path: "file 1", action: "read", label: "logged" },
-        { path: "file 1", action: "edited", label: "logged" }]);
-    assert.deepStrictEqual(a.files, [{ path: "file 2", action: "read", label: "logged" },
-        { path: "file 1", action: "read", label: "logged" }]);
+    assert.deepStrictEqual([main.context, main.contexts], [306, [115, 201, 306]]);
+    assert.deepStrictEqual(main.tools.map((t) => [t.tool, t.calls, t.failed, t.denied]).sort(), [["Agent", 1, 0, 0],
+        ["Bash", 3, 1, 1], ["Edit", 1, 0, 0], ["MCP tools", 1, 0, 0], ["Read", 1, 0, 0]]);
+    assert.deepStrictEqual(main.errors.map((e) => [e.n, e.tool]), [[5, "Bash"], [12, null]]);
+    assert.deepStrictEqual(main.checks.map((c) => [c.n, c.kind, c.same, c.ok]), [[5, "test", 1, false],
+        [9, "lint", 2, true]]);
+    assert.deepStrictEqual(main.files, [{ file: 1, read: 1, edited: 1, first: 3, label: "logged" }]);
+    assert.deepStrictEqual(a.files.map((x) => [x.file, x.read, x.edited]), [[1, 1, 0], [2, 1, 0]]);
     assert.strictEqual(a.model, "claude-haiku-4-5");
     assert.strictEqual(main.model, null);
-    assert.strictEqual(main.startedAt, "2026-12-20T10:00:00.000Z");
-    assert.strictEqual(main.endedAt, "2026-12-20T10:00:16.000Z");
-    assert.strictEqual(main.durationMs, 16000);
+    assert.strictEqual(overview.startedAt, "2026-12-20T10:00:00.000Z");
+    assert.strictEqual(main.time.work + main.time.waitingForYou + main.time.waitingForAgents + main.time.unknown, 16000);
     assert.deepStrictEqual([b.requests, c.requests, c.tokens, c.context], [1, 0, null, null]);
-    assert.deepStrictEqual([main.goal, main.report, main.commits, overview.conflicts, overview.claims],
-        [null, null, [], [], []]);
-    assert.strictEqual(checkFacts(overview), overview);
 }));
 
-test("skills are counted, never named", () => world(async (w) => {
+test("skills that are not yours are counted, never named", () => world(async (w) => {
     const body = (name) => `Base directory for this skill: /skills/${name}\n\ntext`;
     w.log(w.main, [f.assistant([f.toolUse("s1", "Skill", { skill: "plugin:one" })]), f.toolResult("s1", "ok"),
         f.user(body("one")), f.user(body("two")),
         f.assistant([f.toolUse("s2", "Skill", { skill: "three" })]), f.toolResult("s2", "no", { isError: true })]);
     const [main] = (await w.build()).agents;
-    assert.deepStrictEqual(main.skills, ["name not shown", "name not shown"]);
+    // The plugin's skill is not the one its folder alone names; every use counts.
+    assert.deepStrictEqual(main.skills.map((x) => [x.skill, x.uses]), Array(4).fill(["name not shown", 1]));
 }));
 
-test("a running session has no end", () => world(async (w) => {
+test("a running session is said to run", () => world(async (w) => {
     handSession(w);
     const overview = await w.build();
-    assert.strictEqual(overview.session.running, true);
-    assert.deepStrictEqual([overview.agents[0].endedAt, overview.agents[0].durationMs], [null, null]);
+    assert.deepStrictEqual([overview.session.running, overview.agents[0].status], [true, "running"]);
 }));
 
-test("the step list numbers the steps as the text trace does", () => world(async (w) => {
-    const repo = w.at("repo");
-    const extra = [f.summaryBoundary(10, 5), f.user("summary", { isCompactSummary: true }),
-        f.user("[Request interrupted by user]"), f.user("notice", { origin: { kind: "task-notification" } }),
-        f.user("meta only", { isMeta: true }), f.user("Base directory for this skill: /s/x\n\nbody"),
-        f.attachment({ type: "queued_command", prompt: "next", origin: { kind: "human" } }),
-        f.user("sidechain", { isSidechain: true })];
-    const rows = [...handRows(repo), ...extra];
-    w.log(w.main, rows);
-    const trace = await w.trace();
-    const shape = (s) => [s.n, s.type];
-    assert.deepStrictEqual(trace.steps.map(shape), buildSteps(rows).steps.map(shape));
-    assert.deepStrictEqual(trace.steps[3], { n: 3, type: "tool", time: "2026-12-20T10:00:04.000Z", tool: "Bash",
-        failed: true });
-    assert.deepStrictEqual(trace.steps.filter((s) => s.failed).map((s) => s.n), [3, 4, 6, 7, 11]);
-    assert.deepStrictEqual(trace.session, { id: ID, running: true });
+test("main alone has a trace, and an unknown agent has none", () => world(async (w) => {
+    handSession(w);
+    const trace = await w.trace({ now: LATER() });
+    assert.deepStrictEqual([trace.agent, trace.steps.length], ["main", 12]);
+    assert.strictEqual((await w.trace({ agent: "agent-1", now: LATER() })).agent, "agent-1");
+    await assert.rejects(w.trace({ agent: "agent-9" }), { reason: "no-agent" });
 }));
 
 test("a check is ok only when the command's result says so", () => {
@@ -218,14 +163,9 @@ test("a log that can't be read in full gives unknown numbers", () => world(async
     handSession(w);
     fs.chmodSync(w.agent("aaa"), 0);
     const overview = await w.build();
-    const a = overview.agents.find((x) => x.type === "Explore" && x.parentId === "main");
-    assert.deepStrictEqual([a.access, a.steps, a.tokens, a.tools, a.files, a.checks], ["open", null, null, null, null, null]);
+    const a = overview.agents.find((x) => x.agentType === "Explore" && x.parentId === "main");
+    assert.deepStrictEqual([a.steps, a.tokens, a.tools, a.files, a.checks], [null, null, null, null, null]);
     assert.ok(overview.notices.includes("A log could not be read in full, so its numbers are unknown."));
-    // The chip draws unknown lists too.
-    let drawn = "";
-    const sink = { isTTY: false, columns: 100, write: (chunk) => (drawn += chunk) };
-    draw(["--overview", w.write(w.at("overview.json"), overview), "--agent", a.id], { stdout: sink, env: {} }, sink);
-    assert.match(drawn, /unknown/);
 }));
 
 // Every log opened while fn runs.
@@ -243,8 +183,6 @@ async function opened(w, fn) {
         fs.promises.open = real;
     }
 }
-const config = (w, value) => w.write(w.at("data", "config.jsonc"), value);
-const settings = (w, value) => w.write(w.at("home/.claude/settings.json"), value);
 const inAgents = (seen) => seen.filter((p) => p.endsWith(".jsonl") && p.includes("subagents")).map((p) => path.basename(p));
 const MAIN = path.join("-repo", `${ID}.jsonl`);
 
@@ -260,57 +198,54 @@ async function refused(w, reason, seenWanted) {
 
 test("an excluded session ID opens nothing", () => world(async (w) => {
     handSession(w);
-    config(w, { trace: { exclude: { sessions: [ID.slice(0, 8)] } } });
+    w.config({ trace: { exclude: { sessions: [ID.slice(0, 8)] } } });
     await refused(w, "excluded", []);
 }));
 
 test("an excluded project's session is read for its folders only", () => world(async (w) => {
     handSession(w);
-    config(w, { trace: { exclude: { projects: [w.at("repo")] } } });
+    w.config({ trace: { exclude: { projects: [w.at("repo")] } } });
     await refused(w, "excluded", [MAIN]);
 }));
 
 test("with reading off or unusable settings nothing is opened", () => world(async (w) => {
     handSession(w);
-    config(w, { read: { transcripts: false } });
+    w.config({ read: { transcripts: false } });
     await refused(w, "settings", []);
-    config(w, "{");
+    w.config("{");
     await refused(w, "settings", []);
     fs.rmSync(w.at("data", "config.jsonc"));
-    settings(w, "{");
+    w.settings("{");
     await refused(w, "blocked", []);
-    settings(w, { permissions: { deny: [`Read(/${w.main})`] } });
+    w.settings({ permissions: { deny: [`Read(/${w.main})`] } });
     await refused(w, "blocked", []);
 }));
 
 test("an excluded agent, its children and unplaced agents are never opened", () => world(async (w) => {
     handSession(w);
-    config(w, { trace: { exclude: { agents: ["agent-aaa"] } } });
+    w.config({ trace: { exclude: { agents: ["agent-aaa"] } } });
     const { result, seen } = await opened(w, () => w.build());
     // ccc has a type but no parent that can be found.
     assert.deepStrictEqual(inAgents(seen), []);
-    assert.deepStrictEqual(result.agents.map((a) => [a.id, a.parentId, a.access, a.type, a.status, a.steps]), [
-        ["main", null, "open", null, "running", 12],
-        ["agent 1", "main", "excluded", null, null, null],
-        ["agent 2", "agent 1", "excluded", null, null, null],
-        ["agent 3", null, "excluded", null, null, null]]);
+    assert.deepStrictEqual([result.hidden, result.agents.map((a) => [a.id, a.steps])], [3, [["main", 12]]]);
 }));
 
 test("excluding a type leaves the other agents open", () => world(async (w) => {
     handSession(w);
     w.write(w.agent("aaa", "meta.json"), metaOf({ agentType: "general-purpose", toolUseId: "c6" }));
-    config(w, { trace: { exclude: { agents: ["my-own-agent"] } } });
+    w.config({ trace: { exclude: { agents: ["my-own-agent"] } } });
     const { seen } = await opened(w, () => w.build());
     assert.deepStrictEqual(inAgents(seen), ["agent-aaa.jsonl"]);
 }));
 
 test("a denied log is not opened", () => world(async (w) => {
     handSession(w);
-    settings(w, { permissions: { deny: [`Read(/${w.agent("aaa")})`] } });
+    w.settings({ permissions: { deny: [`Read(/${w.agent("aaa")})`] } });
     const { result, seen } = await opened(w, () => w.build());
     assert.ok(!inAgents(seen).includes("agent-aaa.jsonl"));
-    const row = result.agents[1];
-    assert.deepStrictEqual([row.access, row.type, row.steps, row.tools], ["denied", null, null, []]);
+    assert.strictEqual(result.hidden, 1);
+    // Its child is shown, without a parent.
+    assert.deepStrictEqual(result.agents.map((a) => [a.parentId, a.depth]), [[null, 0], [null, null], [null, null]]);
 }));
 
 test("a session outside the projects folder is refused", () => world(async (w) => {
@@ -344,51 +279,72 @@ function attackSession(w, s, digits) {
     const bad = () => ({ input_tokens: digits(), cache_read_input_tokens: digits(), cache_creation_input_tokens: digits(),
         output_tokens: digits(), [s()]: s() });
     const assistant = (content, extra = {}) => ({ type: "assistant", ...stamp(), requestRef: s(), requestId: s(),
-        message: { id: s(), role: s(), model: `claude-${s()}-4`, usage: bad(), content }, ...extra });
+        message: { id: s(), role: s(), model: `claude-${s()}-4`, stop_reason: s(), usage: bad(), content }, ...extra });
     const call = (id, name, input) => assistant([{ type: "tool_use", id, name, input, [s()]: s() }]);
-    const result = (id, extra = {}, isError = false) => ({ type: "user", ...stamp(), ...extra,
-        toolUseResult: { agentId: s(), [s()]: s() },
+    const answer = () => ({ agentId: s(), type: s(), content: `${s()}\n${s()}`, structuredPatch: [{ lines: [`+${s()}`] }],
+        file: { numLines: s(), filePath: s() }, backgroundTaskId: s(), [s()]: s() });
+    const result = (id, extra = {}, isError = false) => ({ type: "user", ...stamp(),
+        toolUseResult: { ...answer(), backgroundTaskId: undefined }, ...extra,
         message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: s(), is_error: isError }] } });
     const pair = (name, input, extra, isError) => {
         const id = s();
         return [call(id, name, input), result(id, extra, isError)];
     };
+    const body = (folder) => ({ type: "user", ...stamp(), message: { content: `Base directory for this skill: ${folder}\n${s()}` } });
     const rows = (damaged) => [
+        // The first folder is a real one, so that names may be read.
+        { ...f.user(s()), cwd: repo, timestamp: "2026-12-20T09:59:59.000Z" },
         { type: "user", ...stamp(), promptSource: "typed", origin: { kind: "human" }, message: { role: s(), content: s() } },
         ...pair(s(), { [s()]: s() }),
         ...pair(`mcp__${s()}__${s()}`, { [s()]: s() }, {}, true),
-        ...pair("Read", { file_path: `/${s()}/${s()}` }),
+        ...pair("Read", { file_path: `/${s()}/${s()}` }, { toolUseResult: answer() }),
+        ...pair("Write", { file_path: s(), content: s() }),
         ...pair("Bash", { command: `npm test ${s()}`, description: s() }),
+        ...pair("Bash", { command: `${s()} --${s()} ${s()}` }),
         ...pair("Bash", { command: `cat ${s()} && ${s()} run build` }),
         ...pair("Skill", { skill: `${s()}:${s()}` }),
-        ...pair("Agent", { prompt: s(), subagent_type: s() }),
+        ...pair("Skill", { skill: s() }),
+        ...pair("Skill", { skill: "shown-plugin:shown-skill", args: s() }),
+        ...pair("Agent", { prompt: s(), subagent_type: s(), name: s() }),
         ...pair("Edit", { file_path: s() }, { toolDenialKind: s() }),
         assistant([{ type: "text", text: s() }]),
         assistant([{ type: s(), text: s() }], { isApiErrorMessage: true, apiErrorType: s(), error: s() }),
         { type: "system", subtype: "compact_boundary", ...stamp(), compactMetadata: { preTokens: digits() } },
         { type: "attachment", ...stamp(), attachment: { type: "queued_command", prompt: s(), origin: { kind: s() } } },
-        { type: "user", ...stamp(), message: { content: `Base directory for this skill: /${s()}/${s()}\n${s()}` } },
+        body(`/${s()}/${s()}`),
+        body(`/${s()}/plugins/cache/${s()}/${s()}/${s()}/skills/${s()}`),
         { type: "ai-title", aiTitle: s() },
         { type: s(), [s()]: s() },
         // The only rows with a usable folder and time.
         { ...f.user(s()), cwd: repo, timestamp: "2026-12-20T10:00:00.000Z" },
+        { ...f.assistant([f.toolUse(s(), "Bash", { command: `npm run ${s()}` })], { usage: usage(1, 2, 3, 4) }), cwd: repo,
+            timestamp: "2026-12-20T10:00:09.000Z" },
         ...(damaged ? [`{"type":"user","${s()}":`, s(), `"${s()}"`] : []),
     ];
     w.log(main, rows(false));
     const dir = path.join(main.slice(0, -".jsonl".length), "subagents");
-    for (const meta of [
-        { agentType: s(), description: s(), toolUseId: s(), parentAgentId: s(), model: s(), [s()]: s() },
-        { agentType: "Explore", description: s(), model: `claude-opus-${s()}`, parentAgentId: "main", spawnDepth: digits() },
-        { agentType: "Plan", model: `claude-sonnet-4-${digits(8)}`, parentAgentId: "main" }]) {
+    const agent = (folder, meta, damaged) => {
         const raw = s();
-        // The last agent's log is whole, so that its numbers leave too.
-        w.log(path.join(dir, `agent-${raw}.jsonl`), rows(meta.agentType !== "Plan"));
-        w.write(path.join(dir, `agent-${raw}.meta.json`), meta);
-    }
+        w.log(path.join(folder, `agent-${raw}.jsonl`), rows(damaged));
+        w.write(path.join(folder, `agent-${raw}.meta.json`), meta);
+    };
+    const texts = () => ({ description: s(), toolUseId: s(), parentAgentId: s(), model: s(), name: s(), [s()]: s() });
+    agent(dir, { ...texts(), agentType: s() }, true);
+    agent(dir, { ...texts(), agentType: "Explore", model: `claude-opus-${s()}`, parentAgentId: "main", spawnDepth: digits() }, true);
+    // The logs of these are whole, so that their numbers leave too.
+    agent(dir, { agentType: "Plan", model: `claude-sonnet-4-${digits(8)}`, parentAgentId: "main" });
+    agent(dir, { ...texts(), agentType: "shown-agent", parentAgentId: "main" });
+    agent(path.join(dir, "workflows", s()), { ...texts(), parentAgentId: undefined, agentType: s() });
+    agent(path.join(dir, s()), texts());
     w.log(path.join(dir, `agent-${s()}.jsonl`), [s()]);
     w.write(path.join(dir, `agent-${s()}.meta.json`), s());
     w.log(path.join(dir, `agent-${s()} ${s()}.jsonl`), []);
     w.write(path.join(dir, s()), s());
+    // Names that are on the disk may be shown; files that are not names may not.
+    for (const file of ["agents/shown-agent.md", "skills/shown-skill/SKILL.md", `agents/${s()}.txt`, `agents/${s()}.md`,
+        `skills/${s()}`])
+        w.write(w.at("home/.claude", file), s());
+    w.write(w.at("home/.claude/plugins/cache", s(), "shown-plugin", s(), "skills/shown-skill/SKILL.md"), s());
     return main;
 }
 
@@ -403,28 +359,26 @@ function assertClean(text, planted, what) {
 test("attack: no output holds any 6 characters of a planted secret", () => world(async (w) => {
     const { planted, next, digits } = secrets();
     const main = attackSession(w, next, digits);
-    const overview = await buildFacts(main, w.projects, w.options);
-    const trace = await buildFactsTrace(main, w.projects, w.options);
+    // A fixed time and revision: numbers that change from run to run could spell six digits of a secret by chance.
+    const options = { ...w.options, now: Date.parse("2026-12-20T10:00:10.000Z"), revision: 1 };
+    const snapshot = await buildSnapshot(main, w.projects, { ...options, held: null });
+    const { overview, flame, traces } = snapshot;
     // The session was really read.
-    assert.strictEqual(overview.agents.length, 5);
+    assert.strictEqual(overview.agents.length, 7);
     assert.ok(overview.agents.some((a) => a.model === "claude-sonnet-4"), "the dated model was not read");
+    assert.ok(overview.agents.some((a) => a.agentType === "shown-agent"), "the name from the disk was not used");
     assert.ok(overview.agents[0].steps > 15 && overview.agents[0].files.length > 0, "main was not read");
+    assert.ok(overview.agents[0].skills.some((x) => x.skill === "shown-plugin:shown-skill"));
     assert.deepStrictEqual([overview.session.id, overview.agents[0].tokens], ["session", null]);
-    assertClean(JSON.stringify(overview), planted, "the overview");
-    assertClean(JSON.stringify(trace), planted, "the step list");
-
-    const file = w.write(w.at("overview.json"), overview);
-    let drawn = "";
-    const sink = { isTTY: false, columns: 100, write: (chunk) => (drawn += chunk) };
-    draw(["--overview", file], { stdout: sink, env: {} }, sink);
-    assert.ok(drawn.length > 100, drawn);
-    assertClean(drawn, planted, "the drawing");
+    const held = { revision: snapshot.revision, policy: 1, overview, flame, traces };
+    assertClean(JSON.stringify(held), planted, "the snapshot");
+    assertClean(snapshot.policy, planted, "the policy");
 
     // What a failure says, and what a process that builds it prints.
     const child = `const f = require(${JSON.stringify(require.resolve("../dist/trace/facts.js"))});
         const [main, projects, options] = JSON.parse(process.argv[1]);
         f.buildFacts(main, projects, options).then((o) => console.log(JSON.stringify(o)));`;
-    const out = spawnSync(process.execPath, ["-e", child, JSON.stringify([main, w.projects, w.options])],
+    const out = spawnSync(process.execPath, ["-e", child, JSON.stringify([main, w.projects, options])],
         { encoding: "utf8", env: { ...process.env, ...w.env } });
     assert.ok(out.stdout.length > 100, out.stderr);
     assertClean(out.stdout + out.stderr, planted, "the child's output");
@@ -468,123 +422,54 @@ function* planted(tree, where = "tree") {
 test("checkFacts refuses a planted string at every place in the tree", () => world(async (w) => {
     handSession(w);
     w.log(w.agent("ddd"), agentRows(w.at("repo")));
-    config(w, { trace: { exclude: { agents: ["agent-ddd"] } } });
-    for (const tree of [await w.build({ now: LATER() }), await w.trace()]) {
+    w.config({ trace: { exclude: { agents: ["agent-ddd"] } } });
+    const snapshot = await w.snapshot({ now: LATER() });
+    for (const tree of [snapshot.overview, snapshot.flame, ...snapshot.traces]) {
         let places = 0;
         for (const place of planted(tree)) {
             places += 1;
-            assert.throws(() => checkFacts(tree), (err) => err instanceof FactsError && !err.message.includes(PLANTED), place);
+            assert.throws(() => checkFacts(tree, snapshot.names),
+                (err) => err instanceof FactsError && !err.message.includes(PLANTED), place);
         }
-        assert.ok(places > 50);
-        checkFacts(tree);
+        assert.ok(places > 20);
+        checkFacts(tree, snapshot.names);
     }
 }));
 
 test("checkFacts refuses what only looks like its words", () => {
-    const bad = [{ model: "claude-opus-4-20250101" }, { model: "claude-opus-123" }, { path: "file 1 x" },
-        { path: "/etc/passwd" }, { title: "Secret failed" }, { name: "mcp__a__b" }, { name: "constructor" },
-        { time: "2019-01-01T00:00:00.000Z" }, { time: "2026-01-01" }, { steps: -1 }, { steps: 1.5 }, { steps: NaN },
-        { steps: undefined }, { goal: "Bash" }, { commits: [null] }, { commits: {} }, { id: "agent 0" }, { id: "agent-1" },
-        { parentId: ID }, JSON.parse('{"__proto__": 1}'), { constructor: 1 }, { notices: ["1 agent file was skipped. x"] },
-        { toJSON: () => PLANTED }, { steps: new Date() }];
+    const bad = [{ model: "claude-opus-4-20250101" }, { model: "claude-opus-123" }, { file: "file 1" },
+        { path: "/etc/passwd" }, { name: "Explore 0" }, { name: "my-agent" }, { agentType: "my-agent" },
+        { skill: "my-skill" }, { tool: "mcp__a__b" }, { tool: "constructor" }, { command: "npm test" },
+        { program: "constructor" }, { startedAt: "2019-01-01T00:00:00.000Z" }, { startedAt: "2026-01-01" }, { steps: -1 },
+        { steps: 1.5 }, { steps: NaN }, { steps: undefined }, { goal: "Bash" }, { id: "agent 1" }, { agent: "agent-0" },
+        { parentId: ID }, { type: "denial" }, JSON.parse('{"__proto__": 1}'), { constructor: 1 },
+        { notices: ["1 agent file was skipped. x"] }, { toJSON: () => PLANTED }, { steps: new Date() }];
     for (const tree of bad)
         assert.throws(() => checkFacts(tree), FactsError, JSON.stringify(Object.keys(tree)));
     assert.throws(() => checkFacts("main"), FactsError);
+    const names = { agents: new Set(["my-agent"]), skills: new Set(["my-skill"]) };
+    for (const tree of [{ name: "my-agent 2" }, { name: "custom agent 3" }, { name: "custom agent" }, { name: "main" },
+        { agentType: "my-agent" }, { skill: "my-skill" }, { skill: "name not shown" }])
+        assert.strictEqual(checkFacts(tree, names), tree);
+    // A name is accepted only where names go.
+    for (const tree of [{ tool: "my-agent" }, { agentType: "my-skill" }, { skill: "my-agent" }, { "my-agent": 1 }])
+        assert.throws(() => checkFacts(tree, names), FactsError);
 });
 
-// ---------------------------------------------------------------- the pane's program
+test("cmake --build takes no option for its folder", () => {
+    assert.deepStrictEqual(checksOf("cmake --build -n").map((c) => [c.passes, c.fails]), [[false, false]]);
+    assert.deepStrictEqual(checksOf("cmake --build .").map((c) => c.passes), [true]);
+});
 
-const BLOCK_IDS = ["goal", "context", "skills", "tools", "files", "errors", "result"];
-const pane = (w, ...args) => spawnSync(process.execPath, [PANE_PROGRAM, ...args],
-    { env: { PATH: process.env.PATH, ...w.env }, encoding: "utf8", cwd: w.at() });
-const drawnFor = (w, log) => pane(w, "--json", "--log", log, "--columns", "64", "--rows", "32", "--pixels", "512x512");
-
-test("pane program: one read draws every block of the chip, from the facts", () => world(async (w) => {
-    handSession(w);
-    const out = drawnFor(w, w.main);
-    assert.strictEqual(out.status, 0, out.stderr);
-    const made = JSON.parse(out.stdout);
-    assert.deepStrictEqual(Object.keys(made.frames), BLOCK_IDS);
-    for (const frame of Object.values(made.frames)) {
-        assert.ok(frame.png.startsWith("iVBOR"));
-        assert.strictEqual(Buffer.from(frame.cells, "base64").length, 64 * 32 * 12);
-    }
-    assert.notStrictEqual(made.frames.goal.cells, made.frames.tools.cells);
-    assert.deepStrictEqual(made.labels.map((l) => l.id), BLOCK_IDS);
-    assert.strictEqual(made.labels[0].sentence, "not shown");
-    for (const { col, row, picture } of made.labels)
-        assert.ok([col, row, picture.col, picture.row].every((n) => Number.isInteger(n) && n >= 0 && n < 64));
-    assert.ok(typeof made.status === "string" && Array.isArray(made.notices));
-}));
-
-test("pane program: --show prints the facts of a session found by its ID", () => world(async (w) => {
-    handSession(w);
-    const out = pane(w, "--show", "--session", ID);
-    assert.strictEqual(out.status, 0, out.stderr);
-    assert.ok(out.stdout.startsWith("This session: facts only, no text from the log\n"), out.stdout);
-    assert.match(out.stdout, /GOAL/);
-}));
-
-test("pane program: why a session can't be shown is a reason, never an error's words", () => world(async (w) => {
-    const reason = (out) => {
-        assert.deepStrictEqual([out.status, out.stderr], [0, ""]);
-        return JSON.parse(out.stdout).reason;
-    };
-    assert.strictEqual(reason(drawnFor(w, w.main)), "no-log");
-    handSession(w);
-    assert.strictEqual(reason(drawnFor(w, w.write(w.at("elsewhere.jsonl"), "{}\n"))), "no-log");
-    config(w, { trace: { exclude: { sessions: [ID] } } });
-    assert.strictEqual(reason(drawnFor(w, w.main)), "excluded");
-    assert.strictEqual(pane(w, "--show", "--session", ID).stdout,
-        `This session: facts only, no text from the log\n${REASONS.excluded}\n`);
-    config(w, { read: { transcripts: "off" } });
-    assert.strictEqual(reason(drawnFor(w, w.main)), "settings");
-}));
-
-test("pane program: a rule of the running session closes it, here and in the terminal view after", () => world(async (w) => {
-    handSession(w);
-    const live = { rules: [{ behavior: "deny", rule: `Read(/${w.main})`, source: "session" }], directories: [] };
-    const out = spawnSync(process.execPath, [PANE_PROGRAM, "--json", "--log", w.main, "--columns", "64", "--rows", "32",
-        "--pixels", "512x512"], { env: { PATH: process.env.PATH, ...w.env }, input: JSON.stringify(live), encoding: "utf8" });
-    assert.deepStrictEqual(JSON.parse(out.stdout), { reason: "blocked" }, out.stderr);
-    assert.strictEqual(pane(w, "--show", "--session", ID).stdout,
-        `This session: facts only, no text from the log\n${REASONS.blocked}\n`);
-}));
-
-test("pane program: it gives up after its time limit", () => world(async () => {
-    const { main } = require(PANE_PROGRAM);
-    let printed = "";
-    const stdout = { write: (chunk) => (printed += chunk) };
-    // The read below never answers, so no session is needed.
-    await main(["--json", "--log", "/x.jsonl", "--columns", "64", "--rows", "32", "--pixels", "512x512"],
-        { read: () => new Promise(() => {}), limit: 5, stdout });
-    assert.deepStrictEqual(JSON.parse(printed), { reason: "slow" });
-}));
-
-test("pane program: a bad argument is refused with the usage line only", () => world(async (w) => {
-    for (const args of [[], ["--json", "--log", "relative.jsonl"], ["--show", "--session", "../x"], ["--json", "--SECRET"]]) {
-        const out = pane(w, ...args);
-        assert.strictEqual(out.status, 1, args.join(" "));
-        assert.match(out.stderr, /^usage: session\.js [^\n]*\n$/);
-        assert.strictEqual(out.stdout, "");
-    }
-}));
-
-test("attack: the pane's program passes on no 6 characters of a planted secret", () => world(async (w) => {
-    const { planted, next, digits } = secrets();
-    const main = attackSession(w, next, digits);
-    const out = drawnFor(w, main);
-    assert.strictEqual(out.status, 0, out.stderr);
-    const made = JSON.parse(out.stdout);
-    assert.ok(made.labels.find((l) => l.id === "tools").number > 0, "the session was not read");
-    // The pictures are pixels; base64 could spell six characters of a secret by chance.
-    delete made.frames;
-    assertClean(JSON.stringify(made) + out.stderr, planted, "the pane program");
-    const shown = pane(w, "--show", "--log", main);
-    assert.strictEqual(shown.status, 0, shown.stderr);
-    assert.ok(shown.stdout.length > 100);
-    assertClean(shown.stdout + shown.stderr, planted, "the terminal view");
-}));
+test("a long chain of commands is judged at once", () => {
+    const chain = "npm test && ".repeat(800);
+    const started = process.hrtime.bigint();
+    for (let i = 0; i < 20; i++)
+        checksOf(`${chain}npm test`);
+    assert.ok(process.hrtime.bigint() - started < 1_500_000_000n);
+    assert.deepStrictEqual(checksOf("npm test && npm run lint; npm run build || true").map((c) => c.passes),
+        [false, false, false]);
+});
 
 test("words inside quotes or a heredoc, and help or version calls, are no checks", () => {
     for (const command of ['git commit -m "fix: lint && npm test"', 'echo "a && npm test"', 'echo "run; npm test"',
@@ -605,7 +490,7 @@ test("a synthetic reply is a step but no request", () => world(async (w) => {
     w.log(w.main, [f.assistant([f.text("done")], { requestRef: "r1", id: "m1", usage: usage(10, 100, 5, 7) }),
         synthetic]);
     const [main] = (await w.build()).agents;
-    assert.deepStrictEqual([main.steps, main.requests, main.context], [2, 1, { totalTokens: 115 }]);
+    assert.deepStrictEqual([main.steps, main.requests, main.context], [2, 1, 115]);
 }));
 
 test("rows of one request are counted once, also when only one has its requestRef", () => world(async (w) => {
@@ -620,7 +505,7 @@ test("only an ISO time counts as a time", () => world(async (w) => {
     w.log(w.main, ["PIN-2044", "secret 2077", "code 7/4/2031 19:45"]
         .map((timestamp) => ({ ...f.prompt("a"), timestamp })));
     const [main] = (await w.build()).agents;
-    assert.deepStrictEqual([main.steps, main.startedAt], [3, null]);
+    assert.deepStrictEqual([main.steps, main.start, main.time], [3, null, null]);
 }));
 
 test("a linked subagents folder is said to be not listed", () => world(async (w) => {
@@ -648,8 +533,8 @@ test("a damaged line makes that agent's numbers unknown", () => world(async (w) 
     const overview = await w.build();
     const [main, a] = overview.agents;
     assert.strictEqual(main.steps, 12);
-    assert.deepStrictEqual([a.access, a.parentId, a.steps, a.requests, a.tools, a.errors, a.checks],
-        ["open", "main", null, null, null, null, null]);
+    assert.deepStrictEqual([a.parentId, a.steps, a.requests, a.tools, a.errors, a.checks],
+        ["main", null, null, null, null, null]);
     assert.ok(overview.notices.includes("A log could not be read in full, so its numbers are unknown."));
     fs.appendFileSync(w.main, "{broken\n");
     assert.strictEqual((await w.trace()).steps, null);
@@ -691,8 +576,8 @@ test("a tool-call row that is in the log twice is one call", () => world(async (
     const call = { ...f.assistant([f.toolUse("c1", "Bash", { command: "npm test" })]), uuid: "u1" };
     w.log(w.main, [call, call, f.toolResult("c1", "Exit code 1\n1 failing", { isError: true })]);
     const [main] = (await w.build()).agents;
-    assert.deepStrictEqual(main.tools, [{ name: "Bash", calls: 1, errors: 1, denials: 0 }]);
-    assert.deepStrictEqual([main.checks.map((c) => c.ok), main.errors.map((e) => e.title)], [[false], ["Bash failed"]]);
+    assert.deepStrictEqual(main.tools.map((t) => [t.tool, t.calls, t.failed, t.denied]), [["Bash", 1, 1, 0]]);
+    assert.deepStrictEqual([main.checks.map((c) => c.ok), main.errors.map((e) => e.tool)], [[false], ["Bash"]]);
 }));
 
 test("a damaged row before the first folder leaves that folder unknown", () => world(async (w) => {
@@ -700,20 +585,11 @@ test("a damaged row before the first folder leaves that folder unknown", () => w
     const rows = fs.readFileSync(w.main, "utf8");
     fs.writeFileSync(w.main, `{"cwd":"cut\n${JSON.stringify(f.user("a", { cwd: "/elsewhere" }))}\n${rows}`);
     assert.strictEqual((await sessionFolders(w.main))[0], undefined);
-    config(w, { trace: { exclude: { projects: [w.at("repo")] } } });
+    w.config({ trace: { exclude: { projects: [w.at("repo")] } } });
     await refused(w, "excluded", [MAIN]);
     fs.rmSync(w.at("data", "config.jsonc"));
     // Without an exclusion it opens as before; the damage only leaves main's numbers unknown.
-    assert.strictEqual((await w.build()).agents[0].access, "open");
-}));
-
-test("pane program: a named data folder without settings is said", () => world(async (w) => {
-    handSession(w);
-    const words = "No metamorph settings were found in CLAUDE_PLUGIN_DATA, so the defaults apply.";
-    assert.ok(JSON.parse(drawnFor(w, w.main).stdout).notices.includes(words));
-    assert.ok(pane(w, "--show", "--session", ID).stdout.includes(words));
-    config(w, {});
-    assert.ok(!JSON.parse(drawnFor(w, w.main).stdout).notices.includes(words));
+    assert.strictEqual((await w.build()).hidden, 0);
 }));
 
 // Known to name a check, but in a form that may not have run it: neither passed nor failed.
@@ -780,7 +656,7 @@ test("a failed result that is in the log twice is one error", () => world(async 
     const orphan = f.toolResult("none", "Exit code 1", { isError: true });
     w.log(w.main, [f.assistant([f.toolUse("a", "Bash", { command: "ls" })]), result, result, orphan, orphan]);
     const [main] = (await w.build()).agents;
-    assert.strictEqual(main.errors.length, 2);
+    assert.strictEqual(main.errors.length, 1);
 }));
 
 test("a row before the first folder that may have named one leaves it unknown", () => world(async (w) => {
@@ -800,8 +676,9 @@ test("a row before the first folder that may have named one leaves it unknown", 
 test("a shown agent name can't be a logged ID, so excluding it closes nothing", () => world(async (w) => {
     handSession(w);
     const access = async (name) => {
-        config(w, { trace: { exclude: { agents: [name] } } });
-        return (await w.build()).agents.slice(1).map((a) => [a.id, a.access]);
+        w.config({ trace: { exclude: { agents: [name] } } });
+        const { hidden, agents } = await w.build();
+        return [hidden, agents.map((a) => a.id)];
     };
     // As for a name no agent has: only the one of an unknown type is closed.
     assert.deepStrictEqual(await access("agent 1"), await access("no-such-agent"));
@@ -810,21 +687,6 @@ test("a shown agent name can't be a logged ID, so excluding it closes nothing", 
 test("a damaged last line that is complete is excused only while the log is recent", () => world(async (w) => {
     w.log(w.main, [f.prompt("a"), "{broken"]);
     assert.strictEqual((await w.build()).agents[0].steps, null);
-}));
-
-test("a followed session's agents keep their numbers when one is added", () => world(async (w) => {
-    handSession(w);
-    const agentNumbers = new Map();
-    const named = async () => (await w.build({ agentNumbers })).agents.map((a) => [a.id, a.parentId, a.steps]);
-    const before = await named();
-    // Listed right after its parent, ahead of agents that were there first.
-    w.log(w.agent("abc"), agentRows(w.at("repo")));
-    w.write(w.agent("abc", "meta.json"), metaOf({ parentAgentId: "aaa" }));
-    const after = await named();
-    assert.strictEqual(after.length, before.length + 1);
-    for (const [id, parentId, steps] of before)
-        assert.deepStrictEqual(after.find((a) => a[0] === id), [id, parentId, steps], id);
-    assert.ok(after.some((a) => a[0] === `agent ${before.length}`), "the new one takes the next number");
 }));
 
 test("silent options of npm and make keep a command a known check", () => {
@@ -861,7 +723,9 @@ test("an agent whose log can't be found is said, not counted as none", () => wor
     fs.renameSync(w.agent("aaa"), `${w.agent("aaa")}.away`);
     assert.strictEqual(await said(), true, "no file");
     fs.renameSync(`${w.agent("aaa")}.away`, w.agent("aaa"));
-    // Logs one folder further down are not read.
-    fs.mkdirSync(path.join(path.dirname(w.agent("aaa")), "workflows", "wf_1"), { recursive: true });
+    // Workflow agents are read; a log in any other folder is not.
+    w.log(w.flow("wf_1", "eee"), agentRows(w.at("repo")));
+    assert.strictEqual(await said(), false, "a workflow run");
+    w.log(path.join(path.dirname(w.agent("aaa")), "other", "agent-o.jsonl"), []);
     assert.strictEqual(await said(), true, "a subfolder");
 }));

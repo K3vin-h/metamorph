@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Writes a 60-agent, about 40 MB session into the folder you name, for speed tests. Same rows on every run.
+// A second argument multiplies the calls of every agent: 1.68 gives about 72 MB, 2.52 about 108 MB.
 import { createRequire } from "node:module";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -9,14 +10,15 @@ const f = require("../tests/_traceFixture.js");
 const a = require("../tests/_agentsFixture.js");
 
 const AGENTS = 60;
-const AGENT_CALLS = 100;
-const MAIN_CALLS = 300;
+const FACTOR = Number(process.argv[3] ?? 1);
+const AGENT_CALLS = Math.round(100 * FACTOR);
+const MAIN_CALLS = Math.round(300 * FACTOR);
 const OUTPUT_LINES = 52; // about 2.5 KB a result
 const TYPES = ["general-purpose", "Explore", "code-reviewer", "test-runner"];
 
 const folder = process.argv[2];
-if (!folder || (existsSync(folder) && (!statSync(folder).isDirectory() || readdirSync(folder).length > 0))) {
-    console.error("Usage: make-big-session.mjs <folder that is new or empty>");
+if (!folder || !(FACTOR > 0) || (existsSync(folder) && (!statSync(folder).isDirectory() || readdirSync(folder).length > 0))) {
+    console.error("Usage: make-big-session.mjs <folder that is new or empty> [factor]");
     process.exit(1);
 }
 

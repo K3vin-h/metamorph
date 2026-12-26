@@ -329,3 +329,14 @@ test("an exclusion list that can't be used stops the trace", () => {
         assert.throws(() => w.load(), /trace\.exclude/);
     });
 });
+
+test("trace.names reaches the limits, and withheld contents are said to hide the names", () => world((w) => {
+    const said = () => w.load().notices.includes("Names are not shown, because file contents are withheld.");
+    assert.deepEqual([w.load().names, said()], [true, false]);
+    w.write("data/config.jsonc", { trace: { names: false } });
+    assert.equal(w.load().names, false);
+    w.write("home/.claude/settings.json", "{");
+    assert.deepEqual([w.load().contents, said()], [false, false]);
+    fs.rmSync(w.at("data/config.jsonc"));
+    assert.deepEqual([w.load().names, said()], [true, true]);
+}));

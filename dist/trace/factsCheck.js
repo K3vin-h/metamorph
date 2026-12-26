@@ -1,8 +1,9 @@
 "use strict";
 // Every string a facts-only result can hold, and the check that runs on each one before it leaves. Nothing here is
-// made from log text.
+// made from log text; the only other strings are names from the name list, in the three places for them.
 const { TraceError } = require("./findSession.js");
 const { NOTICE } = require("./limits.js");
+const { COMMANDS, PROGRAMS } = require("./commands.js");
 
 const REASONS = {
     "no-log": "There is no session log that can be read.",
@@ -11,6 +12,8 @@ const REASONS = {
     excluded: "You exclude this session.",
     "too-large": "The session log is too large to read.",
     failed: "The facts of this session could not be worked out.",
+    changed: "Your settings or names changed. The session is being read again.",
+    "no-agent": "This agent isn't in the session.",
 };
 
 class FactsError extends TraceError {
@@ -30,13 +33,11 @@ const TOOLS = new Set(["Agent", "AskUserQuestion", "Bash", "BashOutput", "CronCr
     "TodoWrite", "ToolSearch", "WebFetch", "WebSearch", "Workflow", "Write"]);
 const AGENT_TYPES = new Set(["general-purpose", "Explore", "Plan", "claude", "claude-code-guide", "statusline-setup",
     "output-style-setup", "verification"]);
-const STEP_TYPES = new Set(["prompt", "notice", "reply", "tool", "skill", "subagent", "error", "denial", "summary"]);
+const STEP_TYPES = new Set(["prompt", "notice", "reply", "tool", "skill", "subagent", "error", "summary"]);
 const SKILL_NAME = "name not shown";
-const API_ERROR = "API error";
 
 const toolLabel = (name) => TOOLS.has(name) ? name : typeof name === "string" && name.startsWith("mcp__") ? MCP : OTHER;
 const isToolLabel = (s) => TOOLS.has(s) || s === MCP || s === OTHER;
-const failedTitle = (label) => `${label} failed`;
 
 const FAMILY = "(fable|haiku|mythos|opus|sonnet)";
 const VERSION = "(\\d{1,2})(?:-(\\d{1,2}))?";
@@ -72,62 +73,68 @@ const NO_SETTINGS = "No metamorph settings were found in CLAUDE_PLUGIN_DATA, so 
 const NOTICES = new Set([...Object.values(NOTICE), UNREAD_LOG, UNREAD_FOLDER, UNLOGGED_AGENTS, NO_SETTINGS]);
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const AGENT_ID = /^(?:main|agent [1-9]\d*)$/;
+const AGENT_ID = /^(?:main|agent-[1-9]\d*)$/;
+const NAMED = /^(.*?)(?: [1-9]\d*)?$/;
 const oneOf = (...words) => (s) => words.includes(s);
 
-// Key -> the strings it may hold. A key that is listed in KEYS only may hold no string at all.
+const isAgentType = (s, names) => AGENT_TYPES.has(s) || names.agents.has(s);
+// "main", or what an agent is called: its type or "custom agent", with a number when several share it.
+const isName = (s, names) => {
+    const base = NAMED.exec(s)?.[1];
+    return s === "main" || base === "custom agent" || isAgentType(base, names);
+};
+
+// Key -> the strings it may hold, given the name list. A key that is listed in KEYS only may hold no string at all.
 const STRINGS = new Map(Object.entries({
     id: (s) => s === "session" || AGENT_ID.test(s) || UUID.test(s),
     parentId: (s) => AGENT_ID.test(s),
-    type: (s) => AGENT_TYPES.has(s) || STEP_TYPES.has(s),
+    agent: (s) => s === "hidden" || AGENT_ID.test(s),
+    type: (s) => STEP_TYPES.has(s),
+    agentType: isAgentType,
+    name: isName,
+    skill: (s, names) => s === SKILL_NAME || names.skills.has(s),
     model: (s) => modelLabel(s) === s,
     status: oneOf("running", "finished", "stopped", "unknown"),
-    linkLabel: oneOf("logged", "unknown"),
-    access: oneOf("open", "excluded", "denied"),
     startedAt: isIsoTime,
-    endedAt: isIsoTime,
-    time: isIsoTime,
-    name: isToolLabel,
     tool: isToolLabel,
-    skills: (s) => s === SKILL_NAME,
-    path: (s) => /^file [1-9]\d*$/.test(s),
+    doing: oneOf("model", "tool", "waiting for you", "waiting for agents", "unknown"),
+    end: oneOf("known", "guessed", "running"),
+    outcome: oneOf("ok", "failed", "denied", "unknown"),
+    command: (s) => COMMANDS.has(s),
+    program: (s) => PROGRAMS.has(s),
     action: oneOf("read", "edited"),
     label: oneOf("logged", "inferred"),
     kind: oneOf("test", "build", "lint"),
-    title: (s) => s === API_ERROR || (s.endsWith(" failed") && isToolLabel(s.slice(0, -" failed".length))),
     notices: (s) => NOTICES.has(s) || SKIPPED_FILES.test(s) || BROKEN_LINES.test(s),
 }));
-const KEYS = new Set([...STRINGS.keys(), "version", "factsOnly", "session", "goal", "running", "agents", "depth",
-    "description", "toolUseId", "report", "steps", "requests", "durationMs", "tokens", "input", "cacheRead",
-    "cacheWrite", "output", "context", "totalTokens", "tools", "calls", "errors", "denials", "files", "commits",
-    "checks", "n", "ok", "conflicts", "claims", "timeline", "start", "end", "spans", "longestPath", "failed"]);
-// Not worked out from facts alone, so they stay empty.
-const EMPTY = new Set(["commits", "conflicts", "claims", "spans", "longestPath"]);
+const KEYS = new Set([...STRINGS.keys(), "version", "factsOnly", "revision", "session", "running", "time", "work",
+    "clock", "waitingForYou", "waitingForAgents", "unknown", "about", "missing", "hidden", "background", "agents",
+    "depth", "startedBy", "start", "steps", "requests", "tokens", "input", "cacheRead", "cacheWrite", "output",
+    "context", "contexts", "tools", "calls", "failed", "denied", "own", "files", "file", "read", "edited", "first",
+    "skills", "uses", "errors", "n", "checks", "same", "ok", "segments", "ms", "turn", "request", "segment", "added",
+    "removed", "lines"]);
 
-function isAllowed(value, key) {
+function isAllowed(value, key, names) {
     // An array's items are judged under the array's own key.
     if (Array.isArray(value))
-        return typeof value.toJSON !== "function" && (!EMPTY.has(key) || value.length === 0)
-            && value.every((item) => isAllowed(item, key));
-    if (EMPTY.has(key))
-        return false;
+        return typeof value.toJSON !== "function" && value.every((item) => isAllowed(item, key, names));
     if (value === null || typeof value === "boolean")
         return true;
     if (typeof value === "number")
         return Number.isSafeInteger(value) && value >= 0;
     if (typeof value === "string")
-        return STRINGS.has(key) && STRINGS.get(key)(value);
+        return STRINGS.has(key) && STRINGS.get(key)(value, names);
     return Object.prototype.toString.call(value) === "[object Object]" && typeof value.toJSON !== "function"
-        && Object.keys(value).every((name) => KEYS.has(name) && isAllowed(value[name], name));
+        && Object.keys(value).every((name) => KEYS.has(name) && isAllowed(value[name], name, names));
 }
 
 // The backstop before any JSON leaves: returns the tree, or throws without quoting what it refused.
-function checkFacts(tree) {
-    if (typeof tree !== "object" || tree === null || !isAllowed(tree, ""))
+// names: the name list of the snapshot the tree is from.
+function checkFacts(tree, names = { agents: new Set(), skills: new Set() }) {
+    if (typeof tree !== "object" || tree === null || !isAllowed(tree, "", names))
         throw new FactsError("failed");
     return tree;
 }
 
-module.exports = { checkFacts, FactsError, REASONS, toolLabel, modelLabel, failedTitle, skippedNotice, brokenNotice,
-    AGENT_TYPES, SKILL_NAME, API_ERROR, UNREAD_LOG, UNREAD_FOLDER, UNLOGGED_AGENTS,
-    NO_SETTINGS, UUID };
+module.exports = { checkFacts, FactsError, REASONS, toolLabel, modelLabel, skippedNotice, brokenNotice, AGENT_TYPES,
+    SKILL_NAME, UNREAD_LOG, UNREAD_FOLDER, UNLOGGED_AGENTS, NO_SETTINGS, UUID };
