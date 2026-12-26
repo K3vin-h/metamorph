@@ -101,7 +101,7 @@ const overviewShape = (names) => {
             requests: or(count), time: or(time),
             tokens: or({ input: count, cacheRead: count, cacheWrite: count, output: count }), context: or(count),
             contexts: or([or(count)]),
-            tools: or([{ tool: TOOL, calls: count, failed: count, denied: count, own: count, missing: bool }]),
+            tools: or([{ tool: TOOL, calls: count, failed: count, denied: count, own: count, missing: bool, unknown: count }]),
             files: or([{ file: from1, read: count, edited: count, first: from1, label: LABEL }]),
             skills: or([{ skill, uses: from1, first: from1 }]),
             errors: or([{ n: from1, tool: or(TOOL), start: or(count) }]),
@@ -292,7 +292,8 @@ function checkRowLists(row, steps, segments, at) {
             return { tool, calls: of.length, failed: of.filter((s) => s.outcome === "failed").length,
                 denied: of.filter((s) => s.outcome === "denied").length,
                 own: sum(segments.filter((s) => s.doing === "tool" && s.tool === tool), (s) => s.own),
-                missing: of.some((s) => s.ms === null) };
+                missing: of.some((s) => s.ms === null),
+                unknown: of.filter((s) => s.outcome === "unknown").length };
         }), `${at}: tools`);
     row.tools.slice(1).forEach((t, i) => {
         const last = row.tools[i];

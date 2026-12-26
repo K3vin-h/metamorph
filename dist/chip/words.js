@@ -104,6 +104,16 @@
     const nameOf = (overview, id) => (rowOf(overview, id) || {}).name || "an agent";
     const callsOf = (row) => row.tools ? total(row.tools.map((t) => t.calls)) : null;
     const failedOf = (row) => row.errors ? row.errors.length : null;
+    // Calls whose outcome is unknown, of these tools or of all. null: the tools aren't known, or don't say.
+    function unknownOf(row, tool) {
+        const list = row.tools && row.tools.filter((t) => tool === undefined || t.tool === tool);
+        return list && list.every((t) => t.unknown !== undefined) ? total(list.map((t) => t.unknown)) : null;
+    }
+    // "0 failed" alone would read as "all worked".
+    const failedNum = (value, rows, tool) => {
+        const unknown = total(rows.map((row) => unknownOf(row, tool) || 0));
+        return num(value, String(value) === "0" && unknown ? `failed, ${unknown} unknown` : "failed");
+    };
     const tokensOf = (row) => row.tokens ? row.tokens.input + row.tokens.cacheWrite + row.tokens.output : null;
     const timeOf = (row) => row.time ? amount({ ms: row.time.work, about: row.time.about, missing: row.time.missing }) : UNKNOWN;
     const worked = (row) => row.time && row.time.work === 0 && !row.time.missing ? "no work" : timeOf(row);
@@ -178,13 +188,7 @@
         return isOpen ? null : "The result of this check is unknown.";
     }
 
-    // The overview counts failed calls, not those with an unknown outcome: only the child's own steps tell.
-    function isAllKnown(row, traces) {
-        const trace = traces.find((t) => t && t.agent === row.id);
-        return callsOf(row) === 0 || Boolean(trace && trace.steps && trace.steps.every((o) => o.outcome !== "unknown"));
-    }
-
-    function startedWords(s, overview, traces) {
+    function startedWords(s, overview) {
         const row = s.type === "subagent" && s.agent !== "hidden" ? rowOf(overview, s.agent) : null;
         if (!row)
             return null;
@@ -194,7 +198,7 @@
         if (row.errors) {
             const calls = row.errors.filter((e) => e.tool !== null).length;
             const api = row.errors.length - calls;
-            how = `, with ${calls ? many(calls, "failed call") : `no failed calls${isAllKnown(row, traces) ? "" : " that are known"}`}`
+            how = `, with ${calls ? many(calls, "failed call") : `no failed calls${unknownOf(row) === 0 ? "" : " that are known"}`}`
                 + (api ? ` and ${many(api, "API error")}` : "");
         }
         return row.status === "running" ? `${row.name} has worked for ${timeOf(row)} so far${how}.`
@@ -232,8 +236,7 @@
         return `${name} ${action === "edited" ? "edited" : "read"} this file ${uses.length} times, in steps ${where}.`;
     }
 
-    // `traces`: those of other agents that the caller holds, for what a started agent did.
-    function meaning(trace, n, overview, traces = []) {
+    function meaning(trace, n, overview) {
         const steps = trace.steps || [];
         const i = steps.findIndex((s) => s.n === n);
         if (i < 0)
@@ -264,7 +267,7 @@
             said.push(next ? `The next ${s.tool} call was step ${next.n}.${isNotRun(next) && next.outcome === "failed" ? " It didn't run." : then || ""}`
                 : isRunning ? `No other ${s.tool} call has come after it yet.` : `No other ${s.tool} call came after it.`);
         }
-        said.push(startedWords(s, overview, traces), lengthWords(s, steps, name, isRunning), fileWords(s, steps, name));
+        said.push(startedWords(s, overview), lengthWords(s, steps, name, isRunning), fileWords(s, steps, name));
         if (s.type === "prompt") {
             const end = after.findIndex((o) => o.type === "prompt");
             const followed = end < 0 ? after.length : end;
@@ -478,7 +481,7 @@
         const ids = only || overview.agents.map((a) => a.id);
         const rows = overview.agents.filter((a) => ids.includes(a.id));
         const calls = num(counted(rows.map(callsOf)), "tool calls");
-        const failed = num(counted(rows.map(failedOf)), "failed");
+        const failed = failedNum(counted(rows.map(failedOf)), rows);
         const some = isPartly(rows.map(callsOf)) || isPartly(rows.map(failedOf)) ? SOME : "";
         const shown = agentRows(overview, ids, state);
         if (!block)
@@ -493,7 +496,7 @@
 
     function agentDetails({ overview }, state, row) {
         return details(row.name, agentSentence(overview, row), {
-            nums: [num(worked(row), "worked"), num(short(callsOf(row)), "tool calls"), num(short(failedOf(row)), "failed"),
+            nums: [num(worked(row), "worked"), num(short(callsOf(row)), "tool calls"), failedNum(short(failedOf(row)), [row]),
                 num(short(tokensOf(row)), `new ${token(tokensOf(row))}`)],
             rows: partsOf(row).map((p) => infoRow(p.key, p.name, {
                 end: p.value, tone: p.isBad ? "bad" : "plain", go: stateOf(state, { agent: row.id, part: p.key }),
@@ -531,7 +534,7 @@
             return [usedBy, [
                 num(short(callsOf(row)), "calls"),
                 num(row.tools && row.time ? amount({ ms: own, about: row.time.about, missing: row.time.missing }) : UNKNOWN, "in tools"),
-                num(row.tools ? short(total(tools.map((t) => t.failed))) : UNKNOWN, "failed"),
+                failedNum(row.tools ? short(total(tools.map((t) => t.failed))) : UNKNOWN, [row]),
             ], rows, "Bars show the share of the time this agent worked."];
         }
         if (state.part === "Context") {
@@ -562,8 +565,8 @@
             const errors = row.errors || [];
             const failed = row.errors ? errors.filter((e) => e.tool !== null).length : null;
             const calls = callsOf(row);
-            const nums = [num(short(failed), "failed")];
-            if (calls && failed !== null)
+            const nums = [failedNum(short(failed), [row])];
+            if (calls && failed !== null && (failed || !unknownOf(row)))
                 nums.push(num(percent(failed / calls), "of all calls"));
             const sentence = errors.some((e) => e.tool === null) ? `Failed calls and API errors of ${row.name}.` : `Calls of ${row.name} that failed.`;
             return [sentence, nums, errors.map((e) => infoRow(`${row.id}/${e.n}`, `Step ${e.n}`, {
@@ -668,7 +671,8 @@
             nums.push(num(percent(box.share), isTime ? "of all work" : "of all tokens"));
         // A small box says calls only where they apply: not for tokens, and not for replies alone.
         if (box.kind === "small" ? isTime && box.calls !== null : isTime || holdsAgents(box))
-            nums.push(num(short(box.calls), box.kind === "model" ? "replies" : "tool calls"), num(short(box.failed), "failed"));
+            nums.push(num(short(box.calls), box.kind === "model" ? "replies" : "tool calls"), failedNum(short(box.failed), box.kind === "model" ? [] : overview.agents.filter((a) => box.agents.includes(a.id)),
+                box.kind === "tool" ? box.label : undefined));
 
         let rows;
         let owners;

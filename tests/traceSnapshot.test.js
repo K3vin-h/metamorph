@@ -84,8 +84,8 @@ test("one read gives the overview, the flame and a trace for each agent", () => 
         ["reply", 2, 2, 2000, null, null, null]]);
     assert.strictEqual(stepsOf(s)[3].background, true);
     assert.deepStrictEqual(main(s).checks, [{ n: 3, kind: "test", same: 1, ok: false, start: 4000 }]);
-    assert.deepStrictEqual(main(s).tools, [{ tool: "Bash", calls: 1, failed: 1, denied: 0, own: 6000, missing: false },
-        { tool: "Agent", calls: 1, failed: 0, denied: 0, own: 0, missing: false }]);
+    assert.deepStrictEqual(main(s).tools, [{ tool: "Bash", calls: 1, failed: 1, denied: 0, own: 6000, missing: false, unknown: 0 },
+        { tool: "Agent", calls: 1, failed: 0, denied: 0, own: 0, missing: false, unknown: 1 }]);
     assert.strictEqual(s.ticking, false);
 }));
 

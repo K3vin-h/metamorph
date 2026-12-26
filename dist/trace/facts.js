@@ -574,7 +574,7 @@ function rowNumbers(steps, requests, segments, times, log, rel) {
     const skills = new Map();
     const toolOf = (label) => {
         if (!tools.has(label))
-            tools.set(label, { tool: label, calls: 0, failed: 0, denied: 0, own: 0, missing: false });
+            tools.set(label, { tool: label, calls: 0, failed: 0, denied: 0, own: 0, missing: false, unknown: 0 });
         return tools.get(label);
     };
     for (const step of steps) {
@@ -584,6 +584,7 @@ function rowNumbers(steps, requests, segments, times, log, rel) {
             tool.failed += step.outcome === "failed" ? 1 : 0;
             tool.denied += step.outcome === "denied" ? 1 : 0;
             tool.missing ||= step.ms === null;
+            tool.unknown += step.outcome === "unknown" ? 1 : 0;
         }
         if (step.type === "skill") {
             const { id, name } = log.ordered[step.n - 1].skill;

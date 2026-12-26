@@ -73,7 +73,7 @@ Overview = { version: 2, factsOnly: true, revision, startedAt, session: { id, ru
 Row = { id, parentId, depth, startedBy, name, agentType, model, status, start,
   steps, requests, time: { work, waitingForYou, waitingForAgents, unknown, about, missing } | null,
   tokens: { input, cacheRead, cacheWrite, output } | null, context, contexts: [number | null] | null,
-  tools:  [{ tool, calls, failed, denied, own, missing }] | null,
+  tools:  [{ tool, calls, failed, denied, own, missing, unknown }] | null,
   files:  [{ file, read, edited, first, label }] | null,
   skills: [{ skill, uses, first }] | null,
   errors: [{ n, tool, start }] | null,
@@ -110,7 +110,7 @@ Row = { id, parentId, depth, startedBy, name, agentType, model, status, start,
 | `tokens` | whole numbers | null: no request, or one whose usage is unknown |
 | `context` | input + cacheRead + cacheWrite of the last request | null: unknown |
 | `contexts` | the same for each request, in order | an item is null when unknown; the list is null when the log can't be read |
-| `tools` | most `own` first, then most calls, then by label. Each entry also has `missing`: a call of that tool has no known length, and its boxes and rows say so | null: the log can't be read. `failed` never counts denied calls. `own`: the sum of `own` of its segments with `doing` "tool", so 0 for `Agent`, `Task`, `AskUserQuestion` and `ExitPlanMode`. "model" work plus all `own` = `time.work` |
+| `tools` | most `own` first, then most calls, then by label. Each entry also has `missing`: a call of that tool has no known length, and its boxes and rows say so; and `unknown`: how many of its calls have the outcome `unknown`, so "0 failed" reads `0 failed, 1 unknown` | null: the log can't be read. `failed` never counts denied calls. `own`: the sum of `own` of its segments with `doing` "tool", so 0 for `Agent`, `Task`, `AskUserQuestion` and `ExitPlanMode`. "model" work plus all `own` = `time.work` |
 | `files` | by `file` | One entry per file. `file`: number from 1. `read`, `edited`: uses. `first`: step. `label`: `"logged"` when any use is logged, else `"inferred"` |
 | `skills` | by `first` | One entry per different skill. `skill`: a name from the list, else `"name not shown"` (then several entries can read the same) |
 | `errors` | by `n` | Failed calls and API errors. `tool`: label; null is an API error. Denied calls are not here |
@@ -1144,7 +1144,7 @@ Let `s` be the step and `a` its agent. **At most two are shown: the first two th
 | 9 | `The result of this check is unknown.` | one check with `ok` null, not running, not in the background, and not an `unknown` outcome that 4 speaks of |
 | 10 | `The next Bash call was step 7.` then ` It failed too.` / ` It worked.` / ` It was not allowed.` / ` It didn't run.` / nothing | `outcome` is `failed`, no checks, and a later step has the same `tool`: its outcome is failed / ok / denied / unknown |
 | 11 | `No other Bash call came after it.` (running agent: `No other Bash call has come after it yet.`) | the same, and there is none |
-| 12 | `Explore 2 worked for 8 min, with no failed calls.` / `…, with 1 failed call and 2 API errors.` / `How long Explore 2 worked is unknown.` Running: `Explore 2 has worked for 8 min so far, …`. `no failed calls that are known` unless the child made no tool calls, or its trace is passed (`meaning(trace, n, overview, traces)`) and no step there has the outcome `unknown` | a `subagent` step whose `agent` is shown. The time is `amount(its time)`. Failed calls are the `errors` with a `tool`, API errors the others. `errors` null: end after the time |
+| 12 | `Explore 2 worked for 8 min, with no failed calls.` / `…, with 1 failed call and 2 API errors.` / `How long Explore 2 worked is unknown.` Running: `Explore 2 has worked for 8 min so far, …`. `no failed calls that are known` when a tool of the child has `unknown` above 0 | a `subagent` step whose `agent` is shown. The time is `amount(its time)`. Failed calls are the `errors` with a `tool`, API errors the others. `errors` null: end after the time |
 | 13 | `This was the longest step of main.` (running agent: `This is the longest step of main so far.`) | `s` is timed and exact, `a` has 3 or more timed steps, every other one is exact and shorter |
 | 14 | `That is 3.1 times as long as its usual Bash step.` (`usual reply` for a reply) | 13 doesn't apply; `s` is timed, exact and at least 5,000 ms; 3 or more other timed steps have the same `tool` (or are replies), all of them exact; their median is above 0, and `ms` is 1.5 times it or more. The median of an even number is the lower middle one. One decimal |
 | 15 | `main edited this file 3 times, in steps 14, 16 and 20.` (or `read`) | exactly one entry in `files`, and 2 or more steps of `a` have the same `file` and `action`. More than 6 steps: the first 6, then `and 4 more`. It counts this agent's steps only, so it names it |

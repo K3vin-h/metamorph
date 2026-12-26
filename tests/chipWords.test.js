@@ -889,15 +889,29 @@ test("a command that didn't run is not said to have failed", () => {
 
 test("no failed calls is said plainly only when every outcome of the child is known", () => {
     const start = step(1, { type: "subagent", tool: "Agent", command: null, agent: "agent-1", ms: 0 });
-    const overview = overviewOf([row("main"), row("agent-1", { name: "Explore 2", time: { work: 3000, about: true, missing: false },
-        tools: [{ tool: "Read", calls: 1, failed: 0, missing: false }] })]);
-    const said = (traces) => meaning({ agent: "main", steps: [start], requests: [] }, 1, overview, traces)[0];
-    const child = (outcome) => [{ agent: "agent-1", steps: [step(1, { tool: "Read", outcome, end: "guessed" })] }];
+    const said = (tools) => meaning({ agent: "main", steps: [start], requests: [] }, 1, overviewOf([row("main"),
+        row("agent-1", { name: "Explore 2", time: { work: 3000, about: true, missing: false }, tools })]))[0];
     const known = "Explore 2 worked for about 3 s, with no failed calls";
-    assert.strictEqual(said(child("unknown")), `${known} that are known.`);
-    assert.strictEqual(said(child("ok")), `${known}.`, "a guessed length says nothing about the outcome");
-    assert.strictEqual(said(undefined), `${known} that are known.`, "its steps are not there");
-    assert.strictEqual(said([{ agent: "agent-1", steps: null }]), `${known} that are known.`);
+    const read = (unknown) => ({ tool: "Read", calls: 2, failed: 0, missing: false, unknown });
+    assert.strictEqual(said([]), `${known}.`);
+    assert.strictEqual(said([read(0), read(0)]), `${known}.`);
+    assert.strictEqual(said([read(0), read(1)]), `${known} that are known.`);
+});
+
+test("0 failed says how many are unknown, wherever it stands large", () => {
+    const data = session();
+    const [main] = data.overview.agents;
+    Object.assign(main, { tools: [{ tool: "Bash", calls: 3, failed: 0, denied: 0, own: 300000, missing: false, unknown: 2 }], errors: [] });
+    data.box = totalsOf(data.flame, data.overview, "time");
+    const failed = (state) => nums(open(state, data)).filter((n) => / failed/.test(n) || /of all calls/.test(n));
+    for (const state of [{}, { agent: "main" }, { agent: "main", part: "Tools" }, { agent: "main", part: "Errors" },
+        { view: "flame", part: "main" }, { view: "flame", part: "main/Bash" }])
+        assert.deepStrictEqual(failed(state), ["0 failed, 2 unknown"], JSON.stringify(state));
+    assert.deepStrictEqual(failed({ view: "flame", part: "main/model" }), ["0 failed"], "a reply can't fail unseen");
+    main.errors = [{ n: 3, tool: "Bash", start: 0 }];
+    main.tools[0].failed = 1;
+    assert.deepStrictEqual(failed({ agent: "main" }), ["1 failed"]);
+    assert.deepStrictEqual(failed({ agent: "main", part: "Errors" }), ["1 failed", "33% of all calls"]);
 });
 
 test("a check's unknown result is said also when only its length is a guess", () => {
