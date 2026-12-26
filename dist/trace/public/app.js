@@ -1,267 +1,346 @@
 "use strict";
-// Loaded last: draws the trace, follows the session and starts the page.
+// Loaded last: holds one snapshot and what is open in it, follows the session and starts the page.
 (() => {
     const page = globalThis.tracePage;
-    const { now, token, ANSWER_MS, NEEDS_URL, byId, requests, retries, el, plural, focus, say, settle, api,
-        failure, blocks, loadContext, narrow, list, view, reveal, show, loadItem, back, stepHeading, mark,
-        renderNewest, select, loadDetail, loadFindings, row } = page;
+    const { token, SAYS, byId, el, press, say, tell, ask, drop, motion } = page;
+    const flameApi = globalThis.metamorphFlame, words = globalThis.metamorphWords;
+    const { WEB } = globalThis.metamorphLayout;
     const PING_MS = 2000;
-    let version = 0; // Of the trace on the page; the server's is higher once the log has grown.
-    let wanted = 0; // The server's version last asked for.
-    let listed = null; // The rows in the list, as text.
+    const WAIT_MS = 150; // how long a click waits for its steps before the page shows what it has
+    const TRIES = 2; // answers that don't fit together; after that the next ping goes on
+    const START = { view: "agents", agent: null, part: "", step: 0, measure: "time", only: "", at: 0 };
 
-    // A button with a small panel: opens on hover or click, stays while hovered, closes with Escape.
-    function wirePop(wrap, trigger, panel) {
-        let pinned = false;
-        const set = (open) => {
-            panel.hidden = !open;
-            trigger.setAttribute("aria-expanded", String(open));
-        };
-        const close = () => { pinned = false; set(false); };
-        trigger.addEventListener("click", () => { pinned = !pinned; set(pinned); });
-        wrap.addEventListener("mouseenter", () => set(true));
-        wrap.addEventListener("mouseleave", () => set(pinned));
-        wrap.addEventListener("focusout", (event) => {
-            if (!wrap.contains(event.relatedTarget))
-                close();
-        });
-        addEventListener("keydown", (event) => event.key === "Escape" && close());
+    let state = START;
+    let held = null; // { overview, flame } of one revision
+    let traces = {}; // of the same revision, by agent
+    let drawn = null; // the state on the screen
+    let clicks = 0; // a later click or rebuild makes an earlier one give up
+    let isFirst = true; // the blocks light up once per load
+    let answered = null; // the revision the server had when it refused, so it isn't asked again for the same one
+    let refreshing = null;
+
+    // ---- drawing ----
+
+    // The agent whose steps this state shows, or null.
+    function needOf(s) {
+        if (s.view === "steps" || s.step)
+            return s.agent || "main";
+        return s.view === "timeline" ? (s.part ? s.part.slice(0, s.part.lastIndexOf("@")) : null) : s.view === "agents" ? s.agent : null;
     }
+    // Everything words.js and the views need. Boxes and lines are made from one snapshot only.
+    const dataOf = (s, facts, trace) => ({ ...facts, trace: trace || null, most: page.MOST,
+        box: s.view === "flame" ? flameApi.totalsOf(facts.flame, facts.overview, s.measure, { width: WEB.w }) : null,
+        line: s.view === "timeline" ? page.lineOf(facts.flame, facts.overview) : null });
 
-    function header(summary) {
-        const c = summary.counts;
-        const unknownRows = Object.values(summary.unknownTypes).reduce((a, b) => a + b, 0);
-        const bits = [plural(now.steps.length, "step")];
-        if (summary.skipped)
-            bits.push(`${plural(summary.skipped, "row")} skipped`);
-        if (unknownRows)
-            bits.push(`${plural(unknownRows, "row")} of unknown type`);
-        const title = summary.title ?? summary.sessionId;
-        byId("title").textContent = title;
-        byId("full-title").textContent = title;
-        byId("counts").textContent = bits.join(" · ");
-        byId("session").textContent = [
-            summary.usedSkills.length ? `Skills used: ${summary.usedSkills.join(", ")}` : "no skill use logged",
-            `${plural(summary.fileCount, "file")} opened or edited with file tools`,
-            plural(c.error ?? 0, "error"), plural(c.denial ?? 0, "denial")].join(" · ");
-    }
-
-    for (const block of blocks) {
-        block.addEventListener("click", () => {
-            show({ mode: "block", kind: block.dataset.kind });
-            reveal();
-        });
-    }
-    // Stacked, the step details come before the chip, in the DOM too so Tab follows.
-    let stacked = false;
-    const arrange = () => {
-        if (narrow.matches === stacked)
-            return;
-        stacked = narrow.matches;
-        // Moving a node drops its focus and scroll position.
-        const held = document.activeElement;
-        const top = view.scrollTop;
-        byId("main").append(...(stacked ? [byId("inspector"), byId("chip")] : [byId("chip"), byId("inspector")]));
-        if (held)
-            focus(held);
-        view.scrollTop = top;
-    };
-    narrow.addEventListener("change", arrange);
-    arrange();
-    byId("back").addEventListener("click", back);
-    wirePop(byId("pop"), byId("help"), byId("help-panel"));
-    wirePop(byId("used"), byId("used-help"), byId("used-tip"));
-
-    // A real session: facts only, so no step details, context or suggestions, and nothing asks for them.
-    function drawFacts(data) {
-        now.factsOnly = true;
-        version = data.version; // of the format; the ping's version says when to ask again
-        byId("main").className = "facts";
-        for (const id of ["chip", "inspector", "improve", "keys"])
-            byId(id).hidden = true;
-        byId("title").textContent = data.session.id;
-        byId("full-title").textContent = data.session.id;
-        byId("session").removeAttribute("title");
-        byId("session").textContent = "Facts only: text from the log is not shown.";
-        const steps = data.steps;
-        byId("counts").textContent = steps === null ? "steps unknown" : plural(steps.length, "step");
-        byId("status").textContent = steps === null ? "The log could not be read in full, so its steps are unknown."
-            : steps.length === 0 ? "This session has no agent activity yet." : "";
-        say("load-status", "");
-        byId("main").hidden = !steps?.length;
-        now.steps = (steps ?? []).map((s) => ({ ...s,
-            title: [s.tool, s.failed && "failed"].filter(Boolean).join(" · ") }));
-        const top = list.scrollTop;
-        list.removeAttribute("role");
-        list.replaceChildren(...now.steps.map((s) => {
-            const item = row(s);
-            item.removeAttribute("role");
-            item.removeAttribute("aria-selected");
-            return item;
-        }));
-        list.scrollTop = top;
-        // The overview changes with the log too. The first one is asked for by start().
-        if (wanted)
-            page.overview?.();
-    }
-
-    // Draws a trace: the first one, or a newer one of the same log.
-    function draw(data) {
-        if (data.factsOnly)
-            return drawFacts(data);
-        // Everything on the page is fetched again below, so earlier failures start over.
-        // The overview is not fetched again here, so a failed one is sent now.
-        const overview = retries.overview;
-        for (const slot in retries)
-            delete retries[slot];
-        overview?.run();
-        const opening = version === 0;
-        const first = now.steps.length === 0;
-        const atEnd = now.selected === now.steps.length - 1;
-        const added = data.steps.length - now.steps.length;
-        const top = list.scrollTop;
-        version = data.version;
-        now.steps = data.steps;
-        header(data.summary);
-        // With no request records the chip says so; once is enough.
-        byId("status").textContent = now.steps.length === 0 ? "This session has no agent activity yet." : "";
-        say("load-status", "");
-        if (now.steps.length === 0) {
-            // Nothing of the earlier log may stay, and no late answer may bring it back.
-            for (const slot of ["step", "context", "entry", "findings"]) {
-                requests[slot]?.abort();
-                requests[slot] = null;
+    const nav = byId("nav"), mark = el("span", "mark");
+    nav.append(...Object.entries(SAYS.views).map(([view, label]) => {
+        const node = press("", `view ${view}`, () => page.go({ view, agent: view === "agents" ? null : state.agent, part: "", step: 0, only: "", at: 0 }), label);
+        node.dataset.view = view;
+        return node;
+    }), mark);
+    function underline() {
+        for (const node of nav.querySelectorAll("button")) {
+            if (node.dataset.view !== state.view)
+                node.removeAttribute("aria-current");
+            else {
+                node.setAttribute("aria-current", "page");
+                mark.style.transform = `translateX(${node.offsetLeft}px) scaleX(${node.offsetWidth / 100})`;
             }
-            byId("main").hidden = true;
-            byId("improve").hidden = true;
-            list.replaceChildren();
-            view.replaceChildren();
-            byId("improve-body").replaceChildren();
-            byId("improve-status").textContent = "";
-            [listed, now.allCards] = [null, false];
-            Object.assign(now, { selected: -1, unread: 0, found: null, step: null, context: null, stale: true,
-                shown: { mode: "step" } });
-            renderNewest();
-            return;
         }
-        const rows = JSON.stringify([now.steps, data.summary.stepSkills]);
-        if (rows !== listed) {
-            listed = rows;
-            list.replaceChildren(...now.steps.map((s) => row(s, data.summary.stepSkills[s.n])));
-            list.scrollTop = top;
-        }
-        // Not awaited: the trace never waits for suggestions.
-        loadFindings();
-        if (first) {
-            byId("main").hidden = false;
-            // Steps that arrive later don't pull focus off a control the user is on.
-            // Not with the overview above: the list is then off the screen.
-            if (document.body.className !== "ov-on" && (opening || document.activeElement === document.body))
-                focus(list);
-            select(0);
-            return;
-        }
-        // On the last step and reading nothing else, the page follows the agent.
-        if (atEnd && added > 0 && now.shown.mode === "step") {
-            select(now.steps.length - 1);
-            return;
-        }
-        now.unread += Math.max(0, added);
-        mark(Math.min(now.selected, now.steps.length - 1));
-        // The count in the heading grows even when the step itself is unchanged.
-        if (now.shown.mode === "step")
-            byId("shown").textContent = stepHeading();
-        loadDetail(true);
-        loadContext(true);
-        if (now.shown.mode === "item")
-            loadItem(now.shown);
     }
 
-    function renderRunning({ reason, running, retrying }) {
-        const lost = reason
-            ? `Not following: ${reason}. ${retrying ? "Trying again" : "Run the command again to update"}` : "";
-        byId("running").hidden = !reason && !running;
-        byId("running").textContent = lost || "Live";
-        say("follow-status", lost);
+    // Notices stay behind one small "i" that is there only when there are any.
+    const why = byId("why"), notes = byId("notes");
+    function openNotes(isOpen) {
+        notes.hidden = !isOpen;
+        why.setAttribute("aria-expanded", String(isOpen));
+    }
+    why.onclick = () => openNotes(notes.hidden);
+    why.onblur = () => openNotes(false);
+    function drawHeader() {
+        const said = held ? words.info(held.overview) : [];
+        byId("status").textContent = held ? words.status(held.overview) : "";
+        why.hidden = !said.length;
+        notes.replaceChildren(...said.map((text) => el("li", "", text)));
+        if (!said.length)
+            openNotes(false);
+        underline();
     }
 
-    async function refresh() {
+    // The focus stays on the same thing, or goes to what was left, what is open now, or the first of its kind.
+    function keepFocus(key) {
+        const main = byId("main");
+        if (!key || main.contains(document.activeElement))
+            return;
+        const kind = key.split(" ")[0], nodes = [...main.querySelectorAll("[data-key]")];
+        const alike = nodes.filter((n) => n.dataset.key.split(" ")[0] === kind);
+        const left = before && (before.part || before.agent);
+        const node = nodes.find((n) => n.dataset.key === key) || alike.find((n) => n.dataset.key === `${kind} ${left}`)
+            || alike.find((n) => n.getAttribute("aria-current") === "true" || n.getAttribute("aria-expanded") === "true") || alike[0]
+            || nodes.find((n) => n.dataset.key === `row ${left}`) || nodes[0];
+        node?.focus({ preventScroll: true });
+    }
+
+    let before = null; // the state on the screen before this one
+    function draw({ isQuiet = false } = {}) {
+        const { view } = state, main = byId("main"), active = document.activeElement;
+        const key = active && main.contains(active) ? active.dataset.key : null;
+        before = drawn;
+        drawn = state;
+        const isEntry = !before || before.view !== view || (view === "steps" && before.agent !== state.agent);
+        const isWide = view === "timeline" || view === "steps";
+        drawHeader();
+        main.classList.toggle("wide", isWide);
+        main.classList.toggle("slim", view === "steps");
+        page.hideChip(isWide);
+        page.hideTimeline(view !== "timeline");
+        page.hideSteps(view !== "steps");
+        const how = { isEntry, isQuiet, isFirst };
+        isFirst = false;
+        const run = { timeline: page.drawTimeline, steps: page.drawSteps }[view] || page.drawChip;
+        const paint = () => run(dataOf(state, held, traces[needOf(state)]), state, how);
+        if (isQuiet)
+            motion.quietly(paint);
+        else
+            paint();
+        keepFocus(key);
+    }
+
+    // Nothing may stay on show: no fact, no held answer, no word for screen readers.
+    function refuse(sentence) {
+        held = drawn = null;
+        traces = {};
+        clicks++;
+        state = { ...START, view: state.view, measure: state.measure };
+        drop("overview", "flame", "trace", "next");
+        tell("gone", "");
+        for (const hide of [page.hideChip, page.hideTimeline, page.hideSteps])
+            hide(true);
+        byId("main").classList.remove("wide", "slim");
+        byId("info").replaceChildren(el("p", "sub", sentence));
+        drawHeader();
+        say(sentence);
+    }
+
+    // ---- the server ----
+
+    // One agent's steps. "newer": the session went on, so everything is asked for again.
+    async function traceAt(slot, id, revision) {
+        for (let i = 0; i < TRIES; i++) {
+            const trace = await ask(slot, `/api/agents/${id}/trace`);
+            if (!trace || trace.agent !== id)
+                return null;
+            if (trace.revision >= revision)
+                return trace.revision === revision ? trace : "newer";
+        }
+        return null;
+    }
+    async function loadTrace(id) {
         try {
-            const data = await api("trace", "/api/trace", ANSWER_MS);
-            // Undefined: a newer request replaced this one.
-            if (data)
-                draw(data);
+            const revision = held.overview.revision, trace = await traceAt("trace", id, revision);
+            if (trace === "newer")
+                return await refresh();
+            // Only what is wanted now counts.
+            if (!trace || !held || held.overview.revision !== revision || needOf(state) !== id)
+                return;
+            traces[id] = trace;
+            if (drawn === state)
+                draw({ isQuiet: true });
         }
         catch (err) {
-            // The session may no longer be shown, so nothing of it stays; the overview takes its own away.
-            if (err.status === 403 && now.factsOnly) {
-                now.steps = [];
-                list.replaceChildren();
-                byId("main").hidden = true;
-                byId("counts").textContent = "";
-                page.overview?.();
-            }
-            const text = `Could not load the latest steps: ${err.message}`;
-            byId("status").textContent = text;
-            say("load-status", text);
-            settle("trace", err, refresh);
+            failed(err);
         }
     }
+    function failed(err) {
+        if (err.status === 403 || err.status === 409)
+            refuse(err.message);
+        else if (!(err.status >= 0))
+            throw err;
+        else if (!held && err.status > 401) // the line above the page says the rest
+            byId("info").replaceChildren(el("p", "sub", SAYS.trouble));
+    }
 
-    let beating = false;
+    // Overview and flame of one revision, or null.
+    async function pair() {
+        for (let i = 0; i < TRIES; i++) {
+            const [overview, flame] = await Promise.all([ask("overview", "/api/overview"), ask("flame", "/api/flame")]);
+            if (!overview || !flame)
+                return null;
+            if (overview.revision === flame.revision)
+                return held && overview.revision < held.overview.revision ? null : { overview, flame };
+        }
+        return null;
+    }
+
+    // The steps as far as the flame knows them: enough to find an open step again when its trace wasn't there yet.
+    function outline(flame, id) {
+        const found = new Map();
+        for (const s of (flame.agents.find((a) => a.id === id) || {}).segments || []) {
+            if (s.n !== null && !found.has(s.n))
+                found.set(s.n, { n: s.n, start: s.start, type: s.doing, tool: s.tool, command: null });
+        }
+        return { agent: id, steps: [...found.values()] };
+    }
+    // What was open, under its new numbers.
+    function carried(fresh, trace) {
+        if (!held)
+            return { state, isGone: false };
+        const id = needOf(state), to = trace && trace.agent;
+        const isWhole = !id || !trace || Boolean(traces[id]);
+        const result = words.carry(state, { ...held, trace: id && (isWhole ? traces[id] : outline(held.flame, id)) },
+            { ...fresh, trace: to && !isWhole ? outline(fresh.flame, to) : trace });
+        const next = result.state;
+        return isThere(next, fresh) ? result : { state: { ...next, part: "", at: 0 }, isGone: true };
+    }
+    // Whether the view can still find the block, box or line that is open.
+    function isThere(s, facts) {
+        if (!s.part)
+            return true;
+        const { box, line } = dataOf(s, facts, null);
+        if (box)
+            return Boolean(flameApi.findBox(box, s.part));
+        if (line)
+            return Boolean(flameApi.barOf(line, needOf({ ...s, step: 0 }), Number(s.part.slice(s.part.lastIndexOf("@") + 1))));
+        return s.agent !== null || page.blocksAt(facts, s.part) !== null;
+    }
+
+    // Shows a newer snapshot. What was open stays open, and nothing moves but the blocks with new steps.
+    function install(fresh, trace) {
+        const { state: next, isGone } = carried(fresh, trace);
+        const steps = new Map((held ? held.overview.agents : []).map((a) => [a.id, a.steps]));
+        const grown = fresh.overview.agents.filter((a) => steps.has(a.id) && a.steps > steps.get(a.id)).map((a) => a.id);
+        const isNew = !held;
+        held = fresh;
+        traces = trace ? { [trace.agent]: trace } : {};
+        state = next;
+        answered = null;
+        clicks++;
+        if (isGone)
+            tell("gone", words.GONE);
+        draw({ isQuiet: !isNew });
+        if (isGone)
+            say(words.GONE);
+        page.brighten(grown);
+    }
+
+    async function load(revision) {
+        try {
+            for (let i = 0; i < TRIES; i++) {
+                const fresh = await pair();
+                if (!fresh)
+                    return;
+                // A click may change what is wanted while the steps are on their way.
+                let trace = null, id;
+                for (let k = 0; k < TRIES && (id = needOf(carried(fresh, null).state)) && trace?.agent !== id && trace !== "newer"; k++)
+                    trace = await traceAt("next", id, fresh.overview.revision);
+                if (trace === "newer")
+                    continue;
+                if (!id || trace && trace.agent === id)
+                    install(fresh, trace);
+                return;
+            }
+        }
+        catch (err) {
+            failed(err);
+            if (err.status === 403 || err.status === 409)
+                answered = revision;
+        }
+    }
+    // One at a time: whoever asks meanwhile gets the same answer.
+    function refresh(revision = null) {
+        refreshing ??= load(revision).finally(() => { refreshing = null; });
+        return refreshing;
+    }
+
+    let isBeating = false;
     async function beat() {
         // A rebuild can hold up the answer; a second ping would cut the first one short.
-        if (beating)
+        if (isBeating)
             return;
-        beating = true;
+        isBeating = true;
         try {
-            const state = await api("ping", "/api/ping", ANSWER_MS);
-            if (!state)
+            const ping = await ask("ping", "/api/ping");
+            if (!ping)
                 return;
-            renderRunning(state);
-            if (state.version !== version && state.version !== wanted) {
-                wanted = state.version;
-                delete retries.trace;
-                await refresh();
-            }
-            else {
-                for (const retry of Object.values(retries)) {
-                    if (--retry.left === 0)
-                        retry.run();
-                }
-            }
-        }
-        catch {
-            // The banner says so; the next ping tries again.
-        }
-        finally {
-            beating = false;
-        }
-    }
-    byId("newest").addEventListener("click", () => {
-        focus(list);
-        select(now.steps.length - 1);
-        reveal();
-    });
-
-    async function start() {
-        const status = byId("status");
-        if (!token) {
-            status.textContent = NEEDS_URL;
-            return;
-        }
-        try {
-            draw(await api("trace", "/api/trace"));
-            beat();
-            page.overview?.();
-            setInterval(beat, PING_MS);
+            tell("following", ping.reason ? SAYS.lost(ping.reason, ping.retrying) : "");
+            if (ping.revision !== (held ? held.overview.revision : answered))
+                await refresh(ping.revision);
+            else if (held && needOf(state) && !traces[needOf(state)])
+                await loadTrace(needOf(state));
         }
         catch (err) {
-            const alert = err.denied ? el("p", "alert", err.message) : failure("the session", err);
-            alert.setAttribute("role", "alert");
-            status.replaceChildren(alert);
+            failed(err);
+        }
+        finally {
+            isBeating = false;
         }
     }
 
-    start();
+    // ---- what a person does ----
+
+    // The one way to another state. A new one wins at once.
+    page.go = async (change) => {
+        const next = { ...state, ...change };
+        tell("gone", "");
+        if (!held) {
+            state = { ...START, view: next.view, measure: next.measure };
+            return underline();
+        }
+        if (next.view === "flame")
+            settleFlame(next);
+        state = next;
+        const mine = ++clicks, id = needOf(state);
+        if (id && !traces[id]) {
+            const loading = loadTrace(id);
+            if (state.view === "steps" || state.part)
+                await Promise.race([loading, new Promise((resolve) => setTimeout(resolve, WAIT_MS))]);
+            if (mine !== clicks || !held)
+                return;
+        }
+        draw();
+    };
+    // A box chooses its agent for the other views too. A box that the other measure doesn't have gives way to its owner.
+    function settleFlame(next) {
+        const { box: root } = dataOf(next, held, null);
+        while (next.part && !flameApi.findBox(root, next.part))
+            next.part = next.part.slice(0, Math.max(0, next.part.lastIndexOf("/")));
+        if (next.part === root.key)
+            next.part = "";
+        const box = next.part && flameApi.findBox(root, next.part);
+        next.agent = box && box.kind !== "small" && !box.key.startsWith("all") ? box.agents[0] : null;
+    }
+
+    addEventListener("keydown", (event) => {
+        if (event.ctrlKey || event.metaKey || event.altKey)
+            return;
+        if (event.key === "Escape") {
+            if (!notes.hidden)
+                openNotes(false);
+            else
+                byId("info").querySelector("button.back")?.click();
+        }
+        else if (event.key === "t" && state.view === "flame" && held)
+            page.go({ measure: state.measure === "time" ? "tokens" : "time", at: 0 });
+    });
+
+    let resized = 0, width = innerWidth;
+    addEventListener("resize", () => {
+        if (width === innerWidth)
+            return; // the address bar of a phone came or went
+        width = innerWidth;
+        underline();
+        clearTimeout(resized);
+        resized = setTimeout(() => {
+            if (held && (state.view === "timeline" || state.view === "steps"))
+                draw({ isQuiet: true });
+        }, 120);
+    });
+
+    underline();
+    if (token) {
+        refresh();
+        setInterval(beat, PING_MS);
+    }
+    else
+        tell("connection", SAYS.needsUrl);
 })();

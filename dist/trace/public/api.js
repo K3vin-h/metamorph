@@ -1,19 +1,8 @@
 "use strict";
 // Loaded first: talking to the server, and the small helpers every file uses.
 (() => {
-    // What the files of the page share. `now` holds the variables that more than one of them writes.
+    // What the files of the page share.
     const page = globalThis.tracePage = {};
-    const now = {
-        steps: [],
-        selected: -1,
-        step: null, // Detail of the selected step, or an Error.
-        context: null, // Last context received; `stale` while a newer one loads.
-        stale: true,
-        shown: { mode: "step" }, // What the inspector holds: a step, a block or an item.
-        unread: 0, // Steps that arrived while an earlier one was selected.
-        found: null, // The findings on the page, as text, to tell whether new ones differ.
-        allCards: false,
-    };
     const token = new URLSearchParams(location.hash.slice(1)).get("token");
     history.replaceState(null, "", location.pathname);
     // A full URL pasted into this tab only changes the fragment.
@@ -21,119 +10,112 @@
 
     // Above any rebuild that is followed. A server that is gone refuses at once, so this is only for a stuck one.
     const ANSWER_MS = 15000;
-    const MAX_WAIT = 15; // Pings between two tries of a failing request: 30 seconds.
-    const NEEDS_URL = "Open the full URL printed in the terminal: this link's access token is missing or wrong.";
+
+    // The page's own words: its controls, and the few that words.js doesn't have.
+    const SAYS = {
+        views: { agents: "Agents", flame: "Flame graph", timeline: "Timeline", steps: "Steps" },
+        play: "Play", stop: "Stop", all: "All", failed: "Failed", time: "Time", tokens: "Tokens",
+        thinking: "thinking", using: "using tools", wrong: "failed",
+        session: "Whole session", none: "no work", unknown: "unknown",
+        openAgent: "Click a block to open that agent.", openBlock: "Click a block to see its details.",
+        point: "Point at a line to see what it was. Click it for the steps.",
+        tree: "Agents and who started them", pick: "Agent", graph: "When each agent worked",
+        inside: (label, owner) => `${label} in ${owner}`,
+        open: (name) => `Open ${name}`,
+        from: (n) => `start, ${n}`, to: (n) => `end, ${n}`,
+        grew: (from, to) => `Context at each request, from ${from} to ${to} tokens`,
+        needsUrl: "Open the full URL printed in the terminal: this link's access token is missing or wrong.",
+        restarted: "Disconnected. Open the new URL printed in the terminal.",
+        silent: "Disconnected. Trying again.", trouble: "The session can't be shown right now. Trying again.",
+        lost: (reason, retrying) => `Not following: ${reason}. ${retrying ? "Trying again" : "Run the command again to update"}.`,
+    };
 
     const byId = (id) => document.getElementById(id);
-    const banner = byId("disconnected");
-    const requests = {};
-    const retries = {}; // By slot: a request that failed, and in how many pings it is sent again.
 
-    function el(tag, className, ...children) {
+    function fill(node, kids) {
+        node.append(...kids.filter((kid) => kid !== null && kid !== undefined && kid !== false && kid !== ""));
+        return node;
+    }
+    function el(tag, className, ...kids) {
         const node = document.createElement(tag);
         if (className)
             node.className = className;
-        for (const child of children) {
-            if (child !== null && child !== undefined && child !== false)
-                node.append(typeof child === "object" ? child : String(child));
-        }
-        return node;
+        return fill(node, kids);
     }
-    function button(className, ...children) {
-        const node = el("button", className, ...children);
+    function svg(tag, attrs, ...kids) {
+        const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+        for (const [name, value] of Object.entries(attrs))
+            node.setAttribute(name, value);
+        return fill(node, kids);
+    }
+    // `key` says which thing this is, so the focus finds it again after a new drawing.
+    function press(className, key, run, ...kids) {
+        const node = el("button", className, ...kids);
         node.type = "button";
+        node.dataset.key = key;
+        node.onclick = run;
         return node;
     }
-    const badge = (label) => el("span", `label ${label}`, label);
-    const note = (text) => el("p", "muted", text);
-    const count = (n) => Number(n).toLocaleString("en-US");
-    const plural = (n, word, many = `${word}s`) => `${count(n)} ${n === 1 ? word : many}`;
-    const items = (n) => plural(n, "item");
-    // The chip's rule, looked up when used: its script comes after this one.
-    const short = (n) => globalThis.metamorphChip.short(n);
-    const clock = (time) => time && !Number.isNaN(Date.parse(time))
-        ? new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }) : "--:--";
-    const marks = (item) => ["redacted", "withheld"].filter((m) => item[m]).map((m) => el("span", "mark", m));
-    const focus = (node) => node.focus({ preventScroll: true });
-    // A live region speaks on each write, so the same words are written once.
-    const say = (id, text) => {
-        const node = byId(id);
-        if (node.textContent !== text)
-            node.textContent = text;
-    };
-
-    // After each load: a failed one is sent again, after twice as many pings each time. Not found stays so.
-    function settle(slot, data, run) {
-        if (!(data instanceof Error) || data.status === 404) {
-            delete retries[slot];
-            return;
-        }
-        const wait = Math.min(MAX_WAIT, (retries[slot]?.wait ?? 0.5) * 2);
-        retries[slot] = { wait, left: wait, run };
+    // Places a node, in pixels unless another unit is given.
+    function put(node, sizes, unit = "px") {
+        for (const [name, value] of Object.entries(sizes))
+            node.style[name] = `${value}${unit}`;
+        return node;
     }
+    // A live region speaks on each write, so the same words are written once.
+    function say(text) {
+        if (byId("say").textContent !== text)
+            byId("say").textContent = text;
+    }
+
+    // One line above the page: the connection first, then what is gone, then why nothing is followed.
+    const lines = { connection: "", gone: "", following: "" };
+    function tell(kind, text) {
+        lines[kind] = text;
+        const node = byId("tell"), shown = lines.connection || lines.gone || lines.following;
+        node.hidden = !shown;
+        if (node.textContent !== shown)
+            node.textContent = shown;
+    }
+
+    const requests = {};
+    let wasIn = false; // Once an answer came, a refused token means that the server was started again.
 
     // One request per slot: a new one aborts the old. Returns undefined when superseded.
-    async function api(slot, path, timeout) {
+    async function ask(slot, path) {
         requests[slot]?.abort();
-        const control = new AbortController();
-        requests[slot] = control;
-        const timer = timeout && setTimeout(() => control.abort(), timeout);
-        let res;
-        let body;
+        const control = requests[slot] = new AbortController();
+        const timer = setTimeout(() => control.abort(), ANSWER_MS);
+        let res, body;
         try {
             res = await fetch(path, { headers: { Authorization: `Bearer ${token}` }, signal: control.signal });
             // A body that never ends is no answer either, so the time limit covers it.
-            body = await res.json().catch((err) => {
-                if (control.signal.aborted)
-                    throw err;
-                return { error: `HTTP ${res.status}` };
-            });
+            body = await res.json();
         }
-        catch (err) {
+        catch {
             if (requests[slot] !== control)
                 return undefined;
-            banner.hidden = false;
-            throw new Error("no answer from the server", { cause: err });
+            tell("connection", SAYS.silent);
+            throw Object.assign(new Error(SAYS.silent), { status: 0 });
         }
         finally {
             clearTimeout(timer);
         }
         if (requests[slot] !== control)
             return undefined;
-        // A restarted server has a new token, so this page can never work again.
-        // On first load nothing was connected yet: the address is simply incomplete.
-        if (res.status === 401 && slot === "trace")
-            throw Object.assign(new Error(NEEDS_URL), { denied: true });
-        if (res.status === 401)
-            banner.textContent = "Disconnected. Open the new URL printed in the terminal.";
-        banner.hidden = res.status !== 401;
+        tell("connection", res.status !== 401 ? "" : wasIn ? SAYS.restarted : SAYS.needsUrl);
         if (!body.success)
             throw Object.assign(new Error(body.error), { status: res.status });
+        wasIn = true;
         return body.data;
     }
-
-    // Hands the data or the Error to `done`; says nothing when superseded.
-    async function load(slot, path, done) {
-        try {
-            const data = await api(slot, path, ANSWER_MS);
-            if (data !== undefined)
-                done(data);
-        }
-        catch (err) {
-            done(err);
+    // Late answers of these requests are thrown away.
+    function drop(...slots) {
+        for (const slot of slots) {
+            requests[slot]?.abort();
+            requests[slot] = null;
         }
     }
 
-    function failure(what, err) {
-        const node = el("p", "alert", `Could not load ${what}: ${err.message}`);
-        node.setAttribute("role", "alert");
-        return node;
-    }
-
-    // Whether this is already on the page, so nothing needs drawing. An error that stays is not said twice.
-    const same = (a, b) => a instanceof Error || b instanceof Error ? a?.message === b?.message
-        : JSON.stringify(a) === JSON.stringify(b);
-
-    Object.assign(page, { now, token, ANSWER_MS, NEEDS_URL, byId, requests, retries, el, button, badge, note,
-        count, plural, items, short, clock, marks, focus, say, settle, api, load, failure, same });
+    Object.assign(page, { token, SAYS, byId, el, svg, press, put, say, tell, ask, drop });
 })();
