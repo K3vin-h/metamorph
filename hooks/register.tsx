@@ -28,6 +28,8 @@ const BAR = 12;
 const TIMEOUT_MS = 30_000;
 const RUNNING_MS = 10_000;
 const IDLE_MS = 60_000;
+// Timed asks without a transcript path before the old facts go.
+const PATH_TRIES = 3;
 const NO_LOG = "This session keeps no log on this machine.";
 const FAILED = "The facts program failed.";
 // The program's reason codes. Nothing else it says, and no error's words, reach the pane.
@@ -35,6 +37,7 @@ const WHY: Record<string, string> = {
   "no-log": "There is no session log that can be read yet.",
   settings: "Reading transcripts is off, or metamorph's settings can't be used.",
   blocked: "Your permission rules do not let metamorph open this session.",
+  saved: "The saved rules of this session are damaged. Open /metamorph in that session to save them again.",
   excluded: "You exclude this session.",
   "too-large": "The session log is too large to read.",
   failed: "The facts of this session could not be worked out.",
@@ -91,6 +94,7 @@ let isFresh = false; // "Read again" was pressed
 let epoch = 0; // closing and reopening: what was asked before is thrown away
 let isClosed = false; // nothing is read until /metamorph opens the pane again
 let paneLog: string | null = null; // the log of the session the pane last read
+let missed = 0; // timed asks since the path went missing
 let took = 0; // ms of the last reading of the logs
 let settingsSeen: number | null = null; // the best settings file an answer found while the pane is open
 let surfaceNow: RenderSurface = "terminal";
@@ -103,6 +107,7 @@ function forget() {
   onScreen = null;
   answered = null;
   paneLog = null;
+  missed = 0;
   isFresh = false;
   took = 0;
   settingsSeen = null;
@@ -149,13 +154,15 @@ function argsOf(job: Job, isKeep: boolean) {
 type Made = (Answer & { held?: string | null; same?: undefined }) | { same: true; settings?: number };
 
 // The program's answer, or why there is none, in our own words.
-async function ask($: EngineInterface, job: Job): Promise<Made | { error: string; isChanged?: boolean }> {
+async function ask($: EngineInterface, job: Job): Promise<Made | { error: string; isChanged?: boolean } | { isMoved: true }> {
   const isSession = job.source === "session";
   if (isSession && !job.log) return { error: NO_LOG };
   let out;
   try {
     const { env, path } = await script($);
     const live = isSession ? (await $.state.get(RULES)).value ?? null : null;
+    // /clear or /resume while the rules were read: they may be another session's, and are saved for the log named.
+    if (isSession && (await transcriptOf($)) !== job.log) return { isMoved: true };
     const start = async (isKeep: boolean) => {
       if (isClosed) throw new Error("closed");
       return $.process.run(["node", path, ...argsOf(job, isKeep)], {
@@ -208,6 +215,11 @@ async function run($: EngineInterface, job: Job) {
   let made: Awaited<ReturnType<typeof ask>> = await ask($, job);
   // Closed or reopened since: nothing of it is kept. Another session's answer is never drawn: see ui.render.
   if (mine !== epoch) return;
+  // Nothing was started: pump looks at the path again. A newer wish wins.
+  if ("isMoved" in made) {
+    wished ??= job;
+    return;
+  }
   // Settings that were there and are gone: what the program then read without them is not shown.
   if (!("error" in made) && made.settings !== undefined) {
     if (settingsSeen !== null && made.settings > settingsSeen) made = { error: WHY.settings! };
@@ -219,6 +231,7 @@ async function run($: EngineInterface, job: Job) {
     answered = null;
     let turn = job.turn;
     await update($, view, (v): View => {
+      if (mine !== epoch) return v;
       turn = v.turn;
       const wish = wishOf(v.turn, job.log, BASE);
       // Another size shows this one too until its timer: each wish and size is run once.
@@ -240,6 +253,7 @@ async function run($: EngineInterface, job: Job) {
   // A newer wish wins.
   let isDrawn = false;
   await update($, view, (v): View => {
+    if (mine !== epoch) return v;
     isDrawn = v.turn === job.turn && (wished === null || wished.turn === job.turn);
     if (!isDrawn) return v;
     const wish = wishOf(v.turn, job.log, answer.state);
@@ -262,6 +276,15 @@ async function run($: EngineInterface, job: Job) {
   later($, answer);
 }
 
+// No transcript path for a moment: the drawing stays, and the same job is asked again at the timer's pace.
+function retry($: EngineInterface, job: Job) {
+  timer?.cancel();
+  timer = $.clock.after(answered?.running ? RUNNING_MS : IDLE_MS, () => {
+    wished ??= { ...job, timed: true };
+    return void pump($);
+  });
+}
+
 // One program runs at a time; while it runs only the newest wish is remembered.
 async function pump($: EngineInterface) {
   if (isRunning) return;
@@ -274,16 +297,21 @@ async function pump($: EngineInterface) {
         const mine = epoch;
         const log = await transcriptOf($);
         if (mine !== epoch) continue;
-        // After /clear or /resume: the old facts go, and all of the new session is asked for.
+        if (!log && paneLog && (!job.timed || ++missed < PATH_TRIES)) {
+          retry($, job);
+          continue;
+        }
+        if (log) missed = 0;
+        // After /clear or /resume: the old facts go. The drawing that this write brings asks for the new session, at
+        // its own size.
         if (log !== job.log || (paneLog !== null && log !== paneLog)) {
           held = null;
           answered = null;
           ran.clear();
-          job = { ...job, log, want: BASE, have: undefined, fresh: false };
-          // Before the drawing that the write brings, so that it asks for nothing more.
-          ran.add(runOf(job));
-          await update($, view, (v): View => ({ ...v, want: BASE, shown: {} }));
-          if (mine !== epoch) continue;
+          paneLog = log;
+          wished = null;
+          await update($, view, (v): View => (mine !== epoch ? v : { ...v, want: BASE, shown: {}, turn: v.turn + 1 }));
+          continue;
         }
         paneLog = log;
       }
@@ -312,10 +340,13 @@ async function close($: EngineInterface) {
 // A click: the next drawing is made by a run, with the snapshot in memory.
 async function open($: EngineInterface, go: Want | null | undefined) {
   if (!go) return;
+  // Pressed, so the pane is there: another plugin's hook can refuse a close.
+  isClosed = false;
   await update($, view, (v): View => ({ ...v, want: go, turn: v.turn + 1 }));
 }
 
 const readAgain = async ($: EngineInterface) => {
+  isClosed = false;
   isFresh = true;
   settingsSeen = null; // asked for by hand: what there is now counts
   await update($, view, (v): View => ({ ...v, turn: v.turn + 1 }));
@@ -332,6 +363,7 @@ async function terminal($: EngineInterface) {
 }
 
 async function changeMode($: EngineInterface) {
+  isClosed = false;
   const next = await update($, view, (v): View => ({ ...v, mode: v.mode === "picture" ? "chars" : "picture", turn: v.turn + 1 }));
   await $.store.set((await terminal($)).key, next.mode);
 }
@@ -469,7 +501,8 @@ export const register: Register = on => {
     const typed = e.key.length === 1 || e.key === "space" || /[^\x00-\x7f]/.test(e.key);
     if (!typed || e.ctrl || e.meta) return next(e);
     // Not awaited: an answer later than 50 ms lets the key through.
-    $.clock.after(0, () => press($, e.key));
+    const mine = epoch;
+    $.clock.after(0, () => (mine === epoch ? press($, e.key) : undefined));
     return {};
   });
 
@@ -497,7 +530,8 @@ export const register: Register = on => {
 
     // Only session.info: $.session.identity is the account. The log's path goes to the program; what is kept holds
     // only its file name, the session.
-    const log = v.source === "demo" ? "" : await transcriptOf($);
+    // Without a path for a moment, the drawing of the last one stays.
+    const log = v.source === "demo" ? "" : (await transcriptOf($)) || paneLog || "";
     const size = `${columns}x${rows}:${pixels}:${picture ? "picture" : "chars"}`;
     const wish = wishOf(v.turn, log, v.want);
     const job: Job = { turn: v.turn, source: v.source, log, want: v.want, size, columns, rows, pixels, picture };
