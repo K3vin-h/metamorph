@@ -33,7 +33,6 @@ const NOTICE = {
     managed: "Your organization's settings could not be read, so logs are hidden and your agent and skill names are not shown. Ask your administrator to fix the managed settings file.",
     profile: "Your organization sets rules in a way metamorph can't read, so logs are hidden and your agent and skill names are not shown. Sessions that run with metamorph installed save their rules and can be shown.",
     live: "The rules of this session are missing or damaged, so your agent and skill names are not shown.",
-    saved: "The saved rules of this session could not be used, so logs are hidden and your agent and skill names are not shown.",
     folder: "The folder this session ran in is gone, and its rules with it, so your agent and skill names are not shown.",
     unknown: "The folder this session ran in first is not known, so its rules may be missing and your agent and skill names are not shown.",
     main: "This session ran in a git worktree whose main checkout can't be found, so its rules may be missing and your agent and skill names are not shown.",
@@ -336,7 +335,9 @@ function loadLimits({ dataRoot, pluginRoot, folders, sessionId, live, isCurrent 
         keys.push("past");
     if (!evidence)
         keys.push("evidence");
-    return { contents, evidence, notices: keys.map((key) => NOTICE[key]), privacy, withholds, mayOpenLog,
+    // Unusable saved rules have no notice: the logs are closed, and the refusal says it.
+    return { contents, evidence, notices: keys.filter((key) => key !== "saved").map((key) => NOTICE[key]), privacy, withholds, mayOpenLog,
+        isSavedUnusable: why.has("saved"),
         // An edit reads no transcript, so metamorph's own secret-file names say nothing about it
         mayEdit: (file) => !(editsOnly ? !contents || isReadCovered(file) : withholds(file)) && !isEditCovered(file), ...exclude };
 }
