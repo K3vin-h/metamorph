@@ -76,20 +76,54 @@
         return true;
     }
 
-    // The name at the top, or on its side, or nowhere. `top` is where the art may start below it.
-    function heading(place, space, text, { size, x, y = x, below }) {
-        if (space.isText) {
-            const isFit = line(place, space, { text, x: place.x + 1, y: place.y, size: 1, tone: "name", isBold: true });
-            return { top: isFit ? 1 : 0, isFlat: isFit, isSide: false };
+    // The name upright, in a box `thick` wide that starts `from` below the top.
+    function upright(place, text, { size, thick, from, spare }) {
+        const long = wide(text, size, true);
+        if (place.w < thick + 2 || from + long + spare > place.h)
+            return null;
+        place.words.push({ text, x: place.x + Math.floor((place.w - thick) / 2), y: place.y + from, w: thick, h: long,
+            size, tone: "name", isBold: true, isSide: true });
+        return { top: from + long + Math.min(spare, 8), isFlat: false, isSide: true };
+    }
+
+    // A long name on two rows, broken at its last space or hyphen that lets both fit.
+    function wrapped(place, space, text) {
+        const size = space.isText ? 1 : 12;
+        const [x, y, step] = space.isText ? [1, 0, 1] : [4, 6, 14];
+        const before = place.words.length;
+        for (let at = text.length - 2; at > 0; at--) {
+            if (text[at] !== " " && text[at] !== "-")
+                continue;
+            const rows = [text.slice(0, text[at] === " " ? at : at + 1), text.slice(at + 1)];
+            if (rows.every((row, i) => line(place, space, { text: row, x: place.x + x, y: place.y + y + i * step, size, tone: "name", isBold: true })))
+                return { top: space.isText ? 2 : y + step + size + 4, isFlat: false, isSide: false };
+            place.words.length = before;
         }
-        if (line(place, space, { text, x: place.x + x, y: place.y + y, size, tone: "name", isBold: true }))
-            return { top: below, isFlat: true, isSide: false };
-        const long = wide(text, 12, true);
-        if (place.w < 14 || long + 14 + 8 + 12 > place.h)
-            return { top: 0, isFlat: false, isSide: false };
-        place.words.push({ text, x: place.x + Math.floor((place.w - 12) / 2), y: place.y + 14, w: 12, h: long,
-            size: 12, tone: "name", isBold: true, isSide: true });
-        return { top: 14 + long + 8, isFlat: false, isSide: true };
+        return null;
+    }
+
+    // What a group or the rest holds: "×24", or "+12" for "12 small". A number alone would read as the name of an agent.
+    function counted(place, space, text) {
+        const small = /^(\d+) small$/.exec(text);
+        const [mark] = small ? [`+${small[1]}`] : /×\d+$/.exec(text) || [];
+        if (!mark)
+            return null;
+        const dx = space.isText ? 1 : Math.max(1, Math.floor((place.w - wide(mark, 10, true)) / 2));
+        const isFit = line(place, space, { text: mark, x: place.x + dx, y: place.y + (space.isText ? 0 : 4), size: space.isText ? 1 : 10,
+            tone: "name", isBold: true });
+        return isFit ? { top: space.isText ? 1 : 18, isFlat: false, isSide: false } : null;
+    }
+
+    // The name at the top, else on its side, else shorter. `top` is where the art may start below it.
+    function heading(place, space, text, { size, x, y = x, below }) {
+        const isText = space.isText;
+        const first = isText ? { x: place.x + 1, y: place.y, size: 1 } : { x: place.x + x, y: place.y + y, size };
+        if (line(place, space, { ...first, text, tone: "name", isBold: true }))
+            return { top: isText ? 1 : below, isFlat: true, isSide: false };
+        const found = isText ? wrapped(place, space, text) || counted(place, space, text)
+            : upright(place, text, { size: 12, thick: 12, from: 14, spare: 20 }) || wrapped(place, space, text)
+                || upright(place, text, { size: 10, thick: 10, from: 4, spare: 4 }) || counted(place, space, text);
+        return found || { top: 0, isFlat: false, isSide: false };
     }
 
     // One block of `chipOf`: the name, then what it did, stacked.
@@ -106,7 +140,7 @@
         if (isBig && !isText)
             top = rect.y + (head.isSide ? Math.max(usual, head.top + strip) : usual);
         if (block.state !== "known") {
-            const text = block.state === "none" ? "no work" : "unknown";
+            const text = block.state === "none" && !block.missing ? "no work" : "unknown";
             if (isBig)
                 line(place, space, { text, x: rect.x + pad, y: isText ? top : top - strip, size: 12 });
             return place;
@@ -122,12 +156,18 @@
         if (parts.length > fits) {
             const joined = parts.slice(fits - 1);
             const value = total(joined.map((p) => p.value));
-            parts = [...parts.slice(0, fits - 1), { label: `${joined.length} more`, art: "cells", value }];
+            const missing = joined.some((p) => p.missing);
+            parts = [...parts.slice(0, fits - 1), { label: `${joined.length} more`, art: "cells", value, missing }];
         }
         const tall = spread(parts.map((p) => p.value), room - gap * (parts.length - 1), least);
         parts.forEach((part, i) => {
-            if (isBig)
-                line(place, space, { text: `${part.label} ${words().spent(part.value)}`, x: rect.x + pad, y: top - strip, size: 12 });
+            if (isBig) {
+                const at = { x: rect.x + pad, y: top - strip, size: 12 };
+                const spent = words().spent(part.value);
+                // A lost call: said in words, else marked with "+", before the time goes.
+                const times = part.missing ? [words().amount({ ms: part.value, missing: true, isTool: true }), `${spent}+`] : [spent];
+                [...times.map((time) => `${part.label} ${time}`), part.label].some((text) => line(place, space, { ...at, text }));
+            }
             addArt(place, top, part.art, top + tall[i]);
             top += tall[i] + gap;
         });
@@ -177,8 +217,12 @@
     function chipOf(blocks, space) {
         const main = blocks.find((b) => b.key === "main");
         const others = blocks.filter((b) => b !== main);
-        if (others.length > most(space))
+        if (others.length > most(space)) {
+            // A pane with no room beside main shows main, or nothing.
+            if (most(space) < 1)
+                return main && space.w > 0 && space.h > 0 ? [agentPlace(main, { x: 0, y: 0, w: space.w, h: space.h }, space)] : [];
             throw new RangeError(`${others.length} blocks beside main, ${most(space)} fit`);
+        }
         const whole = { x: 0, y: 0, w: space.w, h: space.h };
         if (blocks.length < 2)
             return blocks.map((b) => agentPlace(b, whole, space));
@@ -198,6 +242,8 @@
 
     // One agent's six parts, two beside each other.
     function partsChip(parts, space) {
+        if (space.w < 2 || space.h < 3)
+            return []; // no room for two columns of three
         const widths = spread([1, 1], space.w, 1), heights = spread([1, 1, 1], space.h, 1);
         return parts.map((part, i) => {
             const column = i % 2, row = Math.floor(i / 2);
@@ -206,8 +252,10 @@
             let top = head.top;
             if (head.isFlat) {
                 const isText = space.isText;
-                line(place, space, { text: part.value, x: place.x + (isText ? 1 : 14), y: place.y + (isText ? 1 : 35), size: 12,
-                    tone: part.isBad ? "bad" : "value" });
+                const at = { x: place.x + (isText ? 1 : 14), y: place.y + (isText ? 1 : 35), size: 12, tone: part.isBad ? "bad" : "value" };
+                const isSaid = line(place, space, { ...at, text: part.value }) || Boolean(part.short) && line(place, space, { ...at, text: part.short });
+                if (!isSaid && part.isBad)
+                    place.words[0].tone = "bad"; // a failure is never just left out
                 if (isText)
                     top = 2;
             }
@@ -217,12 +265,20 @@
         });
     }
 
-    function valueText(box, isTokens) {
+    // [the words, the short form or nothing]
+    function valueTexts(box, isTokens) {
         if (box.state === "none")
-            return "no work";
+            return [box.missing && !isTokens ? "unknown" : "no work"];
         if (box.state === "unknown")
-            return "unknown";
-        return isTokens ? words().short(box.value) : words().amount({ ms: box.value, about: box.about, missing: box.missing });
+            return ["unknown"];
+        if (isTokens)
+            return [words().short(box.value)];
+        const { value: ms, about, missing } = box;
+        const long = words().amount({ ms, about, missing, isTool: box.kind === "tool" });
+        // What can go is "some time unknown", where "about" or "at least" still says it is not exact.
+        const brief = missing && about ? words().amount({ ms, about })
+            : missing && box.kind === "tool" ? words().amount({ ms, missing }) : null;
+        return [long, brief];
     }
 
     const drawn = (box) => (box.kind === "small" ? [] : box.children.filter((c) => c.w !== undefined));
@@ -235,9 +291,9 @@
         const heights = levels === 2 ? [AGENTS_HIGH, room - AGENTS_HIGH] : spread(Array(levels).fill(1), room, 1);
         const isTokens = !box.tools.length; // only a time measure lists tools
         const root = placeOf(box.key, { x: 0, y: 0, w: box.w, h: levels ? ROOT_HIGH : space.h });
-        const value = valueText(box, isTokens);
+        const say = (place, of, at) => valueTexts(of, isTokens).some((text) => text && line(place, space, { ...at, text }));
         line(root, space, { text: box.label, x: 12, y: 19, size: 14, tone: "name", isBold: true });
-        line(root, space, { text: value, x: 12 + wide(box.label, 14, true) + 8, y: 20, size: 12, pad: 12 });
+        say(root, box, { x: 12 + wide(box.label, 14, true) + 8, y: 20, size: 12, pad: 12 });
         const places = [root];
         const walk = (parent, x, y, level) => {
             for (const child of drawn(parent)) {
@@ -246,7 +302,7 @@
                 const head = heading(place, space, child.label, { size: 13, x: pad, below: 56 });
                 const isKnown = child.state === "known";
                 if (head.isFlat)
-                    line(place, space, { text: valueText(child, isTokens), x: x + pad, y: y + pad + 17, size: 12 });
+                    say(place, child, { x: x + pad, y: y + pad + 17, size: 12 });
                 if (isKnown && child.art)
                     addArt(place, y + head.top, child.art);
                 places.push(place);

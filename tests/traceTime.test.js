@@ -327,3 +327,22 @@ test("5,000 made-up agents: the sums hold, and the order of the input does not m
         "waiting for you known", "waiting for agents known", "waiting for agents running"])
         assert.ok(seen.has(kind), `the made-up agents reach: ${kind}`);
 });
+
+test("what is left over goes to the earliest calls, one ms each", () => {
+    const { segments } = sweep(input([P(0), R(1000, "Read#a", "Bash#b", "Bash#c"), X(1005, "a"), X(1005, "b"), X(1005, "c"), Rend(2000)]));
+    assert.deepStrictEqual(segments.filter((s) => s.doing === "tool").map((s) => s.own), [2, 2, 1]);
+});
+
+test("a reply that finishes while a call is open does not finish the turn", () => {
+    const given = input([P(0), R(2000, "Bash#a"), Rend(3000), X(5000, "a"), P(9000)]);
+    // The result counts, but no row of its own marks its time.
+    given.moments = given.moments.map((m) => m.kind === "result" ? { ...m, kind: "other" } : m);
+    const { segments, forYou } = sweep(given);
+    assert.deepStrictEqual(forYou, []);
+    assert.deepStrictEqual(segments.filter((s) => s.doing !== "tool" && s.start >= 5000).map((s) => s.doing), ["unknown"]);
+});
+
+test("a call without a result is not guessed across an interruption, though a reply follows", () => {
+    const { segments, missing } = sweep(input([P(0), R(2000, "Bash#a"), C(5000), R(9000), Rend(10000)]));
+    assert.deepStrictEqual([segments.filter((s) => s.tool !== null), missing], [[], true]);
+});

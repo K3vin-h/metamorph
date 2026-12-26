@@ -32,12 +32,14 @@
         return `${Math.floor(minutes / 60)} h${over ? ` ${over} min` : ""}`;
     }
     const at = (ms) => ms !== null && ms < 1000 ? "start" : spent(ms);
-    function amount({ ms, about, missing }) {
-        if (ms === null || ms === undefined)
+    // Under 1 s has no "about" or "at least". `isTool`: the time of one tool, which "at least" doesn't fit.
+    function amount({ ms, about, missing, isTool }) {
+        if (ms === null || ms === undefined || (missing && !ms))
             return UNKNOWN;
-        if (about)
-            return `about ${spent(ms)}${missing ? ", some time unknown" : ""}`;
-        return missing ? `at least ${spent(ms)}` : spent(ms);
+        const text = about && ms >= 1000 ? `about ${spent(ms)}` : spent(ms);
+        if (!missing)
+            return text;
+        return about || isTool || ms < 1000 ? `${text}, some time unknown` : `at least ${text}`;
     }
     function short(n) {
         if (!Number.isFinite(n) || n < 0)
@@ -55,6 +57,7 @@
     }
     const plural = (n, word) => n === 1 ? word : word.endsWith("y") ? `${word.slice(0, -1)}ies` : `${word}s`;
     const many = (n, word) => `${short(n)} ${plural(n, word)}`;
+    const token = (n) => plural(n, "token");
     const percent = (share) => share === null || share === undefined ? null
         : share > 0 && share < 0.01 ? "under 1%" : `${Math.round(share * 100)}%`;
     function modelWords(model) {
@@ -150,7 +153,7 @@
         const row = s.type === "subagent" && s.agent !== "hidden" ? rowOf(overview, s.agent) : null;
         if (!row)
             return null;
-        if (!row.time)
+        if (timeOf(row) === UNKNOWN)
             return `How long ${row.name} worked is unknown.`;
         const failed = failedOf(row);
         const how = failed === null ? "" : `, with ${failed ? many(failed, "failed call") : "no failed calls"}`;
@@ -266,44 +269,66 @@
 
     // ---- the six parts of one agent ----
 
+    // [the words, the short form for where those don't fit]
     function partLine(name, row) {
+        const both = (long, brief = long) => [long, brief];
         if (name === "Context") {
             if (row.requests === 0)
-                return "none";
-            return row.context === null ? UNKNOWN : `${short(row.context)} tokens at the end`;
+                return both("none");
+            return row.context === null ? both(UNKNOWN)
+                : both(`${short(row.context)} ${token(row.context)} at the end`, short(row.context));
         }
         const list = { Tools: row.tools, Files: row.files, Skills: row.skills, Errors: row.errors, Checks: row.checks }[name];
         if (!list)
-            return UNKNOWN;
+            return both(UNKNOWN);
         if (name === "Tools") {
             const calls = callsOf(row);
             const most = list.reduce((best, t) => !best || t.calls > best.calls ? t : best, null);
-            return calls ? `${many(calls, "call")}, mostly ${most.tool}` : "none";
+            return calls ? both(`${many(calls, "call")}, mostly ${most.tool}`, many(calls, "call")) : both("none");
         }
         if (!list.length)
-            return "none";
+            return both("none");
         if (name === "Files")
-            return many(list.length, "file");
+            return both(many(list.length, "file"));
         if (name === "Skills") {
             const first = list.slice(0, 3).map((s) => s.skill).join(", ");
-            return list.length > 3 ? `${first} and ${list.length - 3} more` : first;
+            return both(list.length > 3 ? `${first} and ${list.length - 3} more` : first, many(list.length, "skill"));
         }
         if (name === "Errors") {
             const calls = list.filter((e) => e.tool !== null).length;
             const api = list.length - calls;
-            return [calls ? `${many(calls, "call")} failed` : "", api ? many(api, "API error") : ""].filter(Boolean).join(", ");
+            return both([calls ? `${many(calls, "call")} failed` : "", api ? many(api, "API error") : ""].filter(Boolean).join(", "),
+                calls ? `${list.length} failed` : many(api, "error"));
         }
-        return `${list.filter((c) => c.ok === true).length} of ${list.length} passed`;
+        const passed = list.filter((c) => c.ok === true).length;
+        const failed = list.filter((c) => c.ok === false).length;
+        return both(`${passed} of ${list.length} passed`, failed ? `${failed} failed` : `${passed} of ${list.length}`);
     }
     const partsOf = (row) => PARTS.map(([key, kind]) => {
-        const value = partLine(key, row);
-        return { key, name: key, value, kind, isBad: key === "Errors" && Boolean(row.errors && row.errors.length), isEmpty: value === "none" };
+        const [value, brief] = partLine(key, row);
+        return {
+            key, name: key, value, short: brief, kind,
+            isBad: key === "Errors" && Boolean(row.errors && row.errors.length), isEmpty: value === "none",
+        };
     });
 
     // ---- what each click shows ----
 
     const infoRow = (key, label, o) => ({ key, label, text: "", end: "", bar: null, tone: "plain", go: null, ...o });
-    const details = (title, sub, o) => ({ title, sub, nums: [], rows: [], more: [], note: "", back: null, ...o });
+    // Two rows can stand for one thing: two checks of one step, two skills without a name.
+    function ownKeys(rows) {
+        const seen = new Map();
+        return rows.map((r) => {
+            const n = (seen.get(r.key) || 0) + 1;
+            seen.set(r.key, n);
+            return n > 1 ? { ...r, key: `${r.key}#${n}` } : r;
+        });
+    }
+    function details(title, sub, o) {
+        const d = { title, sub, nums: [], rows: [], more: [], note: "", back: null, ...o };
+        d.rows = ownKeys(d.rows);
+        return d;
+    }
     const backTo = (state, label, o) => ({ label, go: stateOf(state, o) });
 
     // At most 8 rows: one agent's go on in Steps, those of several agents page in place.
@@ -328,12 +353,12 @@
 
     function sessionNotes(overview) {
         const notes = [];
+        if (overview.hidden > 0)
+            notes.push(`Without ${many(overview.hidden, "hidden agent")}.`);
         if (overview.time.work > overview.time.clock)
             notes.push("Work is longer than clock time because agents ran at once.");
         if (overview.background > 0)
             notes.push("Background time isn't counted.");
-        if (overview.hidden > 0)
-            notes.push(`without ${many(overview.hidden, "hidden agent")}`);
         return notes.join(" ");
     }
     const clockNums = ({ time }) => [
@@ -401,7 +426,7 @@
     function agentDetails({ overview }, state, row) {
         return details(row.name, agentSentence(overview, row), {
             nums: [num(worked(row), "worked"), num(short(callsOf(row)), "tool calls"), num(short(failedOf(row)), "failed"),
-                num(short(tokensOf(row)), "new tokens")],
+                num(short(tokensOf(row)), `new ${token(tokensOf(row))}`)],
             rows: partsOf(row).map((p) => infoRow(p.key, p.name, {
                 end: p.value, tone: p.isBad ? "bad" : "plain", go: stateOf(state, { agent: row.id, part: p.key }),
             })),
@@ -420,17 +445,20 @@
             const segments = (flame.agents.find((a) => a.id === row.id) || {}).segments || [];
             const own = total(tools.map((t) => t.own));
             const work = row.time ? row.time.work : 0;
-            const line = (key, calls, word, ms, step) => {
+            const line = (key, calls, word, ms, step, missing) => {
+                // A call that waits shows its number, never a time of work.
+                if (WAITING.includes(key))
+                    return infoRow(key, key, { end: many(calls, word), go: toStep(step) });
                 const about = segments.some((s) => s.end !== "known" && (key === "model" ? s.doing === "model" : s.doing === "tool" && s.tool === key));
                 return infoRow(key, key, {
-                    end: `${many(calls, word)}, ${amount({ ms, about })}`,
-                    bar: ms !== null && work ? ms / work : null, go: toStep(step),
+                    end: `${many(calls, word)}, ${amount({ ms, about, missing, isTool: true })}`,
+                    bar: ms && work ? ms / work : null, go: toStep(step),
                 });
             };
             const firstOf = (test) => (mine.find(test) || {}).n;
             const rows = !row.tools ? [] : [
                 line("model", row.requests, "reply", row.time ? work - own : null, firstOf((s) => s.type === "reply")),
-                ...tools.map((t) => line(t.tool, t.calls, "call", row.time ? t.own : null, firstOf((s) => s.tool === t.tool))),
+                ...tools.map((t) => line(t.tool, t.calls, "call", row.time ? t.own : null, firstOf((s) => s.tool === t.tool), t.missing)),
             ];
             return [usedBy, [
                 num(short(callsOf(row)), "calls"),
@@ -443,7 +471,7 @@
             const counts = [["cacheRead", "Read from cache"], ["cacheWrite", "Written to cache"], ["output", "Written by the model"], ["input", "New input"]];
             return [`How much ${row.name} had in mind at each request.`,
                 [num(short(row.context), "at the end"), num(short(row.requests), "requests")],
-                counts.map(([key, label]) => infoRow(key, label, { end: row.tokens ? `${short(row.tokens[key])} tokens` : UNKNOWN })), ""];
+                counts.map(([key, label]) => infoRow(key, label, { end: row.tokens ? `${short(row.tokens[key])} ${token(row.tokens[key])}` : UNKNOWN })), ""];
         }
         if (state.part === "Files") {
             const files = row.files || [];
@@ -495,14 +523,15 @@
             return UNKNOWN;
         if (state.measure === "tokens")
             return short(box.value);
-        return amount({ ms: box.value, about: box.about, missing: box.missing });
+        return amount({ ms: box.value, about: box.about, missing: box.missing, isTool: box.kind === "tool" });
     }
     function boxEnd(box, state, all) {
         if (box.value === null)
             return UNKNOWN;
+        const isTokens = state.measure === "tokens";
         if (box.value === 0)
-            return "no work";
-        const value = boxAmount(box, state) + (state.measure === "tokens" ? " tokens" : "");
+            return box.missing && !isTokens ? UNKNOWN : "no work";
+        const value = boxAmount(box, state) + (isTokens ? ` ${token(box.value)}` : "");
         return all ? `${value}, ${percent(box.value / all)}` : value;
     }
     const boxRow = (box, state, all, o) => infoRow(box.key, box.label, {
@@ -517,13 +546,15 @@
         const isTime = state.measure !== "tokens";
         const nums = [];
         if (isTime) {
-            nums.push(...clockNums(overview), num(spent(overview.time.waitingForYou), "waiting for you"));
+            nums.push(...clockNums(overview));
+            if (overview.time.waitingForYou > 0)
+                nums.push(num(spent(overview.time.waitingForYou), "waiting for you"));
             if (overview.time.unknown > 0)
                 nums.push(num(spent(overview.time.unknown), UNKNOWN));
         }
         else {
             const cached = overview.agents.map((a) => a.tokens ? a.tokens.cacheRead : null);
-            nums.push(num(root.value === null ? UNKNOWN : short(root.value), "new tokens"), num(counted(cached), "read from cache"));
+            nums.push(num(root.value === null ? UNKNOWN : short(root.value), `new ${token(root.value)}`), num(counted(cached), "read from cache"));
         }
         const rows = [...root.children.map((b) => boxRow(b, state, root.value)),
             ...root.tools.map((b) => boxRow(b, state, root.value, { text: "all agents" }))];
@@ -556,10 +587,11 @@
         const owner = ownerKey === "all" ? "all agents" : (flameApi().findBox(root, ownerKey) || {}).label;
         const isWorker = box.kind === "agent" || box.kind === "group";
         const value = isTime && isWorker && box.value === 0 && !box.missing ? "no work" : boxAmount(box, state);
-        const nums = [num(value, !isTime ? "tokens" : isWorker ? "worked" : "in total")];
+        const nums = [num(value, !isTime ? token(box.value) : isWorker ? "worked" : "in total")];
         if (box.share !== null)
             nums.push(num(percent(box.share), isTime ? "of all work" : "of all tokens"));
-        if (isTime || holdsAgents(box))
+        // A small box says calls only where they apply: not for tokens, and not for replies alone.
+        if (box.kind === "small" ? isTime && box.calls !== null : isTime || holdsAgents(box))
             nums.push(num(short(box.calls), box.kind === "model" ? "replies" : "tool calls"), num(short(box.failed), "failed"));
 
         let rows;
@@ -594,7 +626,8 @@
     }
 
     const barWords = (bar) => bar.doing === "model" ? "thinking" : bar.doing === "both" ? "thinking and tools" : bar.tool || "several tools";
-    const barTitle = (bar, name) => `${name}, ${amount({ ms: bar.ms, about: bar.about })} of ${barWords(bar)}`;
+    // The work inside the bar: one joined over a wait spans more.
+    const barTitle = (bar, name) => `${name}, ${amount({ ms: bar.own ?? bar.ms, about: bar.about })} of ${barWords(bar)}`;
 
     // The line below the graph while a bar is pointed at.
     function barLine(bar, name) {
@@ -613,8 +646,12 @@
         const bar = found && flameApi().barOf(line, found[1], Number(found[2]));
         if (!bar) {
             const { time } = overview;
-            const waited = time.waitingForYou > 0 ? ` and waited ${spent(time.waitingForYou)} for you` : "";
-            return details("Timeline", `Agents worked for ${amount({ ms: time.clock, about: time.about, missing: time.missing })}${waited}.`, {});
+            const clock = amount({ ms: time.clock, about: time.about, missing: time.missing });
+            const waited = time.waitingForYou > 0 ? spent(time.waitingForYou) : null;
+            const sentence = clock === UNKNOWN
+                ? `How long the agents worked is unknown.${waited ? ` They waited ${waited} for you.` : ""}`
+                : `Agents worked for ${clock}${waited ? ` and waited ${waited} for you` : ""}.`;
+            return details("Timeline", sentence, {});
         }
         const id = found[1];
         const others = flameApi().othersAt(flame, id, bar.start, bar.ms);

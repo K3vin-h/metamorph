@@ -296,3 +296,56 @@ test("in the page it is a plain script", () => {
     assert.strictEqual(vm.runInContext("metamorphLayout.chipOf([{ key: 'main', label: 'main', state: 'known', value: 1, parts: [] }], metamorphLayout.WEB).length", page), 1);
     assert.ok(vm.runInContext("metamorphPattern.linesOf({ x: 0, y: 0, w: 50, h: 50 }, 'cells').length", page) > 2);
 });
+
+test("main takes at most 60 percent", () => {
+    const places = chipOf([{ key: "main", label: "main", state: "known", value: 1000 * MIN, parts: [] },
+        { key: "agent-1", label: "tester", state: "known", value: MIN, parts: [] }], WEB);
+    assert.deepStrictEqual(places.map((p) => p.w), [240, 160]);
+});
+
+test("no word goes below the bottom of its block", () => {
+    const parts = ["Tools", "Errors"].map((name) => ({ key: name, name, value: "2 failed", short: "2", kind: "cells", isBad: true, isEmpty: false }));
+    for (const rows of [3, 4, 5, 6, 8])
+        for (const p of partsChip(parts.concat(parts, parts), cellsSpace(40, rows)))
+            for (const w of p.words) assert.ok(w.y + w.h <= p.y + p.h, `${rows} rows: ${w.text} at ${w.y} in ${p.y}+${p.h}`);
+});
+
+test("the short value where the long one doesn't fit, else none", () => {
+    const parts = (value, short) => ["a", "b", "c", "d", "e", "f"].map((key) => ({ key, name: key, value, short, kind: "cells", isBad: false, isEmpty: false }));
+    const said = (value, short) => partsChip(parts(value, short), cellsSpace(36, 18))[0].words.map((w) => w.text);
+    assert.deepStrictEqual(said("9 calls", "9"), ["a", "9 calls"]);
+    assert.deepStrictEqual(said("planner, check, test and 2 more", "5 skills"), ["a", "5 skills"]);
+    assert.deepStrictEqual(said("planner, check, test and 2 more", "a very long short form"), ["a"]);
+});
+
+test("a failure that has no room for its words turns the name red", () => {
+    const parts = ["Tools", "Errors"].map((name) => ({ key: name, name, value: "2 calls failed", short: "2 failed", kind: "cells", isBad: name === "Errors", isEmpty: false }));
+    const [tools, errors] = partsChip(parts, cellsSpace(20, 18));
+    assert.deepStrictEqual([tools, errors].map((p) => p.words.map((w) => [w.text, w.tone])), [[["Tools", "name"]], [["Errors", "bad"]]]);
+});
+
+test("handed more blocks than fit where none fits, main alone is placed", () => {
+    const blocks = ["main", "small"].map((key) => ({ key, label: key, state: "known", value: 1, parts: [] }));
+    const none = cellsSpace(12, 5);
+    assert.strictEqual(most(none), 0);
+    assert.deepStrictEqual(chipOf(blocks, none).map((p) => [p.key, p.w, p.h]), [["main", 10, 3]]);
+    assert.deepStrictEqual(chipOf(blocks.slice(1).concat(blocks.slice(1)), none), []);
+});
+
+test("a number alone is never a name; a group keeps its count", () => {
+    const names = (label) => chipOf(["main", label].map((l, i) => ({ key: i ? "agent-1" : "main", label: l, state: "known", value: 1, parts: [] })), cellsSpace(22, 6))[1].words.map((w) => w.text);
+    assert.deepStrictEqual(names("subagentdriven 2"), []);
+    assert.deepStrictEqual(names("subagentdriven ×24"), ["×24"]);
+    const narrow = { w: 12, h: 6, minW: 6, minH: 4, isText: true }; // too narrow for "small" on a row of its own
+    assert.deepStrictEqual(chipOf(["main", "12 small"].map((label, i) => ({ key: i ? "small" : "main", label, state: "known", value: 1, parts: [] })), narrow)[1].words.map((w) => w.text), ["+12"]);
+});
+
+test("a tool with a lost call keeps its time, marked, where the long words don't fit", () => {
+    const said = (width, parts) => chipOf([{ key: "main", label: "main", state: "known", value: 1, parts }], { ...WEB, w: width })[0].words.map((w) => w.text);
+    const grep = [{ key: "Grep", label: "Grep", art: "lines", value: 2 * MIN, missing: true }];
+    assert.deepStrictEqual(said(400, grep), ["main", "Grep at least 2 min"]);
+    assert.deepStrictEqual(said(130, grep), ["main", "Grep 2 min+"]);
+    const many = ["a", "b", "c"].map((label, i) => ({ key: label, label, art: "lines", value: (9 - i) * MIN, missing: label === "c" }));
+    const [place] = chipOf([{ key: "main", label: "main", state: "known", value: 1, parts: many }], { ...WEB, h: 125 });
+    assert.strictEqual(place.words.at(-1).text, "2 more at least 15 min");
+});
