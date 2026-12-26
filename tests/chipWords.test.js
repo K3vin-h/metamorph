@@ -92,15 +92,15 @@ test("sentence 3: background", () => {
 });
 
 test("sentence 4: no result", () => {
-    const guess = "Its result isn't in the log, so its length is a guess.";
-    const unknown = "Its result isn't in the log, so its length is unknown.";
+    const guess = "Its length is a guess.";
+    const unknown = "How long it took is unknown.";
     says(guess, [step(1, { end: "guessed" })], 1);
     says(unknown, [step(1, { ms: null, own: null, end: null, outcome: "unknown" })], 1);
-    never("isn't in the log", [step(1)], 1);
-    never("isn't in the log", [reply(1, { end: "guessed" })], 1);
-    never("isn't in the log", [reply(1, { ms: null, end: null })], 1);
-    never("isn't in the log", [step(1, { ms: null, start: null, end: null })], 1);
-    never("isn't in the log", [step(1, { ms: null, end: null, type: "subagent", tool: "Agent", agent: "hidden" })], 1);
+    never("its length", [step(1)], 1);
+    never("its length", [reply(1, { end: "guessed" })], 1);
+    never("its length", [reply(1, { ms: null, end: null })], 1);
+    never("its length", [step(1, { ms: null, start: null, end: null })], 1);
+    never("its length", [step(1, { ms: null, end: null, type: "subagent", tool: "Agent", agent: "hidden" })], 1);
 });
 
 test("sentences 5 and 6: a check that failed", () => {
@@ -123,7 +123,7 @@ test("sentences 7 and 8: a check that passed", () => {
     never("Passed after", [step(3, check(false)), step(5, check(null)), passed], 9);
     never("Passed the first time", [step(3, check(null)), passed], 9);
     never("Passed after", [step(3, check(false)), step(5, check(true)), passed], 9);
-    says("Passed the first time.", [step(3, { checks: [{ kind: "test", same: 2, ok: false }] }), passed], 9);
+    says("Passed the first time main ran it.", [step(3, { checks: [{ kind: "test", same: 2, ok: false }] }), passed], 9);
     never("Passed", [step(9, { checks: [{ kind: "test", same: 1, ok: true }, { kind: "lint", same: 2, ok: true }] })], 9);
 });
 
@@ -190,11 +190,11 @@ test("sentence 14: longer than usual", () => {
 
 test("sentence 15: a file used more than once", () => {
     const use = (n, action = "edited", file = 2) => step(n, { tool: "Edit", files: [{ file, action, label: "logged" }] });
-    says("This file was edited 3 times, in steps 14, 16 and 20.", [use(14), use(15, "read"), use(16), use(18, "edited", 3), use(20)], 16);
-    says("This file was read 2 times, in steps 1 and 2.", [use(1, "read"), use(2, "read")], 1);
-    says("This file was edited 10 times, in steps 1, 2, 3, 4, 5, 6 and 4 more.", Array.from({ length: 10 }, (_, i) => use(i + 1)), 1);
-    never("This file", [use(1), use(2, "read")], 1);
-    never("This file", [step(1, { files: [{ file: 1, action: "read" }, { file: 2, action: "read" }] }), use(2, "read", 1)], 1);
+    says("main edited this file 3 times, in steps 14, 16 and 20.", [use(14), use(15, "read"), use(16), use(18, "edited", 3), use(20)], 16);
+    says("main read this file 2 times, in steps 1 and 2.", [use(1, "read"), use(2, "read")], 1);
+    says("main edited this file 10 times, in steps 1, 2, 3, 4, 5, 6 and 4 more.", Array.from({ length: 10 }, (_, i) => use(i + 1)), 1);
+    never("this file", [use(1), use(2, "read")], 1);
+    never("this file", [step(1, { files: [{ file: 1, action: "read" }, { file: 2, action: "read" }] }), use(2, "read", 1)], 1);
 });
 
 test("sentences 16 and 17, and only two at a time", () => {
@@ -292,7 +292,7 @@ test("a shared block, opened by its path", () => {
 
 test("an agent and its parts", () => {
     const main = open({ agent: "main" });
-    assert.deepStrictEqual([main.title, main.sub], ["main", "Opus 5.6. Started 3 agents."]);
+    assert.deepStrictEqual([main.title, main.sub], ["main", "Opus 5.6. Started at least 3 agents."]);
     assert.deepStrictEqual(nums(main), ["10 min worked", "5 tool calls", "2 failed", "600 new tokens"]);
     assert.deepStrictEqual(main.rows.map((r) => r.key), ["Tools", "Context", "Files", "Skills", "Errors", "Checks"]);
     assert.deepStrictEqual([main.rows[0].go.part, main.rows[4].tone, main.back.go.agent], ["Tools", "bad", null]);
@@ -325,7 +325,7 @@ test("tools, context, files and skills", () => {
 
 test("errors and checks", () => {
     const errors = open({ agent: "main", part: "Errors" });
-    assert.deepStrictEqual([errors.sub, ...nums(errors)], ["Calls of main that failed.", "1 failed", "20% of all calls"]);
+    assert.deepStrictEqual([errors.sub, ...nums(errors)], ["Failed calls and API errors of main.", "1 failed", "20% of all calls"]);
     assert.deepStrictEqual(cells(errors), ["Step 3 | Bash failed | at 52 min", "Step 5 | API error"]);
     const none = session();
     Object.assign(none.overview.agents[0], { tools: [], errors: [] });
@@ -361,7 +361,7 @@ test("flame: nothing chosen, time and tokens", () => {
 
 test("flame: a box", () => {
     const main = open({ view: "flame", part: "main" });
-    assert.deepStrictEqual([main.title, main.sub, main.back.go.part], ["main", "Opus 5.6. Started 3 agents.", ""]);
+    assert.deepStrictEqual([main.title, main.sub, main.back.go.part], ["main", "Opus 5.6. Started at least 3 agents.", ""]);
     assert.deepStrictEqual(nums(main), ["10 min worked", "63% of all work", "5 tool calls", "2 failed"]);
     assert.deepStrictEqual(cells(main), ["model | 5 min, 31%", "Bash | 5 min, 31%"]);
 
@@ -407,18 +407,19 @@ test("more than 8 rows: one agent points to Steps, several page", () => {
 
 test("timeline: the whole session and one bar", () => {
     const d = open({ view: "timeline" });
-    assert.deepStrictEqual([d.title, d.sub, d.nums, d.rows], ["Timeline", "Agents worked for 12 min and waited 3 h 5 min for you.", [], []]);
+    assert.deepStrictEqual([d.title, d.sub, d.nums, d.rows], ["Timeline", "Agents worked for 12 min and waited 3 h 5 min for you. 5 s is unknown.", [], []]);
     assert.strictEqual(open({ view: "timeline" }, session({ time: { work: 1, clock: 720000, waitingForYou: 0 } })).sub, "Agents worked for 12 min.");
-    const bar = open({ view: "timeline", part: "main@1" });
+    const bar = open({ view: "timeline", part: "main@1" }, session({ hidden: 0 }));
     assert.deepStrictEqual([bar.title, bar.sub, bar.back.go.part], ["main, 5 min of Bash", "At the same time: nobody else.", ""]);
     assert.deepStrictEqual(cells(bar), ["Step 3 | Ran the tests, failed | 3.3 min", "Step 4 | Ran a command | 1.7 min"]);
     assert.deepStrictEqual(cells(open({ view: "timeline", part: "main@1" }, { ...session(), trace: null })), ["Step 3 | 3.3 min", "Step 4 | 1.7 min"]);
-    assert.strictEqual(open({ view: "timeline", part: "agent-1@0" }).sub, "At the same time: Explore 2 and Explore 3.");
-    const busy = session();
+    assert.strictEqual(open({ view: "timeline", part: "agent-1@0" }, session({ hidden: 0 })).sub, "At the same time: Explore 2 and Explore 3.");
+    const busy = session({ hidden: 0 });
     busy.flame.agents.forEach((a) => { a.segments = [seg("model", 0, 1000, { n: 1 })]; });
     busy.line = inOrder(busy.flame, busy.overview, { width: 400, smallest: 2, gap: 20 });
     assert.strictEqual(open({ view: "timeline", part: "main@0" }, busy).sub, "At the same time: Explore 1, Explore 2 and Explore 3.");
     busy.flame.agents.push({ id: "agent-4", segments: [seg("model", 0, 1000, { n: 1 })] });
+    busy.overview.agents.push(row("agent-4"));
     assert.strictEqual(open({ view: "timeline", part: "main@0" }, busy).sub, "At the same time: 4 other agents.");
     assert.strictEqual(open({ view: "timeline", part: "main@99" }).title, "Timeline");
 });
@@ -720,4 +721,154 @@ test("the page's words and its two rules are here", () => {
         ["unknown", "no work", "unknown", "no work", "1 min", "1 min, some time unknown", "1 token"]);
     assert.deepStrictEqual(words.WAITING, ["Agent", "Task", "AskUserQuestion", "ExitPlanMode"]);
     assert.deepStrictEqual([{ outcome: "failed" }, { type: "error" }, { outcome: "denied" }, { outcome: "ok" }].map(words.isFailed), [true, true, false, false]);
+});
+
+test("no comparison while a length it compares with is not known", () => {
+    const long = step(1, { ms: 90000 });
+    const peers = [step(2), step(3), step(4)];
+    const ten = step(5, { ms: 9000 });
+    says("This was the longest step of main.", [long, ...peers], 1);
+    says("That is 9.0 times as long as its usual Bash step.", [...peers, ten, step(6, { tool: "Read", ms: 99000 })], 5);
+    const unsure = [{ ms: null, own: null, end: null, outcome: "unknown" }, { end: "guessed" }, { end: "running" }, { background: true }];
+    for (const o of unsure) {
+        never("longest", [long, ...peers, step(7, o)], 1);
+        never("longest", [step(1, { ms: 90000, ...o }), ...peers], 1);
+        never("its usual", [...peers, ten, step(7, o), step(6, { tool: "Read", ms: 99000 })], 5);
+    }
+    never("longest", [long, ...peers, reply(7, { ms: null, start: null, end: null })], 1);
+    never("longest", [long, ...peers, step(7, { type: "error", tool: null, outcome: null, ms: null })], 1);
+    says("This was the longest step of main.", [long, ...peers, prompt(7), step(8, { tool: "Agent", ms: null }), step(9, { outcome: "denied", ms: null })], 1);
+    never("longest", [step(1, { outcome: "denied", ms: 90000 }), ...peers], 1);
+});
+
+test("what may still change says so far, or yet", () => {
+    const running = [row("main", { status: "running" })];
+    says("This is the longest step of main so far.", [step(1, { ms: 90000 }), step(2), step(3)], 1, running);
+    says("It has not tried again yet.", [step(1, check(false))], 1, running);
+    says("No other Bash call has come after it yet.", [step(1, { outcome: "failed" })], 1, running);
+});
+
+test("a call that was not allowed could have been the next try", () => {
+    never("tried again", [step(3, check(false)), step(5, { outcome: "denied" })], 3);
+    never("try again", [step(3, check(false)), step(5, { outcome: "denied" })], 3);
+    says("It did not try again.", [step(3, check(false)), step(5, { tool: "Read", outcome: "denied" })], 3);
+});
+
+test("a guess says only what is known of the result", () => {
+    says("Its result isn't known, so its length is a guess.", [step(1, { end: "guessed", outcome: "unknown" })], 1);
+    never("result", [step(1, { end: "guessed", outcome: "ok" })], 1);
+    never("log", [step(1, { ms: null, own: null, end: null, outcome: "ok" })], 1);
+});
+
+test("nothing unusual is never said of what failed", () => {
+    const two = (outcome) => ({ outcome, checks: [{ kind: "test", same: 1, ok: false }, { kind: "lint", same: 2, ok: true }] });
+    assert.deepStrictEqual(meant([step(1, two("failed"))], 1), ["It failed."]);
+    assert.deepStrictEqual(meant([step(1, two("ok"))], 1), ["A check in it failed."]);
+    assert.deepStrictEqual(meant([step(1, { type: "error", tool: null, outcome: null, ms: null })], 1), ["It failed."]);
+});
+
+test("a started agent's failed calls are calls; API errors are named", () => {
+    const start = step(1, { type: "subagent", tool: "Agent", command: null, agent: "agent-1", ms: 0 });
+    const child = (o) => [row("main"), row("agent-1", { name: "Explore 2", time: { work: 3000, about: false, missing: false }, ...o })];
+    const api = { tool: null };
+    const bash = { tool: "Bash" };
+    says("Explore 2 worked for 3 s, with no failed calls and 1 API error.", [start], 1, child({ errors: [api] }));
+    says("Explore 2 worked for 3 s, with 1 failed call and 2 API errors.", [start], 1, child({ errors: [bash, api, api] }));
+    says("Explore 2 has worked for 3 s so far, with no failed calls.", [start], 1, child({ status: "running" }));
+    says("Explore 2 worked for 3 s, with no failed calls that are known.", [start], 1, child({ tools: [{ tool: "Bash", calls: 1, missing: true }] }));
+    assert.strictEqual(open({ agent: "main", part: "Errors" }, onlyCalls()).sub, "Calls of main that failed.");
+});
+const onlyCalls = () => {
+    const data = session();
+    data.overview.agents[0].errors = [{ n: 3, tool: "Bash", start: 0 }];
+    return data;
+};
+
+test("the other sentences that could be false", () => {
+    const value = (tools) => partsOf(row("main", { tools }))[0].value;
+    const t = (tool, calls) => ({ tool, calls, own: 0 });
+    assert.deepStrictEqual([value([t("Bash", 5), t("Read", 4)]), value([t("Bash", 4), t("Read", 3), t("Edit", 3)]), value([t("Bash", 3), t("Read", 3)])],
+        ["9 calls, mostly Bash", "10 calls, most often Bash", "6 calls"]);
+    assert.strictEqual(partsOf(row("main", { status: "running" }))[1].value, "118k tokens at the last request");
+    const running = session();
+    running.overview.agents[0].status = "running";
+    assert.strictEqual(open({ agent: "main", part: "Context" }, running).nums[0].label, "at the last request");
+    const custom = session();
+    custom.overview.agents.slice(1).forEach((a, i) => { a.name = `custom agent ${i + 1}`; });
+    custom.box = totalsOf(custom.flame, custom.overview, "time");
+    assert.strictEqual(open({ view: "flame", part: "group:agent-1" }, custom).sub, "3 custom agents.");
+    assert.strictEqual(open({ agent: "main" }, session({ hidden: 0 })).sub, "Opus 5.6. Started 3 agents.");
+    const lost = session({ hidden: 0 });
+    lost.overview.agents[3].parentId = null;
+    assert.strictEqual(open({ agent: "main" }, lost).sub, "Opus 5.6. Started at least 2 agents.");
+    const open_ = session();
+    open_.trace.steps = [step(1, { outcome: "unknown" }), step(2)];
+    assert.strictEqual(open({ view: "steps" }, open_).sub, "2 steps, none known to have failed.");
+    assert.strictEqual(open({ view: "timeline" }, session({ time: { work: 1, clock: 720000, waitingForYou: 0, unknown: 0 } })).sub, "Agents worked for 12 min.");
+});
+
+test("nobody else and nobody at work only when that is known", () => {
+    const bar = (o, hidden = 0) => {
+        const data = session({ hidden });
+        Object.assign(data.flame.agents[1], o);
+        data.line = inOrder(data.flame, data.overview, { width: 400, smallest: 2, gap: 20 });
+        return open({ view: "timeline", part: "main@1" }, data).sub;
+    };
+    assert.strictEqual(bar({}), "At the same time: nobody else.");
+    assert.strictEqual(bar({}, 1), "At the same time: no other agent seen.", "a hidden agent may have worked");
+    assert.strictEqual(bar({ segments: null }), "At the same time: no other agent seen.", "no stretch of it is known");
+    assert.strictEqual(bar({ segments: [seg("unknown", 300000, 1000)] }), "At the same time: unknown.");
+    assert.strictEqual(bar({ segments: [seg("unknown", 900000, 1000)] }, 1), "At the same time: no other agent seen.", "unknown at another time");
+    const some = session({ hidden: 0 });
+    some.flame.agents[1].segments = [seg("model", 300000, 1000, { n: 1 })];
+    some.flame.agents[2].segments = null;
+    some.line = inOrder(some.flame, some.overview, { width: 400, smallest: 2, gap: 20 });
+    assert.strictEqual(open({ view: "timeline", part: "main@1" }, some).sub, "At the same time: Explore 1.", "another agent has no times at all");
+    some.flame.agents[2].segments = [seg("unknown", 300000, 1000)];
+    assert.strictEqual(open({ view: "timeline", part: "main@1" }, some).sub, "At the same time: Explore 1. Others unknown.");
+    const quiet = overviewOf([row("main")]);
+    assert.strictEqual(words.atWork(0, [], quiet), "start: nobody at work");
+    for (const o of [{ time: { ...quiet.time, unknown: 1 } }, { time: { ...quiet.time, missing: true } }, { agents: [row("main", { time: null })] }, { hidden: 1 }])
+        assert.strictEqual(words.atWork(0, [], { ...quiet, ...o }), "start: no agent seen at work");
+});
+
+test("a bar joined over a wait counts only who worked while it did", () => {
+    const data = session();
+    data.flame.agents[0].segments = Array.from({ length: 200 }, (_, i) => seg("model", i * 3605000, 5000, { n: i + 1 }));
+    data.flame.agents[1].segments = [seg("model", 1800000, 1000, { n: 1 })]; // during a wait
+    data.flame.agents.slice(2).forEach((a) => { a.segments = []; });
+    data.overview.hidden = 0;
+    data.line = inOrder(data.flame, data.overview, { width: 400, smallest: 10, gap: 40 });
+    const bar = data.line.rows[0].bars[0];
+    assert.ok(bar.ms > 1800000 && bar.segments.length > 1);
+    assert.strictEqual(open({ view: "timeline", part: bar.key }, data).sub, "At the same time: nobody else.");
+});
+
+test("steps that followed the last prompt of a running agent may not be all", () => {
+    const running = [row("main", { status: "running" })];
+    says("2 steps have followed so far.", [prompt(1), reply(2), step(3)], 1, running);
+    says("1 step has followed so far.", [prompt(1), reply(2)], 1, running);
+    says("1 step followed.", [prompt(1), reply(2), prompt(3)], 1, running);
+    says("1 step followed.", [prompt(1), reply(2)], 1);
+});
+
+test("a result without a time says only that the length is unknown", () => {
+    says("How long it took is unknown.", [step(1, { ms: null, own: null, end: null, outcome: "ok" })], 1);
+});
+
+test("the fixed command words read well with the status behind them", () => {
+    const overview = overviewOf([row("main")]);
+    const did = (command, outcome) => didOf(step(1, { command, outcome }), overview, "main");
+    for (const command of ["Ran the tests and more", "Searched text and more", "Tried to save the work", "Tried to send the work",
+        "Tried to install packages", "Tried to remove packages", "A command that didn't run"]) {
+        assert.strictEqual(did(command, "failed"), `${command}, failed`);
+        assert.strictEqual(did(command, "denied"), `${command}, not allowed`);
+        assert.strictEqual(did(command, "unknown"), command);
+    }
+});
+
+test("an open step stays open when its command words change with its result", () => {
+    const old = side(1, [["agent-1", 5000]], [step(1, { command: "Saved the work", outcome: "unknown" })], []);
+    const fresh = side(2, [["agent-1", 5000]], [step(1, { command: "Tried to save the work", outcome: "failed" })], []);
+    assert.deepStrictEqual(carry(was({ agent: "agent-1", step: 1 }), old, fresh), { state: was({ agent: "agent-1", step: 1 }), isGone: false });
 });
