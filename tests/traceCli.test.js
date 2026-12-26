@@ -10,37 +10,6 @@ const f = require("./_traceFixture.js");
 
 const ENTRY = path.join(__dirname, "..", "dist", "index.js");
 
-// Stand-in until the reader's part is joined: buildSnapshot and stillAllowed over today's buildFacts, whose refusals are
-// the real ones. "changed" when a settings file reads differently.
-const joined = typeof require("../dist/trace/facts.js").buildSnapshot === "function";
-function standIn(trace) {
-    fs.renameSync(path.join(trace, "facts.js"), path.join(trace, "factsToday.js"));
-    fs.writeFileSync(path.join(trace, "facts.js"), `"use strict";
-const fs = require("fs");
-const path = require("path");
-const today = require("./factsToday.js");
-const read = (file) => { try { return fs.readFileSync(file, "utf8"); } catch { return ""; } };
-module.exports = { ...today, checkFacts: (tree) => tree, newNumbers: () => ({ agents: new Map(), files: new Map() }),
-    async buildSnapshot(file, projects, options) {
-        const settings = [path.join(options.dataRoot, "config.jsonc"), path.join(options.pluginRoot, "config.jsonc"),
-            path.join(path.dirname(projects), "settings.json")];
-        const policy = () => settings.map(read).join("|");
-        const before = policy();
-        const overview = await today.buildFacts(file, projects, { ...options });
-        const trace = await today.buildFactsTrace(file, projects, { ...options });
-        const subagents = path.join(file.slice(0, -6), "subagents");
-        return { revision: options.revision, overview, flame: {}, traces: [{ ...trace, agent: "main" }],
-            policy: before, read: policy, watch: [file, subagents, ...today.subagentPaths(file), ...settings] };
-    },
-    stillAllowed: (snapshot) => snapshot.read() === snapshot.policy ? "same" : "changed" };
-`);
-    for (const name of ["index.html", "style.css", ...["api", "motion", "info", "chip", "timeline", "steps", "app"]
-        .map((n) => `${n}.js`)]) {
-        if (!fs.existsSync(path.join(trace, "public", name)))
-            fs.writeFileSync(path.join(trace, "public", name), "");
-    }
-}
-
 // A fully pinned environment: the command can only see the temp folders.
 function sandbox() {
     const root = mkTemp("mm-cli-");
@@ -51,8 +20,6 @@ function sandbox() {
         CLAUDE_PLUGIN_ROOT: plugin, CLAUDE_PLUGIN_DATA: data };
     // The program runs from the plugin folder, as installed: any other folder named there is ignored.
     fs.cpSync(path.join(__dirname, "..", "dist"), path.join(plugin, "dist"), { recursive: true });
-    if (!joined)
-        standIn(path.join(plugin, "dist", "trace"));
     return { root, data, file, env, entry: path.join(plugin, "dist", "index.js") };
 }
 const listing = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {

@@ -32,9 +32,6 @@ const GONE_NAMES = [
   /metamorph-diff|codex-skills|cursor-hooks|scoring-model/,
 ];
 
-// "improve-status" is also the id of an element on the trace page, not only a deleted subcommand.
-const isPageId = (rel, name) => name === "improve-status" && rel.startsWith("dist/trace/public/");
-
 const SHIPPED = ["dist", "docs", "hooks", ".claude-plugin", "backups", "README.md", "SECURITY.md",
   "config.jsonc", "package.json"];
 
@@ -74,7 +71,7 @@ test("no shipped file names a deleted command, module or subcommand", () => {
   for (const rel of SHIPPED.flatMap(filesUnder)) {
     fs.readFileSync(path.join(ROOT, rel), "utf8").split("\n").forEach((line, i) => {
       const hit = GONE_NAMES.map((re) => re.exec(line)).find(Boolean);
-      if (hit && !isPageId(rel, hit[0])) found.push(`${rel}:${i + 1} ${hit[0]}`);
+      if (hit) found.push(`${rel}:${i + 1} ${hit[0]}`);
     });
   }
   assert.deepEqual(found, []);

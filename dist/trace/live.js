@@ -15,7 +15,6 @@ const RUNNING_MS = 5 * 60 * 1000;
 const TICK_MS = 10000;
 // File times come from a coarser clock, which can be some milliseconds behind.
 const CLOCK_MARGIN_MS = 50;
-const CHANGED = "Your settings or names changed. The session is being read again.";
 // Failures that mean the facts held so far may not be shown any more.
 const CLOSING = new Set(["excluded", "blocked", "settings", "changed"]);
 
@@ -88,7 +87,7 @@ async function followTrace(file, build, { stillAllowed = (snapshot) => facts.sti
         if (!gone)
             return;
         if (err?.reason === "changed")
-            refuse(409, CHANGED);
+            refuse(409, REASONS.changed);
         else
             refuse(403, err instanceof FactsError ? err.message : REASONS[err?.closes ? "settings" : "failed"]);
     }
@@ -103,7 +102,7 @@ async function followTrace(file, build, { stillAllowed = (snapshot) => facts.sti
         if (from !== drops || stillAllowed(snapshot) !== "same") {
             next = now() + pauseAfter(took);
             if (!held && !refused)
-                refuse(409, CHANGED);
+                refuse(409, REASONS.changed);
             return;
         }
         held = snapshot;
@@ -145,7 +144,7 @@ async function followTrace(file, build, { stillAllowed = (snapshot) => facts.sti
         if (said === "same")
             return null;
         if (said === "changed")
-            refuse(409, CHANGED);
+            refuse(409, REASONS.changed);
         else
             refuse(403, REASONS[said] ?? REASONS.settings);
         failures = 0;

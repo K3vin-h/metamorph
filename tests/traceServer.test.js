@@ -17,16 +17,6 @@ const DIST = path.join(__dirname, "..", "dist");
 const PUBLIC = path.join(DIST, "trace", "public");
 const CHANGED = "Your settings or names changed. The session is being read again.";
 
-// Stand-ins until the other parts are joined: the reader's two functions, and page files the web coder writes.
-const joined = typeof facts.buildSnapshot === "function";
-facts.newNumbers ??= () => ({ agents: new Map(), files: new Map() });
-if (!joined) {
-    facts.checkFacts = (tree) => tree;
-    const read = fs.readFileSync;
-    fs.readFileSync = (file, ...rest) => String(file).startsWith(PUBLIC) && !fs.existsSync(file)
-        ? Buffer.from("") : read(file, ...rest);
-}
-
 const names = { agents: new Set(demo.names.agents), skills: new Set(demo.names.skills) };
 const snapshot = () => ({ ...structuredClone(demo.snapshot), names });
 const still = (held = snapshot(), refused = null) => ({ snapshot: () => held, check: () => refused,
@@ -89,11 +79,9 @@ test("serves the listed files without a token, the four routes with one, and saf
         assert.equal((await call(server, "/api/ping")).json().data.revision, 1);
     }));
 
-test("every file the page's index.html names is served", (t) => {
+test("every file the page's index.html names is served", () => {
     const html = fs.readFileSync(path.join(PUBLIC, "index.html"), "utf8");
     const named = [...html.matchAll(/(?:src|href)="(\/[^"#?]*)"/g)].map((match) => match[1]);
-    if (!joined && named.includes("/overview.js"))
-        return t.skip("the old page: the web part is not joined");
     assert.ok(named.includes("/app.js"));
     return withServer(still(), async (server) => {
         for (const url of named)
@@ -225,46 +213,26 @@ test("close() ends a connection that is still open", { timeout: 5000 }, async ()
     }
 });
 
-// The same stand-ins, for a program of its own.
-const PRELOAD = `"use strict";
-const fs = require("fs");
-const facts = require(${JSON.stringify(path.join(DIST, "trace", "facts.js"))});
-if (typeof facts.buildSnapshot !== "function") {
-    facts.checkFacts = (tree) => tree;
-    const read = fs.readFileSync;
-    fs.readFileSync = (file, ...rest) => String(file).startsWith(${JSON.stringify(PUBLIC)}) && !fs.existsSync(file)
-        ? Buffer.from("") : read(file, ...rest);
-}
-`;
-
 test("serve-sample serves the three made-up sessions by name, 8 by default", { timeout: 30000 }, async () => {
-    const root = mkTemp("mm-sample-");
     const script = path.join(__dirname, "..", "scripts", "serve-sample.mjs");
-    const preload = path.join(root, "preload.js");
-    fs.writeFileSync(preload, PRELOAD);
-    try {
-        for (const [args, agents] of [[["1"], 1], [[], 8], [["8"], 8], [["60"], 60]]) {
-            const child = spawn(process.execPath, ["--require", preload, script, ...args, "--port", "0"]);
-            try {
-                const url = await new Promise((resolve, reject) => {
-                    child.stdout.on("data", (chunk) => resolve(String(chunk).trim()));
-                    child.on("exit", () => reject(new Error("exited")));
-                });
-                const [, port, token] = url.match(/:(\d+)\/#token=([0-9a-f]{64})$/);
-                const res = await call({ port: Number(port), token }, "/api/overview");
-                assert.equal(res.json().data.agents.length, agents, args.join(" "));
-            }
-            finally {
-                child.kill("SIGKILL");
-            }
+    for (const [args, agents] of [[["1"], 1], [[], 8], [["8"], 8], [["60"], 60]]) {
+        const child = spawn(process.execPath, [script, ...args, "--port", "0"]);
+        try {
+            const url = await new Promise((resolve, reject) => {
+                child.stdout.on("data", (chunk) => resolve(String(chunk).trim()));
+                child.on("exit", () => reject(new Error("exited")));
+            });
+            const [, port, token] = url.match(/:(\d+)\/#token=([0-9a-f]{64})$/);
+            const res = await call({ port: Number(port), token }, "/api/overview");
+            assert.equal(res.json().data.agents.length, agents, args.join(" "));
         }
-        for (const args of [["nope"], ["__proto__"], ["8", "--port", "x"]]) {
-            const res = spawnSync(process.execPath, [script, ...args], { encoding: "utf8", timeout: 10000 });
-            assert.equal(res.status, 1, args.join(" "));
-            assert.ok(!res.stderr.includes("    at "), res.stderr);
+        finally {
+            child.kill("SIGKILL");
         }
     }
-    finally {
-        rmTemp(root);
+    for (const args of [["nope"], ["__proto__"], ["8", "--port", "x"]]) {
+        const res = spawnSync(process.execPath, [script, ...args], { encoding: "utf8", timeout: 10000 });
+        assert.equal(res.status, 1, args.join(" "));
+        assert.ok(!res.stderr.includes("    at "), res.stderr);
     }
 });

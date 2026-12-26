@@ -36,19 +36,9 @@ function rows(w, extra = {}) {
 }
 const metaOf = (fields) => ({ agentType: "Explore", spawnDepth: 1, finished: true, ...fields });
 
-// The reader gives every entry of tools "missing"; the checker learns it in another branch, so a refusal of the
-// snapshot as built is checked again without it.
 function checked(snapshot, { isFresh = true } = {}) {
-    const copy = structuredClone({ revision: snapshot.revision, overview: snapshot.overview, flame: snapshot.flame,
-        traces: snapshot.traces });
-    const check = () => checkSnapshot({ snapshot: copy, names: snapshot.names, isFresh });
-    try {
-        check();
-    }
-    catch {
-        copy.overview.agents.forEach((a) => a.tools?.forEach((t) => delete t.missing));
-        check();
-    }
+    const { revision, overview, flame, traces, names } = snapshot;
+    checkSnapshot({ snapshot: structuredClone({ revision, overview, flame, traces }), names, isFresh });
     for (const part of [snapshot.overview, snapshot.flame, ...snapshot.traces])
         checkFacts(part, snapshot.names);
     return snapshot;
