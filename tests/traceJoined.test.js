@@ -25,7 +25,8 @@ function secret() {
     let made = "";
     for (let i = 0; i < 12; i++) {
         n = (n * 48271) % 2147483647;
-        made += letters[n % letters.length];
+        // A letter in every six: a revision or a time could hold six digits of a secret by chance.
+        made += letters[n % (i % 6 === 5 ? 8 : letters.length)];
     }
     secrets[secrets.length] = made;
     return made;

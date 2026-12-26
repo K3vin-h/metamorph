@@ -373,7 +373,8 @@ test("attack: no output holds any 6 characters of a planted secret", () => world
     assert.deepStrictEqual([overview.session.id, overview.agents[0].tokens], ["session", null]);
     const held = { revision: snapshot.revision, policy: 1, overview, flame, traces };
     assertClean(JSON.stringify(held), planted, "the snapshot");
-    assertClean(snapshot.policy, planted, "the policy");
+    // It never leaves, and holds hashes, in which six digits in a row can be those of a secret by chance.
+    assertClean(snapshot.policy, planted.filter((one) => !/^\d+$/.test(one)), "the policy");
 
     // What a failure says, and what a process that builds it prints.
     const child = `const f = require(${JSON.stringify(require.resolve("../dist/trace/facts.js"))});
@@ -1247,10 +1248,12 @@ test("a command with a reply, and output while a prompt is unanswered, keep the 
 // Counted, not timed: the calls to path.resolve and the characters each is given.
 async function resolved(run) {
     const before = path.resolve;
-    const seen = { calls: 0, longest: 0 };
+    const seen = { calls: 0, longest: 0, total: 0 };
     path.resolve = (...args) => {
         seen.calls += 1;
-        seen.longest = Math.max(seen.longest, args.join("").length);
+        const { length } = args.join("");
+        seen.longest = Math.max(seen.longest, length);
+        seen.total += length;
         return before(...args);
     };
     try {
@@ -1281,6 +1284,16 @@ test("a folder longer than any real one is not resolved against for each path of
     w.log(w.agent("bbb"), rows.map((row, i) => at(i + 1, row, `/${"d".repeat(100000)}`)));
     const { longest } = await resolved(() => w.build());
     assert.ok(longest < 10000, `${longest} characters were resolved at once`);
+}));
+
+test("the commands of one log stop being read when their paths have cost too much", () => world(async (w) => {
+    const command = `cat ${Array.from({ length: 1000 }, (_, i) => `f${i}`).join(" ")}`;
+    const folder = `/${"d".repeat(4000)}`;
+    w.log(w.main, [at(0, f.prompt("x"), w.at("repo"))]);
+    w.log(w.agent("bbb"), Array.from({ length: 40 }, (_, i) => at(i + 1,
+        f.assistant([f.toolUse(`a${i}`, "Bash", { command })], { requestRef: `r${i}` }), folder)));
+    const { total } = await resolved(() => w.build()); // 160 million without a limit
+    assert.ok(total < 90e6, `${total} characters were resolved`);
 }));
 
 test("a searched folder is not counted as a file", () => world(async (w) => {

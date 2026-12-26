@@ -296,15 +296,19 @@ function source(given, facts) {
             guard();
             isDropped();
             let snapshot;
+            let used; // copies: a build that then fails must not use up a number
             // Again when the limits changed while it was read.
-            do
-                snapshot = await facts.buildSnapshot(file, projects, { ...folders, numbers, have });
-            while (isDropped());
+            do {
+                used = numbers && { agents: new Map(numbers.agents), files: new Map(numbers.files) };
+                snapshot = await facts.buildSnapshot(file, projects, { ...folders, numbers: used, have });
+            } while (isDropped());
             guard();
             if (snapshot.same)
                 return snapshot;
+            const made = checked(facts, snapshot);
+            numbers = used;
             numbered = snapshot;
-            return checked(facts, snapshot);
+            return made;
         },
         check: (snapshot) => isOff() ? "settings" : facts.stillAllowed(snapshot),
     };
