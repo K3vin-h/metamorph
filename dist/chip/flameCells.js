@@ -5,7 +5,7 @@ const { canvas, chipCells, INK } = require("./cells.js");
 
 const TABS = [["agents", "Agents"], ["flame", "Flame graph"], ["timeline", "Timeline"], ["steps", "Steps"]];
 const KEYS = "a agents  f flame  l timeline  s steps  1-8 open  arrows Enter  b back  j k more  "
-    + "t time/tokens  x failed  r again  ? keys  q quit";
+    + "t time/tokens  x failed  r again  i notices  ? keys  q quit";
 const BESIDE = 96; // from here the chip stands to the right of the details
 const BAR = 12;
 const TONES = { gray: INK.line, white: INK.strong, bad: INK.bad, dim: INK.dim, name: INK.white };

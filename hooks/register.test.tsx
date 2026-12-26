@@ -601,6 +601,35 @@ test("after a resize only the newest revision is drawn again", async ($, on) => 
   await narrow.unmount();
 });
 
+const widthOf = async (ui: any) => (await ui.find({ type: "Raster" }))?.props.columns;
+const at = async ($: any, clock: any, bodyColumns: number) => {
+  const ui = await mounted($, clock, { bodyColumns });
+  const width = await widthOf(ui);
+  await ui.unmount();
+  return width;
+};
+
+test("a size whose drawing is no longer kept is drawn again when the pane returns to it", async ($, on) => {
+  const { clock } = world(on, { facts: { running: true, same: true } });
+  await run($);
+  for (const width of [36, 40, 44, 48, 52]) expect(await at($, clock, width)).toBe(width);
+
+  const ui = await mounted($, clock, { bodyColumns: 36 });
+  expect(await widthOf(ui)).toBe(36);
+  await ui.unmount();
+});
+
+test("a size that a newer revision dropped is drawn again when the pane returns to it", async ($, on) => {
+  const facts: Facts = {};
+  const { clock } = world(on, { facts });
+  await run($);
+  expect(await at($, clock, 52)).toBe(52);
+  facts.revision = 2;
+  expect(await at($, clock, 40)).toBe(40);
+
+  expect(await at($, clock, 52)).toBe(52);
+});
+
 test("a click drops what other sizes held for the old wish", async ($, on) => {
   const facts: Facts = {};
   const { clock } = world(on, { facts });

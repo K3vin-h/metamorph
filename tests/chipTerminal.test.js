@@ -141,6 +141,40 @@ test("an error of its own ends it with the terminal as it was, and without the e
     assert.doesNotMatch(w.seen.out, /SECRET/);
 });
 
+test("x switches to the failed steps only where something failed", async () => {
+    const w = world();
+    await settle();
+    await w.press("s", "x");
+    assert.match(w.screen(), /Steps of main[\s\S]*1-8 of 36/);
+    await w.press("q");
+    await w.done;
+});
+
+test("notices show as a small i with their number, and i shows them", async () => {
+    const notice = "Names are not shown, because file contents are withheld.";
+    const noted = () => {
+        const made = demo();
+        made.overview.notices = [notice];
+        return made;
+    };
+    const w = world({ build: noted });
+    await settle();
+    assert.match(w.screen(), /\r\ni 1$/);
+    assert.doesNotMatch(w.screen(), /withheld/);
+    await w.press("i");
+    assert.match(w.screen(), /i 1\r\nNames are not shown/);
+    assert.ok(w.screen().split("\r\n").length <= w.stdout.rows);
+    await w.press("i");
+    assert.doesNotMatch(w.screen(), /withheld/);
+    await w.press("q");
+    await w.done;
+    const none = world();
+    await settle();
+    assert.doesNotMatch(none.screen(), /i \d/);
+    await none.press("q");
+    await none.done;
+});
+
 // A real process: the fake is only that its output says it is a terminal.
 const HARNESS = `
 const { EventEmitter } = require("node:events");
