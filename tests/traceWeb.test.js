@@ -578,6 +578,17 @@ test("without a connection the page says so, keeps what it has and goes on", asy
     assert.ok(p.ids.get("tell").hidden);
 });
 
+test("why the session isn't followed is said as long as the server gives a reason", async () => {
+    const p = await open(8);
+    p.server.answer = (url, answer) => url === "/api/ping"
+        ? [200, { revision: 1, reason: "the log can't be read", retrying: true }] : answer(url);
+    await p.ping();
+    assert.equal(p.text("tell"), "Not following: the log can't be read. Trying again.");
+    p.server.answer = null;
+    await p.ping();
+    assert.ok(p.ids.get("tell").hidden);
+});
+
 test("an address without its token, or with a wrong one, says what to open", async () => {
     const p = await open(8, { hash: "" });
     assert.match(p.text("tell"), /^Open the full URL/);
