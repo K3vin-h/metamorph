@@ -22,7 +22,7 @@ The file is `config.jsonc` in the data folder. It may contain comments when you 
 |---------|--------|---------|----------|
 | `mode` | `suggest` only | Cannot auto-apply | Metamorph only suggests |
 | `read.transcripts` | `full`, `redacted`, `off` | `redacted` | Transcript privacy |
-| `read.denyGlobs` | up to 100 globs of up to 256 characters | `projects/**/secrets*`, `**/*.env*`, `**/.env`, `**/credentials*` | Files withheld by `trace` |
+| `read.denyGlobs` | up to 100 globs of up to 256 characters | `projects/**/secrets*`, `**/*.env*`, `**/.env`, `**/credentials*` | Files withheld by `trace`. A pattern starting `/` is an absolute path, `~/` is below your home folder, any other is relative to `~/.claude` ([details](privacy-model.md#deny-read-globs)) |
 | `trace.exclude.agents`, `.projects`, `.sessions` | up to 200 entries each, in the forms given above | empty | Agent types or IDs, project folders, and session IDs (8 or more characters) to hide. Agent IDs are the ones in the logs: the names `trace` shows, `agent 1`, `agent 2` and so on, are not agent IDs (an ID holds no space) and match nothing here, so name the type instead. `trace` applies these and Claude Code's `Read` rules |
 | `write.targets.agents` | `true`, `false` | `true` | Allow edits to agents |
 | `write.targets.skills` | `true`, `false` | `true` | Allow edits to skills |

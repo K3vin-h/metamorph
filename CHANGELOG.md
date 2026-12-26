@@ -45,6 +45,7 @@ Going back to version 1 after deleting these files loses its history.
 
 ### Fixed
 
+- A `read.denyGlobs` rule that starts with `/` (or `//`) or `~/` now works: it used to match no file, with no warning. A linked home folder or `~/.claude` no longer lets Session Trace show a file that a rule covers. A `?` in a deny-read rule is now any one character or itself, and a rule with many wildcards now rarely stalls the trace.
 - Rollback restores a byte-exact backup even when it has an odd number of code fences.
 - `rollback-file` accepts only an exact record key or path, and a record whose key, file and backup disagree is refused.
 - A backup still restores after the Claude folder moved and left a link.

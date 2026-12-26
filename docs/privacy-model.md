@@ -23,7 +23,7 @@ While the page is open, `trace` reads the log again whenever it changes, and the
 
 ## What is withheld
 
-Your `read.denyGlobs` apply, plus a built-in list that cannot be turned off. Case is ignored. The built-in list:
+Your `read.denyGlobs` apply (read as in [Deny-read globs](#deny-read-globs); `trace` also reads `~`, `$HOME` and `${HOME}` in a log as your home folder), plus a built-in list that cannot be turned off. Case is ignored. The built-in list:
 
 - any name containing `.env`, and everything in a `.env...` folder
 - files and folders ending in `credentials`, folders with `credentials` in the name, and `secrets` files and folders
@@ -50,6 +50,25 @@ What gets withheld:
 
 The text is replaced by `[withheld: ...]` with the reason. A title keeps at most the tool name, the kind of a denial and a file tool's path. Past 16 different kinds of denial on one call, which no real session has, further titles keep only the kind and tool. The path line under a withheld step keeps a file tool's own path, not paths read out of a shell command.
 
+### Deny-read globs
+
+How a `read.denyGlobs` pattern is read:
+
+| Pattern starts with | Means |
+|---------------------|-------|
+| `/` (or `//`) | an absolute path, such as `/srv/keys/**` |
+| `~/` | a path below your home folder, such as `~/private/**` |
+| anything else | a path relative to Claude Code's folder (`~/.claude`, or `CLAUDE_CONFIG_DIR`); for a file outside it, the absolute path without its leading `/` |
+
+A linked home folder or a linked Claude Code folder does not get round a rule: both the link and the real spelling are tried. Not covered:
+
+- links anywhere else, such as a folder inside `~/.claude` that points elsewhere, or a rule or log path that passes through another link: they are not followed
+- `~` on its own, `~user/...`, `$HOME` or `${HOME}`, a drive letter (`C:/...`), and `.` or `..` parts in a `/` or `~/` pattern: these match no file, so write `~/...` or `/...`. A backslash in a pattern is not a separator: use `/`
+- a folder named without `/**` (`~/private`): that names the folder, not the files in it. In a `/` or `~/` pattern a trailing `/` covers them; in any other pattern a trailing `/` matches no file
+- `[abc]` and `{a,b}`: read as written. Apart from `*` and `**`, only `?` is special: it is any one character except `/`, or itself (in a pattern not starting `/` or `~/` it can also make the character before it optional, which only denies more)
+- spaces at the start or end of a pattern are not trimmed: they are part of it
+- a quoted path with parentheses in a shell command, such as `cat 'app/(auth)/page.tsx'`, is cut at the parentheses: it can miss a rule that names the file, and `app/**` too. A rule that names the folder above them itself (`**/app`) covers it
+
 ## Scrubbing
 
 Secrets are scrubbed with `scrubSecrets` plus stricter rules for `trace`. Scrubbed text is marked "redacted". Text that cannot be checked, including a piece holding part of a secret split across two pieces, is withheld. It is best effort.
@@ -68,6 +87,7 @@ A stricter filter for screens with text (`dist/trace/safeText.js`) has not passe
 - a file name built from a variable, an escape such as `\x20`, or a wildcard in the middle (`cat private*notes.txt`), when only your own rule covers it
 - `rg --heading` output without line numbers, and headings or `rg --json` output for a name with a space, such as `my prod.env`
 - a renamed or linked copy of a denied file, or a script that prints secrets without naming a file
+- when only your own rule covers the file: a path over 1,024 characters (only its end is checked), your home folder written `~yourname` or reached by a bare `cd`, a folder reached by `cd` with an option other than `--` (`cd -P folder`), and on Windows Git Bash (`/c/Users/...`) or `\\?\` paths
 - a secret split by `__` or `:` inside a tool or skill name, where the name is part of longer text such as a prompt or the `skill` input of a tool other than Skill; names shown as names (also hook names, `<command-name>` tags, types, and denial kinds and API error values that hold `__` or `:`) are checked piece by piece, and joined runs of pieces for recognisable token shapes, and withheld. After 1,000,000 characters of names in one session, which no real session has, names not seen before are withheld unchecked
 - the body text of an unknown block, which still shows its type
 - a fixed-length `AIza` key that holds `__` itself and is also split by another `__` inside a tool or skill name
