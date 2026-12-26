@@ -6,6 +6,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const zlib = require("node:zlib");
 const { spawnSync } = require("node:child_process");
 const { main } = require("../dist/chip/session.js");
 const { FactsError } = require("../dist/trace/factsCheck.js");
@@ -31,6 +32,9 @@ const revised = (s, revision) => {
     for (const part of [s, s.overview, s.flame, ...s.traces]) part.revision = revision;
     return s;
 };
+// How the snapshot travels, both ways: gzip, then base64.
+const pack = (value) => zlib.gzipSync(JSON.stringify(value)).toString("base64");
+const unpack = (text) => JSON.parse(zlib.gunzipSync(Buffer.from(text, "base64")));
 const policy = (text) => parseInt(crypto.createHash("sha256").update(text).digest("hex").slice(0, 12), 16);
 const heldOf = (s, o = {}) => ({ revision: s.revision, policy: policy(s.policy), overview: s.overview, flame: s.flame,
     traces: s.traces, ...o });
@@ -57,7 +61,8 @@ function stand({ built = () => snapshot(), allowed = "same", check = () => {} } 
 
 async function run(args, { stdin = { live: null, held: null }, ...rest } = {}) {
     let out = "";
-    await main(args, { stdin: () => JSON.stringify(stdin), stdout: { write: (t) => { out += t; } }, ...rest });
+    const sent = stdin && { ...stdin, held: stdin.held && typeof stdin.held === "object" ? pack(stdin.held) : stdin.held };
+    await main(args, { stdin: () => JSON.stringify(sent), stdout: { write: (t) => { out += t; } }, ...rest });
     return out;
 }
 const SIZE = ["--columns", "60", "--rows", "30", "--pixels", "480x480"];
@@ -80,8 +85,9 @@ test("one answer holds what is drawn, a picture only when asked, and the snapsho
     assert.strictEqual(kept.head, "This session: facts only, no text from the log");
     assert.strictEqual(Buffer.from(kept.chip.png, "base64").subarray(1, 4).toString(), "PNG");
     assert.strictEqual(kept.chip.cells, undefined);
-    assert.deepStrictEqual(Object.keys(kept.held).sort(), ["flame", "overview", "policy", "revision", "traces"]);
-    assert.strictEqual(kept.held.policy, policy("rules"));
+    assert.match(kept.held, /^H4sI[A-Za-z0-9+/]+=*$/);
+    assert.deepStrictEqual(Object.keys(unpack(kept.held)).sort(), ["flame", "overview", "policy", "revision", "traces"]);
+    assert.strictEqual(unpack(kept.held).policy, policy("rules"));
     assert.strictEqual((await ask([], { facts })).held, null);
     assert.strictEqual(seen.options[0].have, 0, "a first reading still counts its revision from the files");
     assert.strictEqual(seen.options[0].isCurrent, true);
@@ -107,7 +113,7 @@ test("--have answers `same`, and --fresh reads without the kept snapshot", async
     const out = await ask(["--fresh", "--keep"], { facts: fresh.facts, stdin: { held } });
     assert.strictEqual(fresh.seen.options[0].held, undefined);
     assert.strictEqual(fresh.seen.options[0].have, 0);
-    assert.strictEqual(out.held.revision, 7);
+    assert.strictEqual(unpack(out.held).revision, 7);
 });
 
 test("after a rebuild an open agent is found under its new number", async () => {
@@ -129,6 +135,16 @@ test("a kept snapshot of other rules or of another session is thrown away", asyn
         // The reader would take one of the same rules as it is: another log's never reaches it.
         if (held.policy !== 1)
             assert.strictEqual(seen.options[0].held, undefined);
+    }
+});
+
+test("a snapshot that unpacks past 50 MB, or not at all, is thrown away", async () => {
+    const bomb = pack({ ...heldOf(snapshot()), pad: "x".repeat(51 * 1024 * 1024) });
+    for (const held of [bomb, "H4sIAAAA", "not packed", 7]) {
+        const { facts, seen } = stand();
+        const out = await ask(["--agent", "main"], { facts, stdin: { held } });
+        assert.strictEqual(seen.options[0].held, undefined);
+        assert.match(out.gone, /no longer in the session/);
     }
 });
 
@@ -200,7 +216,9 @@ test("a long snapshot on stdin arrives whole, and one past the cap is dropped", 
     for (const [length, seen] of [[3 * 1024 * 1024, String(3 * 1024 * 1024)], [53 * 1024 * 1024, "none"]]) {
         const held = { revision: 1, policy: 1, overview: { agents: [], session: { id: ID } }, flame: { agents: [] }, traces: [],
             pad: "x".repeat(length) };
-        const child = spawnSync(process.execPath, ["-e", harness], { input: JSON.stringify({ live: null, held }), encoding: "utf8",
+        // Padding that gzip can't shrink to nothing is not needed: stdin itself is padded past the cap.
+        const input = JSON.stringify({ live: null, held: pack(held), rest: length > 52 * 1024 * 1024 ? "x".repeat(length) : "" });
+        const child = spawnSync(process.execPath, ["-e", harness], { input, encoding: "utf8",
             timeout: 30000, maxBuffer: 1024 * 1024 });
         assert.strictEqual(child.stderr, seen, child.error && child.error.code);
     }

@@ -144,3 +144,24 @@ test("the smallest room the program takes still gives an answer", () => {
     for (const state of [{}, { agent: "main" }])
         assert.ok(at(many, state, { columns: 8, rows: 8 }).rows.length);
 });
+
+test("a timeline in a very narrow room still draws", () => {
+    for (let columns = 1; columns <= 12; columns++)
+        for (const state of [{ view: "timeline" }, { view: "timeline", agent: "main" }])
+            assert.ok(at(many, state, { columns, rows: 0 }).lines.length, `${columns}`);
+});
+
+test("an opened group stays open in a room without a chip", () => {
+    const size = { columns: 36, rows: 10 };
+    const shared = at(many, {}, size).chip.blocks.find((b) => b.go.part);
+    for (const smaller of [{ columns: 30, rows: 10 }, { columns: 30, rows: 0 }, { columns: 120, rows: 60 }]) {
+        const open = at(many, shared.go, smaller);
+        assert.strictEqual(open.gone, "", JSON.stringify(smaller));
+        assert.strictEqual(open.title, shared.label);
+    }
+});
+
+test("Steps says whether something failed, for the All / Failed switch", () => {
+    assert.strictEqual(at(demo, { view: "steps" }).hasFailed, false);
+    assert.strictEqual(at(demo, { view: "steps", agent: "agent-7" }).hasFailed, true);
+});

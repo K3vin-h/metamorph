@@ -192,7 +192,7 @@ async function runTerminal({ build, check, head, stdin, stdout, env = process.en
             open(shown.up);
         else if (key === "t" && state.view === "flame")
             open({ ...state, measure: state.measure === "tokens" ? "time" : "tokens", part: "", at: 0 });
-        else if (key === "x" && state.view === "steps")
+        else if (key === "x" && shown.hasFailed)
             open({ ...state, only: state.only ? "" : "failed", step: 0, at: 0 });
         else if (key === "?") {
             keys = !keys;

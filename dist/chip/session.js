@@ -6,6 +6,7 @@
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const zlib = require("zlib");
 const factsFile = require("../trace/facts.js");
 const { NO_SETTINGS, UUID } = require("../trace/factsCheck.js");
 const { findSession } = require("../trace/findSession.js");
@@ -80,6 +81,25 @@ function readStdin() {
 
 const policyOf = (policy) => parseInt(crypto.createHash("sha256").update(String(policy)).digest("hex").slice(0, 12), 16);
 
+// A kept snapshot travels as text, both ways (gzip, then base64), so that it stays under one run's output limit.
+const HELD_MOST = 50 * 1024 * 1024; // unpacked
+function pack(held) {
+    const text = JSON.stringify(held);
+    return Buffer.byteLength(text) > HELD_MOST ? null : zlib.gzipSync(text).toString("base64");
+}
+
+// What can't be unpacked is a snapshot of no shape: it is thrown away, and what was open is said to be gone.
+function unpack(text) {
+    if (text === null || text === undefined)
+        return null;
+    try {
+        return JSON.parse(zlib.gunzipSync(Buffer.from(text, "base64"), { maxOutputLength: HELD_MOST })) ?? {};
+    }
+    catch {
+        return {};
+    }
+}
+
 // stdin is not trusted: a kept snapshot of another shape is no snapshot.
 const isHeld = (h) => Boolean(h && typeof h === "object" && Number.isSafeInteger(h.revision) && Number.isSafeInteger(h.policy)
     && Array.isArray(h.overview?.agents) && Array.isArray(h.flame?.agents) && Array.isArray(h.traces));
@@ -101,7 +121,7 @@ function piped(stdin, dataRoot, log) {
     catch {
         // Not saved, or none came: what did come still applies, and without any the session counts as unknown.
     }
-    return { live: sent?.live ?? undefined, held: sent?.held ?? null };
+    return { live: sent?.live ?? undefined, held: unpack(sent?.held) };
 }
 
 // The running session: its log and the folders the program reads.
@@ -203,8 +223,8 @@ async function answer(given, facts, stdin) {
     }
     // The pane has the kept one already.
     const isNew = given.keep && !given.demo && !(isHeld(held) && held.revision === snapshot.revision);
-    made.held = isNew ? { revision: snapshot.revision, policy: policyOf(snapshot.policy), overview: snapshot.overview,
-        flame: snapshot.flame, traces: snapshot.traces } : null;
+    made.held = isNew ? pack({ revision: snapshot.revision, policy: policyOf(snapshot.policy), overview: snapshot.overview,
+        flame: snapshot.flame, traces: snapshot.traces }) : null;
     // Last, right before it is printed, also for a kept snapshot.
     if (!given.demo) {
         const allowed = facts.stillAllowed(snapshot);

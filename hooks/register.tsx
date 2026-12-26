@@ -12,7 +12,7 @@ const TABS: [Want["view"], string][] = [["agents", "Agents"], ["flame", "Flame g
 const VIEW_KEYS: Record<string, Want["view"]> = { a: "agents", f: "flame", l: "timeline", s: "steps" };
 const BASE: Want = { view: "agents", agent: null, part: "", step: 0, measure: "time", only: "", at: 0 };
 const KEYS = "a agents  f flame  l timeline  s steps  1-8 open  b back  j k more  t time/tokens  x all/failed  "
-  + "r read again  p picture  n new terminal  c close  ? keys";
+  + "r read again  p picture  n new terminal  c close  i notices  ? keys";
 const COLORS: Record<Tone, string> = { name: "#ffffff", value: "#9a9ca4", bad: "#ff5c48", dim: "#55575e", gray: "#777b87", white: "#e6e8ec" };
 // Behind the words on the chip, so that they show on a light theme too.
 const DIE = "#000000";
@@ -50,6 +50,7 @@ const view = atom({ plugin: "metamorph", key: "view" } as const, {
   want: BASE,
   turn: 0,
   keys: false,
+  info: false,
   shown: {},
   command: "",
   copied: false,
@@ -71,15 +72,18 @@ type Job = {
   picture: boolean;
   fresh?: boolean;
   have?: number;
+  timed?: boolean; // asked by the timer
+  again?: boolean; // the one reading that follows "changed"
 };
 
 // Memory of this process. The snapshot is never put in $.state, and closing the pane drops all of it.
-let held: { log: string; value: unknown } | null = null;
+let held: { log: string; revision: number; value: string } | null = null; // the program's packed text
 let wished: Job | null = null; // the newest wish that no run has taken yet
 let onScreen: Job | null = null; // what was drawn last
 let answered: Answer | null = null; // and the answer in it, for the keys
 let timer: Timer | null = null;
-let asked = "";
+// One run for each wish and size; only a timer or a key asks for one again.
+const ran = new Set<string>();
 let isRunning = false;
 let isFresh = false; // "Read again" was pressed
 let epoch = 0; // closing and reopening: what was asked before is thrown away
@@ -108,6 +112,8 @@ const plain = (text: string) =>
 const session = (log: string) => log.slice(log.lastIndexOf("/") + 1);
 const wishOf = (turn: number, log: string, want: Want) => `${turn}:${session(log)}:${JSON.stringify(want)}`;
 
+const runOf = (job: Job) => `${job.size}:${wishOf(job.turn, job.log, job.want)}`;
+
 async function script($: EngineInterface) {
   const env = await $.process.hookEnv();
   return { env, path: `${env.CLAUDE_PLUGIN_ROOT}/dist/chip/session.js` };
@@ -130,26 +136,29 @@ function argsOf(job: Job, isKeep: boolean) {
   ];
 }
 
-type Made = (Answer & { held?: unknown; same?: undefined; reason?: undefined }) | { reason: string } | { same: true; reason?: undefined };
+type Made = (Answer & { held?: string | null; same?: undefined }) | { same: true };
 
 // The program's answer, or why there is none, in our own words.
-async function ask($: EngineInterface, job: Job): Promise<Made | { error: string }> {
+async function ask($: EngineInterface, job: Job): Promise<Made | { error: string; isChanged?: boolean }> {
   const isSession = job.source === "session";
   if (isSession && !job.log) return { error: NO_LOG };
   let out;
   try {
     const { env, path } = await script($);
-    let stdin;
-    if (isSession) {
-      const { value: rules } = await $.state.get(RULES);
-      stdin = JSON.stringify({ live: rules ?? null, held: held?.log === job.log ? held.value : null });
-    }
+    const live = isSession ? (await $.state.get(RULES)).value ?? null : null;
+    const start = (isKeep: boolean) => $.process.run(["node", path, ...argsOf(job, isKeep)], {
+      env,
+      timeoutMs: TIMEOUT_MS,
+      ...(isSession ? { stdin: JSON.stringify({ live, held: held?.log === job.log ? held.value : null }) } : {}),
+    });
     const isKeep = isSession && noKeep !== job.log;
-    out = await $.process.run(["node", path, ...argsOf(job, isKeep)], { env, timeoutMs: TIMEOUT_MS, ...(stdin ? { stdin } : {}) });
-    // Too much for one run: once more without the snapshot, and no more of it for this session.
+    out = await start(isKeep);
+    // Too much for one run: once more without a snapshot, and no more of it for this session. An older one would
+    // not hold what is newer, so it is dropped too.
     if (out.isStdoutTruncated && isKeep) {
       noKeep = job.log;
-      out = await $.process.run(["node", path, ...argsOf(job, false)], { env, timeoutMs: TIMEOUT_MS, ...(stdin ? { stdin } : {}) });
+      held = null;
+      out = await start(false);
     }
   } catch {
     return { error: "The facts program could not be run, or took too long." };
@@ -158,7 +167,7 @@ async function ask($: EngineInterface, job: Job): Promise<Made | { error: string
   if (out.exitCode !== 0) return { error: FAILED };
   try {
     const made = JSON.parse(out.stdout);
-    if (typeof made.reason === "string") return { error: WHY[made.reason] ?? WHY.failed! };
+    if (typeof made.reason === "string") return { error: WHY[made.reason] ?? WHY.failed!, isChanged: made.reason === "changed" };
     return made.same === true || (made.state && Array.isArray(made.rows) && Array.isArray(made.notices)) ? made : { error: FAILED };
   } catch {
     return { error: FAILED };
@@ -174,7 +183,7 @@ function later($: EngineInterface, answer: Answer | null) {
   timer = $.clock.after(wait, () => {
     if (!onScreen) return;
     const again = answered ? (answered.ticking ? { fresh: true } : { have: answered.revision }) : {};
-    wished = { ...onScreen, ...again };
+    wished = { ...onScreen, ...again, timed: true };
     return void pump($);
   });
 }
@@ -183,41 +192,52 @@ async function run($: EngineInterface, job: Job) {
   const mine = epoch;
   const start = Date.now();
   const made = await ask($, job);
+  // Closed or reopened since: nothing of it is kept. Another session's answer is never drawn: see ui.render.
   if (mine !== epoch) return;
-  const now = job.source === "session" ? (await $.session.info().then(info => info.transcriptPath, () => undefined)) ?? "" : "";
-  // Another session since: its facts are never shown as this one's.
-  if (mine !== epoch || now !== job.log) return;
 
   if ("error" in made) {
     held = null;
     answered = null;
-    asked = `${job.size}:${wishOf(job.turn, job.log, BASE)}`;
-    await update($, view, (v): View => ({
-      ...v,
-      want: BASE,
-      shown: { [job.size]: { session: session(job.log), wish: wishOf(v.turn, job.log, BASE), error: made.error } },
-    }));
-    return later($, null);
+    let turn = job.turn;
+    await update($, view, (v): View => {
+      turn = v.turn;
+      const wish = wishOf(v.turn, job.log, BASE);
+      // Another size shows this one too until its timer: each wish and size is run once.
+      const entry: Shown = { session: session(job.log), wish, error: made.error };
+      return { ...v, want: BASE, shown: { [job.size]: entry } };
+    });
+    ran.add(runOf({ ...job, turn, want: BASE }));
+    // The settings changed under the reading: the next one follows at once, one time.
+    if (made.isChanged && !job.again && !wished) wished = { ...job, turn, want: BASE, have: undefined, fresh: false, again: true };
+    else later($, null);
+    return;
   }
-  if (made.reason !== undefined) return;
   if (made.same) return later($, answered);
 
-  const { held: fresh, ...answer } = made;
-  if (fresh) held = { log: job.log, value: fresh };
-  // A reading of the logs. Without a kept snapshot every run is one.
-  if (fresh || noKeep === job.log) took = Date.now() - start;
-  const isStale = (await read($, view)).turn !== job.turn || (wished !== null && wished.turn !== job.turn);
-  if (isStale) return;
-  answered = answer;
-  asked = `${job.size}:${wishOf(job.turn, job.log, answer.state)}`;
+  const { held: packed, ...answer } = made;
+  // A reading of the logs: it came with a snapshot, or there is none to use.
+  if (packed || held?.revision !== answer.revision) took = Date.now() - start;
+  // A newer wish wins.
+  let isDrawn = false;
   await update($, view, (v): View => {
-    if (v.turn !== job.turn) return v;
+    isDrawn = v.turn === job.turn && (wished === null || wished.turn === job.turn);
+    if (!isDrawn) return v;
     const wish = wishOf(v.turn, job.log, answer.state);
     const entry: Shown = { session: session(job.log), wish, answer };
-    // Only what is on screen now is kept, for a few sizes, so two screens don't take turns.
-    const others = Object.entries(v.shown).filter(([size, s]) => size !== job.size && s.wish === wish);
+    // Only the newest reading of what is on screen is kept, for a few sizes, so two screens don't take turns.
+    const others = Object.entries(v.shown).filter(([size, s]) => size !== job.size && s.wish === wish && s.answer?.revision === answer.revision);
     return { ...v, want: answer.state, shown: Object.fromEntries([...others, [job.size, entry]].slice(-KEPT)) };
   });
+  // The numbers on screen are those of the kept snapshot: that of an answer not drawn does not take its place.
+  if (!isDrawn && (held || answered)) return;
+  // A newer reading without a snapshot leaves no older one.
+  if (packed) held = { log: job.log, revision: answer.revision, value: packed };
+  else if (held?.revision !== answer.revision) held = null;
+  if (!isDrawn) return;
+  // The timer brought something new: the other sizes may ask for it once.
+  if (job.timed) ran.clear();
+  ran.add(runOf({ ...job, want: answer.state }));
+  answered = answer;
   later($, answer);
 }
 
@@ -229,6 +249,7 @@ async function pump($: EngineInterface) {
     while (wished) {
       const job = wished;
       wished = null;
+      ran.add(runOf(job));
       await run($, job);
     }
   } finally {
@@ -249,22 +270,14 @@ async function close($: EngineInterface) {
   await $.ui.close({ id: PANE });
 }
 
-// A timed question must not take the place of a new wish: its `same` would leave that one undrawn.
-function hush() {
-  timer?.cancel();
-  timer = null;
-}
-
 // A click: the next drawing is made by a run, with the snapshot in memory.
 async function open($: EngineInterface, go: Want | null | undefined) {
   if (!go) return;
-  hush();
   await update($, view, (v): View => ({ ...v, want: go, turn: v.turn + 1 }));
 }
 
 const readAgain = async ($: EngineInterface) => {
   isFresh = true;
-  hush();
   await update($, view, (v): View => ({ ...v, turn: v.turn + 1 }));
 };
 
@@ -279,7 +292,6 @@ async function terminal($: EngineInterface) {
 }
 
 async function changeMode($: EngineInterface) {
-  hush();
   const next = await update($, view, (v): View => ({ ...v, mode: v.mode === "picture" ? "chars" : "picture", turn: v.turn + 1 }));
   await $.store.set((await terminal($)).key, next.mode);
 }
@@ -344,11 +356,12 @@ async function press($: EngineInterface, key: string) {
   else if (key === "j") await open($, now?.down);
   else if (key === "k") await open($, now?.up);
   else if (key === "t" && want.view === "flame") await open($, { ...want, measure: want.measure === "tokens" ? "time" : "tokens", part: "", at: 0 });
-  else if (key === "x" && want.view === "steps") await open($, { ...want, only: want.only ? "" : "failed", step: 0, at: 0 });
+  else if (key === "x" && want.view === "steps" && now?.hasFailed) await open($, { ...want, only: want.only ? "" : "failed", step: 0, at: 0 });
   else if (key === "r") await readAgain($);
   else if (key === "p") await changeMode($);
   else if (key === "n") await newTerminal($, surfaceNow);
   else if (key === "c") await close($);
+  else if (key === "i") await update($, view, (s): View => ({ ...s, info: !s.info }));
   else if (key === "?") await update($, view, (s): View => ({ ...s, keys: !s.keys }));
 }
 
@@ -388,7 +401,8 @@ export const register: Register = on => {
     const mode = saved === "picture" || saved === "chars" ? saved : first;
     const source = args === "demo" ? "demo" : "session";
     forget();
-    await update($, view, (v): View => ({ ...v, source, mode, want: BASE, shown: {}, turn: v.turn + 1, command: "", keys: false }));
+    ran.clear();
+    await update($, view, (v): View => ({ ...v, source, mode, want: BASE, shown: {}, turn: v.turn + 1, command: "", keys: false, info: false }));
     await $.ui.open({ id: PANE, title: "metamorph", focus: true, columns: 64, rows: 40 });
     return {};
   });
@@ -434,15 +448,14 @@ export const register: Register = on => {
     // Only session.info: $.session.identity is the account. The log's path goes to the program; what is kept holds
     // only its file name, the session.
     const log = v.source === "demo" ? "" : (await $.session.info().then(info => info.transcriptPath, () => undefined)) ?? "";
-    if (held && held.log !== log) held = null;
     const size = `${columns}x${rows}:${pixels}:${picture ? "picture" : "chars"}`;
     const wish = wishOf(v.turn, log, v.want);
     const job: Job = { turn: v.turn, source: v.source, log, want: v.want, size, columns, rows, pixels, picture };
     onScreen = job;
     const entry = v.shown[size];
-    if (entry?.wish !== wish && asked !== `${size}:${wish}`) {
-      asked = `${size}:${wish}`;
-      hush();
+    if (entry?.wish !== wish && !ran.has(runOf(job)) && !(wished && runOf(wished) === runOf(job))) {
+      // A timed question must not take the place of this one: its `same` would leave this undrawn.
+      timer?.cancel();
       wished = isFresh ? { ...job, fresh: true } : job;
       isFresh = false;
       // A render hook may not write state, so the program runs from a timer.
@@ -460,7 +473,9 @@ export const register: Register = on => {
       else if ((await terminal($)).first === "chars") hint = "This terminal can't show one.";
     }
 
-    const chip = compact ? null : answer?.chip;
+    // One standing in from another screen may hold only the drawing this one can't show.
+    const drawn = answer?.chip && (Raster && answer.chip.cells !== undefined || answer.chip.png !== undefined) ? answer.chip : null;
+    const chip = compact ? null : drawn;
     const isOverview = answer?.state.view === "timeline" && !answer.state.agent && !answer.state.part;
     const segments = (line: { text: string; tone: Tone }[]) => line.map(s => <Text color={COLORS[s.tone]}>{plain(s.text)}</Text>);
     const labelWide = Math.min(
@@ -501,7 +516,7 @@ export const register: Register = on => {
             {chip.cells !== undefined && Raster ? (
               <Raster key="chip" columns={chip.columns} rows={chip.rows} cells={chip.cells} />
             ) : (
-              <Image source={{ png: chip.png ?? "" }} columns={chip.columns} rows={chip.rows} alt={plain(`Chip drawing: ${answer!.head}`)} />
+              <Image source={{ png: chip.png! }} columns={chip.columns} rows={chip.rows} alt={plain(`Chip drawing: ${answer!.head}`)} />
             )}
             {chip.words.map((word, i) => {
               const block = word.isBold ? chip.blocks.find(b => b.key === word.key) : undefined;
@@ -542,7 +557,7 @@ export const register: Register = on => {
               {answer.up && control("up", "Previous", () => open($, answer.up))}
               {answer.down && control("down", "Next", () => open($, answer.down))}
               {v.want.view === "flame" && control("measure", v.want.measure === "tokens" ? "Show time" : "Show tokens", () => press($, "t"))}
-              {v.want.view === "steps" && control("only", v.want.only ? "All" : "Failed", () => press($, "x"))}
+              {answer.state.view === "steps" && answer.hasFailed && control("only", v.want.only ? "All" : "Failed", () => press($, "x"))}
             </Box>
             {answer.note !== "" && <Text dimColor>{plain(answer.note)}</Text>}
             {answer.gone !== "" && <Text>{plain(answer.gone)}</Text>}
@@ -554,9 +569,10 @@ export const register: Register = on => {
           <Button key="terminal" plain label="New terminal" onPress={p => newTerminal($, p.surface)} />
           <Button key="close" plain role="dismiss" label="Close" onPress={() => close($)} />
           {control("keys", "?", () => press($, "?"))}
+          {answer && answer.notices.length > 0 && control("info", `i ${answer.notices.length}`, () => press($, "i"))}
         </Box>
         {v.keys && <Text dimColor>{KEYS}</Text>}
-        {v.keys && answer?.notices.map(notice => <Text dimColor>{plain(notice)}</Text>)}
+        {(v.info || v.keys) && answer?.notices.map(notice => <Text dimColor>{plain(notice)}</Text>)}
       </Box>
     );
   });
