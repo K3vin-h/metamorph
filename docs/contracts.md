@@ -58,9 +58,12 @@ Snapshot = { revision, overview, flame, traces: [Trace],     // one Trace per ro
 which the pane's program passes (see 8). Without any of them `revision` is 1. `now` is read once per snapshot. **Each allowed log is opened and read once.** The earlier look at `cwd` values
 stays separate.
 
-**Every name.** A log or info file is opened only when the rules allow all its names (`mayOpenByEveryName` in `findSession.js`): its real path; the path
-as named below the config folder, which is `projectsRoot` as written and may lie behind a link; every name that a link in `projects/`, or in one of its folders, gives it or
-its session's main log; and the path it was given by, to `findSession`, for it or for its session's main log. A file whose name can't be worked out is not opened.
+**Every name.** A log or info file is opened only when the rules allow these names (`mayOpenByEveryName` in `findSession.js`): its real path; the path as named below the
+config folder, which is `projectsRoot` as written and may lie behind a link; every name that a link directly in `projects/`, or directly in a folder there (linked folders too), gives it or its
+session's main log; and the path it was given by, to `findSession`, for it or for its session's main log. A link to `projects/` or to a folder above it names what it leads to but is not listed.
+Not looked for: deeper links, links outside `projects/`, and hard links. A file is not opened when a name can't be worked out: it has more than 8 link names, one of them is not valid UTF-8, more
+than 500 links are found, a folder that can be entered can't be listed, or looking fails in another way. A build looks at the links once after reading the session's folders; `stillAllowed` looks
+again each time.
 
 `overview`, `flame` and each `Trace` pass `checkFacts` with `names` before `buildSnapshot` returns, and again when sent.
 `Block`, `Box`, timeline rows and places (5, 6) are made from them inside the page or program. They never pass
@@ -827,7 +830,8 @@ side by side from the parent's left edge, in the order of `children`. What a `sm
   `wide(name, 12) + 14 + 8 + 12 ≤ h`; art starts 8 below it. Else it is left out and art starts at 0. In characters it is left out.
 - The value doesn't fit: left out, and the art starts where it would anyway.
 - Parts of a big block: `spread(values, room, 8)` (1 in characters). When they don't all fit, the smallest are joined into one
-  part, `N more` and its time, with art `cells`.
+  part, `N more` and its time, with art `cells`. A part's time says `about` when the part is guessed or running, `N more` when any joined part is. Where that doesn't fit, a part with a
+  lost call shows its time with `+`, any other only its name: never a bare time.
 - `state` `"none"` and `"unknown"`: the name, then the word `no work` or `unknown` where the first part's words go; no art. In a
   small block the word is left out; pointing at it says it.
 - A part with nothing in it has words and no art.
@@ -1004,7 +1008,8 @@ Chip = { columns, rows, png | cells, words: [{ text, col, row, tone, isBold }],
 - `lines` only for Timeline: one line of characters per agent, at most 8, then the time axis. `─` in gray is thinking, `━` in white
   is tools, `x` in red is a failure, `┊` is a wait.
 - Flame has no chip in a terminal: its rows with bars are the graph. Steps are rows; the open one has its sentences in `detail`.
-- **Rows:** Agents at most 6 below the chip. Flame, Timeline and Steps at most 8; in Timeline the agents' lines are the rows. The list
+- **Rows:** Agents at most 6 below the chip. When files were edited by more than one agent, the first page of All agents holds 5 and the link to them stands under them as a row
+  of its own (`key` `files`). The pages `files` and `files/N` keep the chip of all agents. Flame, Timeline and Steps at most 8; in Timeline the agents' lines are the rows. The list
   of all agents pages like the others. `up` and `down` are the states of the page before and after.
 - The pane draws an answer as it is. It works out nothing: every row and block carries the state it leads to.
 
@@ -1082,7 +1087,8 @@ again. It keeps one set of numbers (1) until `stillAllowed` of the last snapshot
 new ones, and reads once more when that happens during a read: kept numbers would leave gaps that tell how many files a hidden agent used. While the session runs it calls `build` every 10 seconds, with `have` unless the snapshot is `ticking`, and puts the State through `carry`. Characters
 only. It uses the other screen buffer and raw mode, draws again on `resize`, and on quit, error or signal restores raw mode, the cursor and the screen. Without a
 terminal on stdout it prints the first Agents view once, without keys. `check` is `stillAllowed` and is asked before every drawing; anything but `same`
-clears the screen first. With `--demo`, `build` returns the made-up snapshot and `check` always says `same`.
+clears the screen first. In a terminal too short for a view, the lines above the chosen or opened row are left out until that row shows. A frame is never higher than the
+terminal: notices that don't fit are cut. With `--demo`, `build` returns the made-up snapshot and `check` always says `same`.
 
 ---
 
@@ -1106,7 +1112,7 @@ partsOf(row) -> [Part6]                            // for partsChip
 Part6 = { key, name, value, kind, isBad, isEmpty }
 detailsOf({ overview, flame, trace, line, box, most }, state) -> Details
 Details = { title, sub, nums: [{ value, label }], rows: [InfoRow], more: [{ label, go: State }], note, back: { label, go: State } | null }
-InfoRow = { key, label, text, end, bar: 0..1 | null, tone: "plain" | "bad", go: State | null, wrong? }
+InfoRow = { key, label, text, end, bar: 0..1 | null, tone: "plain" | "bad", go: State | null, wrong?, isWhole? }
 ```
 
 `wrong` is how `end` ends when something went wrong (`1 API error, 2 failed`, or `failed`), so that the page can colour it; a `PaneRow` carries it too.
@@ -1286,7 +1292,8 @@ in the numbers only when above 0). A row or box with either is `bad`, and the fi
 - The Timeline sentence also says how long the `nobody worked` and `no agent seen` waits are, added up: `Nobody worked for
   40 min.`, or `No agent was seen at work for 40 min.` when an agent is hidden or has no known times.
 - In a Flame list (the start list, a box, a group, `N small`) a box's own parts come first, and agents longest first,
-  unknown last. The list of all agents in the Agents view keeps the tree's order.
+  unknown last. The list of all agents in the Agents view keeps the tree's order. A row of an agent or group whose time and bar hold agents it started has `text`
+  `with the agents it started` (`they` for more than one member) and `isWhole`: its words are never cut.
 - With Tokens chosen, no note says that work is longer than clock time.
 - While Play runs with nobody seen: `nobody at work` only when nothing is unknown or hidden, else `no agent seen at work`.
 
