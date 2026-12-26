@@ -41,7 +41,7 @@ No command creates new suggestions at the moment. What is kept is the safe half 
 
 1. **Review** (`improve-review`, `dist/improve/improver.js`) applies a JSON patch in memory, builds the diff itself and stores the base and proposed hashes. See [proposal-contract.md](proposal-contract.md).
 2. **Approve or reject** (`improve-approve`, `improve-reject`). Approve refuses a suggestion that was never reviewed, a target whose hash changed, or a patch whose result differs from what was reviewed.
-3. **Write with backup** (`dist/rollback/writer.js`) checks permission and content, saves a byte-exact backup, then swaps in the new version. `rollback-file` and `rollback-run` restore it.
+3. **Write with backup** (`dist/rollback/writer.js`) checks permission and content, saves a byte-exact backup, then swaps in the new version. `rollback-file` and `rollback-run` restore it, one step back only: see [undo](configuration.md#undo).
 
 ## Data persistence
 
