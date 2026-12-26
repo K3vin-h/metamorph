@@ -32,7 +32,7 @@ type Facts = {
   reason?: string; stdout?: string; exitCode?: number; truncated?: boolean | "with --keep"; rejects?: boolean;
   title?: string; transcript?: string; gate?: Promise<void>; revision?: number; running?: boolean; ticking?: boolean; same?: boolean;
   // `once`: only the first run gives the reason. `counting`: every run is a new revision.
-  once?: boolean; counting?: boolean; isLit?: boolean; settings?: number; noHeld?: boolean; hasFailed?: boolean; noNotices?: boolean;
+  once?: boolean; counting?: boolean; isLit?: boolean; settings?: number; noHeld?: boolean; hasFailed?: boolean; noNotices?: boolean; labels?: string[];
 };
 type Run = { argv: string[]; stdin?: string };
 
@@ -56,7 +56,8 @@ function answerOf(argv: string[], facts: Facts) {
     revision, running: facts.running ?? false, ticking: facts.ticking ?? false, head: isDemo ? "Made-up data" : FACTS,
     status: "not running, 2 agents", state, gone: "", title: facts.title ?? `${state.view} ${state.agent ?? "all"}`, sub: "Pick one.",
     nums: [{ value: "2", label: "failed" }],
-    rows: [row("main", "main", { view: state.view, agent: "main" }), row("agent-1", "Explore 1", { view: state.view, agent: "agent-1" })],
+    rows: facts.labels?.map((label, i) => row(`agent-${i + 1}`, label, {}))
+      ?? [row("main", "main", { view: state.view, agent: "main" }), row("agent-1", "Explore 1", { view: state.view, agent: "agent-1" })],
     more: null, note: "", back: state.agent ? BASE : null, up: null, down: null,
     chip: state.view === "agents"
       ? { columns, rows, ...art, words: [{ key: "main", text: "main", col: 2, row: 1, tone: "name", isBold: true }], isLit: facts.isLit ?? false,
@@ -383,6 +384,102 @@ test("too much output for one run: once more without --keep, and without it from
   await ui.press({ key: "row-agent-1" });
   await clock.advance(1);
   expect(seen.runs.map(r => r.argv.includes("--keep"))).toEqual([true, false, false]);
+  await ui.unmount();
+});
+
+test("after closing, a wish that was waiting starts no read and no timer, and opening again works", async ($, on) => {
+  const facts: Facts = { running: true };
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+
+  const slow = gated();
+  facts.gate = slow.gate;
+  await ui.press({ key: "row-agent-1" });
+  await clock.advance(1);
+  // A click, the drawing kind and "Read again", all waiting behind the slow read; then a resize after closing.
+  await ui.press({ key: "row-main" });
+  await ui.press({ key: "mode" });
+  await ui.press({ key: "again" });
+  await ui.press({ key: "close" });
+  const narrow = await mounted($, clock, { surface: "desktop", bodyColumns: 50 });
+  facts.gate = undefined;
+  slow.open();
+  await clock.advance(600_000);
+  expect(seen.runs).toHaveLength(2);
+  await ui.unmount();
+  await narrow.unmount();
+
+  await run($);
+  const again = await mounted($, clock);
+  expect(seen.runs).toHaveLength(3);
+  expect(await texts(again)).toContain("agents all");
+  await clock.advance(10_500);
+  expect(seen.runs).toHaveLength(4);
+  await again.unmount();
+});
+
+test("after /clear or /resume the timer reads the new session, from all agents, and never the old log", async ($, on) => {
+  const facts: Facts = { title: "FIRST SESSION" };
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+  await ui.press({ key: "row-agent-1" });
+  await clock.advance(1);
+
+  const next = TRANSCRIPT.replace("0a1b", "9f9f");
+  const slow = gated();
+  Object.assign(facts, { transcript: next, title: "SECOND SESSION", gate: slow.gate });
+  await clock.advance(61_000);
+  // While it is read, nothing of the old session stays.
+  expect(await texts(ui)).not.toContain("FIRST SESSION");
+  facts.gate = undefined;
+  slow.open();
+  await clock.advance(1);
+  await clock.advance(200_000);
+
+  const later = seen.runs.slice(2);
+  expect(later.length).toBeGreaterThan(1);
+  expect(later.map(r => after(r.argv, "--log"))).toEqual(later.map(() => next));
+  expect(held(later[0]!)).toBeNull();
+  expect(later[0]!.argv).not.toContain("--have");
+  expect(later[0]!.argv).not.toContain("--agent");
+  expect(await texts(ui)).toContain("SECOND SESSION");
+  await ui.unmount();
+});
+
+test("a wish that waited through a change of session reads only the new one", async ($, on) => {
+  const facts: Facts = {};
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock);
+
+  const slow = gated();
+  facts.gate = slow.gate;
+  await ui.press({ key: "row-main" });
+  await clock.advance(1);
+  await ui.press({ key: "row-agent-1" });
+  const next = TRANSCRIPT.replace("0a1b", "9f9f");
+  Object.assign(facts, { transcript: next, gate: undefined });
+  slow.open();
+  await clock.advance(1);
+
+  expect(seen.runs.slice(2).map(r => after(r.argv, "--log"))).toEqual([next]);
+  expect(seen.runs[2]!.argv).not.toContain("--agent");
+  await ui.unmount();
+});
+
+// The expected names are what words.cutName (dist/chip/words.js) gives for 20 letters.
+test("a name too long for its row keeps the number that tells it from the others", async ($, on) => {
+  const labels = ["general-purpose-agent 1", "general-purpose-agent 2", "an-agent-with-a-name ×3",
+    "general-purpose 1, step 4", "a-name-without-a-number"];
+  const { clock } = world(on, { facts: { labels } });
+  await run($);
+  const ui = await mounted($, clock, { bodyColumns: 50 });
+
+  const shown = (await texts(ui)).filter(t => /^\d .*8 min$/.test(t)).map(t => t.slice(2, 22));
+  expect(shown).toEqual(["general-purpose-.. 1", "general-purpose-.. 2", "an-agent-with-a.. ×3",
+    "general-.. 1, step 4", "a-name-without-a-n.."]);
   await ui.unmount();
 });
 

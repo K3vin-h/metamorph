@@ -222,8 +222,10 @@ async function answer(given, facts, stdin) {
         // Gone while it was read: the reading ran without them, and a first answer has no memory to be held against.
         if (settings > before)
             return { reason: "settings" };
-        if (snapshot.same)
-            return { revision: snapshot.revision, same: true, settings };
+        if (snapshot.same) {
+            const allowed = facts.stillAllowed(snapshot);
+            return allowed === "same" ? { revision: snapshot.revision, same: true, settings } : { reason: allowed };
+        }
         checked(facts, snapshot);
         if (missingSettingsNote(folders.pluginRoot, folders.dataRoot))
             extra = [NO_SETTINGS];
@@ -258,12 +260,21 @@ async function answer(given, facts, stdin) {
     return made;
 }
 
-// What New terminal reads with: the same checks, and one set of numbers as long as it runs.
+// What New terminal reads with: the same checks, and one set of numbers as long as the same things may be shown.
 function source(given, facts) {
     if (given.demo)
         return { head: MADE_UP, build: async () => demo(), check: () => "same" };
     const { file, projects, options: folders } = session(given);
-    const numbers = facts.newNumbers?.();
+    let numbers = facts.newNumbers?.();
+    let numbered = null; // the last snapshot that used them
+    // Numbers kept over an exclusion would leave gaps that tell how many files a hidden agent used.
+    const isDropped = () => {
+        if (!numbered || facts.stillAllowed(numbered) === "same")
+            return false;
+        numbers = facts.newNumbers?.();
+        numbered = null;
+        return true;
+    };
     // As `trace` does: a config that was in use and is gone would take its exclusions with it.
     const settings = require("../trace/cli.js").followedPrivacy(folders.dataRoot, folders.pluginRoot, configRoot());
     const isOff = () => {
@@ -283,9 +294,17 @@ function source(given, facts) {
         head: HEAD,
         build: async ({ have }) => {
             guard();
-            const snapshot = await facts.buildSnapshot(file, projects, { ...folders, numbers, have });
+            isDropped();
+            let snapshot;
+            // Again when the limits changed while it was read.
+            do
+                snapshot = await facts.buildSnapshot(file, projects, { ...folders, numbers, have });
+            while (isDropped());
             guard();
-            return snapshot.same ? snapshot : checked(facts, snapshot);
+            if (snapshot.same)
+                return snapshot;
+            numbered = snapshot;
+            return checked(facts, snapshot);
         },
         check: (snapshot) => isOff() ? "settings" : facts.stillAllowed(snapshot),
     };

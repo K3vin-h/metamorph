@@ -185,6 +185,48 @@ test("limits that no longer allow it: the reason alone", async () => {
     }
 });
 
+test("an unchanged session is checked too before it is said to be unchanged", async () => {
+    for (const allowed of ["changed", "settings", "blocked", "excluded"]) {
+        const { facts } = stand({ built: () => ({ revision: 3, same: true }), allowed });
+        assert.deepStrictEqual(await ask(["--have", "3"], { facts }), { reason: allowed });
+    }
+});
+
+test("after an exclusion New terminal numbers everything again, also when only `r` asks", async () => {
+    const config = path.join(HOME, "data", "config.jsonc");
+    const log = path.join(path.dirname(LOG), "aaaaaaaa-1111-4222-8333-444444444444.jsonl");
+    const subagents = path.join(log.slice(0, -".jsonl".length), "subagents");
+    fs.mkdirSync(subagents, { recursive: true });
+    fs.mkdirSync(path.dirname(config), { recursive: true });
+    fs.writeFileSync(config, "{}");
+    let n = 0;
+    const row = (type, content, more = {}) => JSON.stringify({ type, uuid: `u${++n}`, cwd: HOME,
+        timestamp: new Date(Date.UTC(2026, 11, 20, 10, 0, n)).toISOString(), ...more,
+        message: { role: type, id: `m${n}`, model: "claude-opus-4-1", content, usage: { input_tokens: 1, output_tokens: 1 } } });
+    const read = (id, file) => [row("assistant", [{ type: "tool_use", id, name: "Read", input: { file_path: file } }]),
+        row("user", [{ type: "tool_result", tool_use_id: id, content: "x" }])];
+    const write = (file, rows) => fs.writeFileSync(file, `${rows.join("\n")}\n`);
+    write(log, [row("user", "go"), ...["one", "two"].flatMap((k) => [
+        row("assistant", [{ type: "tool_use", id: `c${k}`, name: "Agent", input: {} }]),
+        row("user", [{ type: "tool_result", tool_use_id: `c${k}`, content: "d" }], { toolUseResult: { agentId: k } })])]);
+    for (const [k, type] of [["one", "secret-client"], ["two", "helper"]]) {
+        fs.writeFileSync(path.join(subagents, `agent-${k}.meta.json`), JSON.stringify({ agentType: type, toolUseId: `c${k}` }));
+        write(path.join(subagents, `agent-${k}.jsonl`), [row("user", "g"), ...read(`${k}r`, `/made-up/${k}`)]);
+    }
+    const files = (s) => s.overview.agents.map((a) => [a.id, a.files.map((f) => f.file)]);
+    try {
+        let given;
+        await run(["--show", "--log", log], { terminal: async (o) => { given = o; } });
+        assert.deepStrictEqual(files(await given.build({ have: 0 })), [["main", []], ["agent-1", [1]], ["agent-2", [2]]]);
+        fs.writeFileSync(config, JSON.stringify({ trace: { exclude: { agents: ["secret-client"] } } }));
+        // As the `r` key does: no check before it.
+        assert.deepStrictEqual(files(await given.build({ have: 0 })), [["main", []], ["agent-1", [1]]]);
+    }
+    finally {
+        fs.rmSync(config, { force: true });
+    }
+});
+
 test("every part is checked with the names, and an answer that fails prints no text of it", async () => {
     const { facts, seen } = stand();
     await ask([], { facts });

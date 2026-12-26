@@ -107,6 +107,23 @@ const freePort = () => new Promise((resolve) => {
     });
 });
 
+test("an error that is not one of our own is told in fixed words, without its text", () => {
+    const box = sandbox();
+    try {
+        const marker = "Zq7vKx2mWp9t";
+        // With no config a notice would be printed first.
+        fs.writeFileSync(path.join(box.data, "config.jsonc"), "{}");
+        fs.writeFileSync(path.join(path.dirname(box.entry), "trace", "live.js"),
+            `module.exports = { followTrace: async () => { throw new Error("${marker} /made-up/path"); } };\n`);
+        const res = spawnSync(process.execPath, [box.entry, "trace", box.file], { env: box.env, encoding: "utf8", timeout: 10000 });
+        assert.deepEqual([res.status, res.stdout, res.stderr], [1, "", "The trace could not start.\n"]);
+        assert.ok(!`${res.stdout}${res.stderr}`.includes(marker));
+    }
+    finally {
+        rmTemp(box.root);
+    }
+});
+
 test("errors quote no folder or file name, and no control characters", () => {
     const box = sandbox();
     try {

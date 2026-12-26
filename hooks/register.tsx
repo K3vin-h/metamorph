@@ -89,6 +89,8 @@ const sizeOn = new Map<RenderSurface, string>();
 let isRunning = false;
 let isFresh = false; // "Read again" was pressed
 let epoch = 0; // closing and reopening: what was asked before is thrown away
+let isClosed = false; // nothing is read until /metamorph opens the pane again
+let paneLog: string | null = null; // the log of the session the pane last read
 let took = 0; // ms of the last reading of the logs
 let settingsSeen: number | null = null; // the best settings file an answer found while the pane is open
 let surfaceNow: RenderSurface = "terminal";
@@ -100,6 +102,7 @@ function forget() {
   wished = null;
   onScreen = null;
   answered = null;
+  paneLog = null;
   isFresh = false;
   took = 0;
   settingsSeen = null;
@@ -117,6 +120,9 @@ const session = (log: string) => log.slice(log.lastIndexOf("/") + 1);
 const wishOf = (turn: number, log: string, want: Want) => `${turn}:${session(log)}:${JSON.stringify(want)}`;
 
 const runOf = (job: Job) => `${job.size}:${wishOf(job.turn, job.log, job.want)}`;
+
+const transcriptOf = async ($: EngineInterface) =>
+  (await $.session.info().then(info => info.transcriptPath, () => undefined)) ?? "";
 
 async function script($: EngineInterface) {
   const env = await $.process.hookEnv();
@@ -150,11 +156,14 @@ async function ask($: EngineInterface, job: Job): Promise<Made | { error: string
   try {
     const { env, path } = await script($);
     const live = isSession ? (await $.state.get(RULES)).value ?? null : null;
-    const start = (isKeep: boolean) => $.process.run(["node", path, ...argsOf(job, isKeep)], {
-      env,
-      timeoutMs: TIMEOUT_MS,
-      ...(isSession ? { stdin: JSON.stringify({ live, held: held?.log === job.log ? held.value : null }) } : {}),
-    });
+    const start = async (isKeep: boolean) => {
+      if (isClosed) throw new Error("closed");
+      return $.process.run(["node", path, ...argsOf(job, isKeep)], {
+        env,
+        timeoutMs: TIMEOUT_MS,
+        ...(isSession ? { stdin: JSON.stringify({ live, held: held?.log === job.log ? held.value : null }) } : {}),
+      });
+    };
     const isKeep = isSession && noKeep !== job.log;
     out = await start(isKeep);
     // Too much for one run: once more without a snapshot, and no more of it for this session. An older one would
@@ -216,6 +225,7 @@ async function run($: EngineInterface, job: Job) {
       const entry: Shown = { session: session(job.log), wish, error: made.error };
       return { ...v, want: BASE, shown: { [job.size]: entry } };
     });
+    if (mine !== epoch) return;
     ran.add(runOf({ ...job, turn, want: BASE }));
     // The settings changed under the reading: the next one follows at once, one time.
     if (made.isChanged && !job.again && !wished) wished = { ...job, turn, want: BASE, have: undefined, fresh: false, again: true };
@@ -238,6 +248,7 @@ async function run($: EngineInterface, job: Job) {
     const others = Object.entries(v.shown).filter(([size, s]) => size !== job.size && s.wish === wish && s.answer?.revision === answer.revision);
     return { ...v, want: answer.state, shown: Object.fromEntries([...others, [job.size, entry]].slice(-KEPT)) };
   });
+  if (mine !== epoch) return;
   // The numbers on screen are those of the kept snapshot: that of an answer not drawn does not take its place.
   if (!isDrawn && (held || answered)) return;
   // A newer reading without a snapshot leaves no older one.
@@ -256,9 +267,26 @@ async function pump($: EngineInterface) {
   if (isRunning) return;
   isRunning = true;
   try {
-    while (wished) {
-      const job = wished;
+    while (wished && !isClosed) {
+      let job = wished;
       wished = null;
+      if (job.source === "session") {
+        const mine = epoch;
+        const log = await transcriptOf($);
+        if (mine !== epoch) continue;
+        // After /clear or /resume: the old facts go, and all of the new session is asked for.
+        if (log !== job.log || (paneLog !== null && log !== paneLog)) {
+          held = null;
+          answered = null;
+          ran.clear();
+          job = { ...job, log, want: BASE, have: undefined, fresh: false };
+          // Before the drawing that the write brings, so that it asks for nothing more.
+          ran.add(runOf(job));
+          await update($, view, (v): View => ({ ...v, want: BASE, shown: {} }));
+          if (mine !== epoch) continue;
+        }
+        paneLog = log;
+      }
       ran.add(runOf(job));
       await run($, job);
     }
@@ -267,10 +295,11 @@ async function pump($: EngineInterface) {
   }
 }
 
-// Closed by the person or by us: nothing is kept, and nothing asks again. The wish stays as it is, so that a last
-// drawing of the closing pane asks for nothing; /metamorph starts a new one.
+// Closed by the person or by us: nothing is kept, and nothing is read again, also not for a last drawing of the
+// closing pane; /metamorph starts a new one.
 async function closed($: EngineInterface) {
   forget();
+  isClosed = true;
   await update($, view, (v): View => ({ ...v, shown: {} }));
 }
 
@@ -376,18 +405,26 @@ async function press($: EngineInterface, key: string) {
   else if (key === "?") await update($, view, (s): View => ({ ...s, keys: !s.keys }));
 }
 
+// Cut to `max` letters, a name keeps the number that tells it from the others, as words.cutName does.
+function cutName(text: string, max: number) {
+  if (text.length <= max) return text;
+  if (max < 3) return "";
+  const tail = / ×?\d+(, step \d+)?$/.exec(text)?.[0] ?? "";
+  const head = max - 2 - tail.length;
+  return head > 0 ? `${text.slice(0, head)}..${tail}` : `${text.slice(0, max - 2)}..`;
+}
+
 // A row as one line: its number, what it is, a bar and its end. Cut to the pane.
 function rowText(row: PaneRow, n: number, labelWide: number, width: number) {
-  const fit = (text: string, max: number) => (text.length <= max ? text : max < 3 ? "" : `${text.slice(0, max - 2)}..`);
   if (!row.text && !row.end && row.bar === null) return [`${n} ${row.label}`];
-  const label = fit(row.label, labelWide).padEnd(labelWide);
+  const label = cutName(row.label, labelWide).padEnd(labelWide);
   let room = width - label.length - 3;
-  const end = fit(row.end, room);
+  const end = cutName(row.end, room);
   room -= end.length + 1;
   const bar = row.bar === null || room < 8 ? 0 : Math.min(BAR, row.text ? room >> 1 : room);
   const filled = bar ? Math.round((row.bar ?? 0) * bar) : 0;
   const rest = Math.max(0, room - bar - (bar ? 1 : 0));
-  const text = fit(row.text, rest).padEnd(rest);
+  const text = cutName(row.text, rest).padEnd(rest);
   return [`${n} ${label} `, text ? `${text}${bar ? " " : ""}` : "", "━".repeat(filled), "─".repeat(bar - filled), ` ${end}`];
 }
 
@@ -412,6 +449,7 @@ export const register: Register = on => {
     const mode = saved === "picture" || saved === "chars" ? saved : first;
     const source = args === "demo" ? "demo" : "session";
     forget();
+    isClosed = false;
     ran.clear();
     sizeOn.clear();
     await update($, view, (v): View => ({ ...v, source, mode, want: BASE, shown: {}, turn: v.turn + 1, command: "", keys: false, info: false }));
@@ -459,7 +497,7 @@ export const register: Register = on => {
 
     // Only session.info: $.session.identity is the account. The log's path goes to the program; what is kept holds
     // only its file name, the session.
-    const log = v.source === "demo" ? "" : (await $.session.info().then(info => info.transcriptPath, () => undefined)) ?? "";
+    const log = v.source === "demo" ? "" : await transcriptOf($);
     const size = `${columns}x${rows}:${pixels}:${picture ? "picture" : "chars"}`;
     const wish = wishOf(v.turn, log, v.want);
     const job: Job = { turn: v.turn, source: v.source, log, want: v.want, size, columns, rows, pixels, picture };
