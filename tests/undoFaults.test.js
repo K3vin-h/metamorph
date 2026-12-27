@@ -323,11 +323,11 @@ test("saving settings names the known keys that go back to their default", () =>
   }
 });
 
-test("improve commands give one sentence for a data folder that can't be set up", { skip }, () => {
+test("rollback commands give one sentence for a data folder that can't be set up", { skip }, () => {
   const data = mkTemp("mm-data-");
   try {
     readOnly(data, () => {
-      for (const args of [["improve-list"], ["improve-reject", "x"]]) assertPlainRefusal(run(data, ...args), data);
+      for (const args of [["rollback-list"], ["rollback-run", "x"]]) assertPlainRefusal(run(data, ...args), data);
     });
   } finally {
     rmTemp(data);

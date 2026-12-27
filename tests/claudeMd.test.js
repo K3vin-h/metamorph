@@ -4,11 +4,9 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
 const path = require("path");
-const crypto = require("crypto");
 const { checkWritePermission } = require("../dist/permissions.js");
 const { writeWithBackup } = require("../dist/rollback/writer.js");
 const { rollbackFile, rollbackRun } = require("../dist/rollback/rollback.js");
-const improver = require("../dist/improve/improver.js");
 const { DEFAULTS, mergeWithDefaults } = require("../dist/config.js");
 const { mkTemp, rmTemp, seedV1, mkPluginRoot } = require("./_setup.js");
 
@@ -111,35 +109,6 @@ test("settings, hooks and permission files are refused whatever the config says"
     assert.equal(checkWritePermission(file, OPEN, box.root, box.project).allowed, false, name);
   }
   await refused(box, write(path.join(box.project, ".claude", "settings.json"), "{}\n"), EVERY);
-}));
-
-const sha = (s) => crypto.createHash("sha256").update(s).digest("hex");
-
-for (const targetId of ["global", "local", "claudemd"]) {
-  test(`a v1 suggestion for "${targetId}" cannot be reviewed or approved`, () => sandbox(async (box) => {
-    const file = write(targetId === "local" ? path.join(box.project, ".claude", "CLAUDE.md") : path.join(box.root, "CLAUDE.md"), "be brief\n");
-    const id = `run-1-2-${targetId}`;
-    write(path.join(box.pluginRoot, "data", "analysis.json"), JSON.stringify({ agents: [], skills: [], feedback: [] }));
-    write(path.join(box.pluginRoot, "suggestions", `${id}.record.json`),
-      JSON.stringify({ suggestionId: id, target: targetId, targetPath: file, baseHash: sha("be brief\n"), proposedHash: sha("be exact\n") }));
-    write(path.join(box.pluginRoot, "suggestions", `${id}.diff`), "reviewed by v1\n");
-    write(path.join(box.pluginRoot, "data", `patch-${id}.json`),
-      JSON.stringify({ suggestionId: id, target: targetId, rationale: "r", edits: [{ old: "brief", new: "exact" }] }));
-    await assert.rejects(() => improver.reviewImprovement(box.pluginRoot, box.root, id), NEVER);
-    await assert.rejects(() => improver.approveImprovement(box.pluginRoot, box.root, id), NEVER);
-    assert.equal(fs.readFileSync(file, "utf8"), "be brief\n");
-    const list = improver.listImprovements(box.pluginRoot);
-    assert.match(list, NEVER);
-    assert.match(list, /improve-reject/);
-    assert.doesNotMatch(list, /improve-(approve|review) run-/);
-  }));
-}
-
-test("an old CLAUDE.md record says the same when nothing else of it is left", () => sandbox(async (box) => {
-  const id = "run-1-2-local";
-  write(path.join(box.pluginRoot, "suggestions", `${id}.record.json`),
-    JSON.stringify({ suggestionId: id, target: "local", targetPath: "/gone/.claude/CLAUDE.md", baseHash: "x" }));
-  await assert.rejects(() => improver.reviewImprovement(box.pluginRoot, box.root, id), NEVER);
 }));
 
 // A config with CLAUDE.md editing off (the default) must not block undo

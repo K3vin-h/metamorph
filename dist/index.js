@@ -34,7 +34,6 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 const fs = __importStar(require("fs"));
-const path = __importStar(require("path"));
 const runtime_js_1 = require("./runtime.js");
 const hookErrors_js_1 = require("./hookErrors.js");
 const limits_js_1 = require("./trace/limits.js");
@@ -88,30 +87,12 @@ async function runConfigWrite(json) {
     warnLeftOut(before, parsed);
     console.log("Config saved.");
 }
-async function runImproveApprove(id) {
-    const { approveImprovement } = await Promise.resolve().then(() => __importStar(require("./improve/improver.js")));
-    await approveImprovement(DATA_ROOT, CLAUDE_ROOT, id);
-}
-async function runImproveReview(id) {
-    const { reviewImprovement } = await Promise.resolve().then(() => __importStar(require("./improve/improver.js")));
-    const res = await reviewImprovement(DATA_ROOT, CLAUDE_ROOT, id);
-    console.log(res.noop ? res.message : res.diff);
-}
 async function runPaths() {
     console.log(JSON.stringify({
         pluginRoot: PLUGIN_ROOT,
         dataRoot: DATA_ROOT,
         claudeRoot: CLAUDE_ROOT,
-        suggestionsDir: path.join(DATA_ROOT, "suggestions"),
     }, null, 2));
-}
-async function runImproveReject(id) {
-    const { rejectImprovement } = await Promise.resolve().then(() => __importStar(require("./improve/improver.js")));
-    await rejectImprovement(DATA_ROOT, id);
-}
-async function runImproveList() {
-    const { listImprovements } = await Promise.resolve().then(() => __importStar(require("./improve/improver.js")));
-    console.log((0, utils_js_1.printable)(listImprovements(DATA_ROOT)));
 }
 async function runRollbackList(damaged) {
     const { rollbackList } = await Promise.resolve().then(() => __importStar(require("./rollback/rollback.js")));
@@ -138,18 +119,13 @@ const USAGE = `${utils_js_1.usage("<command>")}
 
 Commands:
   trace <session-id | path> [<other session>] [--port N]
-  improve-list
-  improve-review <id>
-  improve-approve <id>
-  improve-reject <id>
   rollback-list
   rollback-file <path>
   rollback-run <run ID>
   config-set <key> <value>
   config-write <json>
   paths`;
-const COMMANDS = ["trace", "improve-list", "improve-review", "improve-approve", "improve-reject", "rollback-list",
-    "rollback-file", "rollback-run", "config-set", "config-write", "paths"];
+const COMMANDS = ["trace", "rollback-list", "rollback-file", "rollback-run", "config-set", "config-write", "paths"];
 function damagedNote({ file, left, held, copy }) {
     const list = `the backup list ${(0, runtime_js_1.clean)(file)}`;
     const kept = copy ? ` A copy of the whole list is kept as backups/${copy} in the data folder.` : "";
@@ -161,9 +137,7 @@ function damagedNote({ file, left, held, copy }) {
 async function main(damaged) {
     const [, , command, ...args] = process.argv;
     try {
-        const needs = { "improve-approve": "id", "improve-review": "id", "improve-reject": "id", "rollback-file": "path", "rollback-run": "run ID" };
-        if (needs[command] === "id" && !args[0])
-            throw new Error(`Missing suggestion id. ${utils_js_1.printable(`List suggestions with: ${utils_js_1.CLI} improve-list`)}`);
+        const needs = { "rollback-file": "path", "rollback-run": "run ID" };
         if (Object.hasOwn(needs, command) && !args[0])
             throw new Error(`Usage: ${command} <${needs[command]}>`);
         switch (command) {
@@ -177,20 +151,8 @@ async function main(damaged) {
                     throw new Error("Usage: config-write <json>");
                 await runConfigWrite(args[0]);
                 break;
-            case "improve-approve":
-                await runImproveApprove(args[0]);
-                break;
-            case "improve-review":
-                await runImproveReview(args[0]);
-                break;
             case "paths":
                 await runPaths();
-                break;
-            case "improve-reject":
-                await runImproveReject(args[0]);
-                break;
-            case "improve-list":
-                await runImproveList();
                 break;
             case "rollback-list":
                 await runRollbackList(damaged);
@@ -225,7 +187,7 @@ if (require.main === module) {
         return;
     }
     // Before ensurePersistentData, which gives a new data folder the shipped settings.
-    if (["trace", "paths", "rollback-list", "improve-list"].includes(process.argv[2])) {
+    if (["trace", "paths", "rollback-list"].includes(process.argv[2])) {
         const note = (0, runtime_js_1.missingSettingsNote)(PLUGIN_ROOT, DATA_ROOT);
         if (note)
             console.error(note);
@@ -245,7 +207,7 @@ if (require.main === module) {
         damaged = (0, runtime_js_1.ensurePersistentData)(PLUGIN_ROOT, DATA_ROOT);
     }
     catch (err) {
-        if (!err.code || !/^(config|rollback|improve)-/.test(process.argv[2]))
+        if (!err.code || !/^(config|rollback)-/.test(process.argv[2]))
             throw err;
         console.error(`metamorph: could not set up ${(0, runtime_js_1.clean)(err.dest ?? err.path ?? DATA_ROOT)} (${err.code}), so ${process.argv[2]} did not run. None of your settings or files were changed.`);
         process.exitCode = 1;

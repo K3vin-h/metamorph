@@ -6,9 +6,9 @@ const assert = require("node:assert");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const { spawnSync } = require("child_process");
 const { writeWithBackup, readManifest } = require("../dist/rollback/writer.js");
 const { rollbackFile } = require("../dist/rollback/rollback.js");
-const improver = require("../dist/improve/improver.js");
 const { loadLimits } = require("../dist/trace/limits.js");
 const { DEFAULTS, mergeWithDefaults } = require("../dist/config.js");
 const { mkTemp, rmTemp } = require("./_setup.js");
@@ -111,18 +111,6 @@ test("rules that can't be read for certain stop every write", () => sandbox(asyn
 test("reading transcripts switched off does not stop a write", () => sandbox(async (box) => {
     write(path.join(box.pluginRoot, "config.jsonc"), { read: { transcripts: "off" } });
     await written(box, box.agent("a.md"));
-}));
-
-test("review and approve refuse what the rules refuse", () => sandbox(async (box) => {
-    const file = box.agent("a.md", "---\nname: a\ndescription: d\n---\nold\n");
-    write(path.join(box.root, "settings.json"), { permissions: { ask: [`Edit(/${file})`] } });
-    const id = "run-1-2-a";
-    write(path.join(box.pluginRoot, "data", "analysis.json"), { agents: [{ id: "a", path: "agents/a.md", absPath: file }], skills: [], feedback: [] });
-    write(path.join(box.pluginRoot, "suggestions", `${id}.record.json`), { suggestionId: id, target: "a", targetPath: file, baseHash: sha(read(file)) });
-    write(path.join(box.pluginRoot, "data", `patch-${id}.json`), { suggestionId: id, target: "a", rationale: "r", edits: [{ old: "old", new: "new" }] });
-    await assert.rejects(() => improver.reviewImprovement(box.pluginRoot, box.root, id), RULES);
-    await assert.rejects(() => improver.approveImprovement(box.pluginRoot, box.root, id), RULES);
-    assert.match(read(file), /old/);
 }));
 
 test("undo is the user's own command: an Edit rule does not stop it", () => sandbox(async (box) => {
@@ -391,4 +379,78 @@ test("a link out of the Claude folder is refused, and the message says so", () =
     const res = await writeWithBackup(file, "changed\n", "r", OPEN, box.pluginRoot);
     assert.match(res.error, /link.*dotfiles/);
     assert.equal(read(real), "keep\n");
+}));
+
+// ---------------------------------------------------------------- bytes and late saves
+
+test("another tool's skill folder is outside the allowed roots", () => sandbox(async (box) => {
+    for (const host of [".cursor", ".codex"]) {
+        const file = write(path.join(box.root, "..", host, "skills", "s", "SKILL.md"));
+        await refused(box, file, /outside allowed roots/);
+    }
+}));
+
+test("non-ASCII, BOM and CRLF bytes are written exactly and the backup is byte-identical", () => sandbox(async (box) => {
+    const originals = {
+        "utf8.md": "---\nname: a\ndescription: d\n---\ncafé 日本\nbody\n",
+        "bom.md": "\uFEFF---\nname: a\ndescription: d\n---\nbody\n",
+        "crlf.md": "---\r\nname: a\r\ndescription: d\r\n---\r\nbody\r\nmore\r\n",
+    };
+    for (const [name, original] of Object.entries(originals)) {
+        const file = box.agent(name, original);
+        const next = original.replace("body", "BODY");
+        const res = await writeWithBackup(file, next, "r", OPEN, box.pluginRoot);
+        assert.ok(res.ok, res.error);
+        assert.ok(fs.readFileSync(file).equals(Buffer.from(next)), name);
+        const entry = readManifest(box.pluginRoot).entries[path.join("agents", name)];
+        assert.ok(fs.readFileSync(entry.backupPath).equals(Buffer.from(original)), name);
+    }
+}));
+
+test("rollback restores a backup holding non-UTF-8 bytes byte for byte", () => sandbox(async (box) => {
+    const file = box.agent("a.md");
+    const raw = Buffer.from([0x4f, 0xe9, 0xff, 0x0a]);
+    fs.writeFileSync(file, raw);
+    await written(box, file);
+    const res = await rollbackFile(box.pluginRoot, path.join("agents", "a.md"));
+    assert.ok(res.ok, res.error);
+    assert.ok(fs.readFileSync(file).equals(raw));
+}));
+
+test("writeWithBackup with expectedSha writes nothing when the file no longer matches", () => sandbox(async (box) => {
+    const file = box.agent("a.md", "changed in between\n");
+    const stale = await writeWithBackup(file, "new\n", "r", OPEN, box.pluginRoot, { expectedSha: sha("before\n") });
+    assert.equal(stale.ok, false);
+    assert.match(stale.error, /changed since it was verified; refusing to write .+/);
+    assert.equal(read(file), "changed in between\n");
+    const res = await writeWithBackup(file, "new\n", "r", OPEN, box.pluginRoot, { expectedSha: sha("changed in between\n") });
+    assert.ok(res.ok, res.error);
+}));
+
+test("a save just before the file is replaced is refused and reported", () => sandbox(async (box) => {
+    const file = box.agent("a.md", "old\n");
+    // fsync of the temp file is the last step before the rename over the target
+    const code = `const fs = require("fs");
+        const file = ${JSON.stringify(file)};
+        const fsync = fs.fsyncSync;
+        fs.fsyncSync = (fd) => {
+            fsync(fd);
+            if (fs.readdirSync(require("path").dirname(file)).some((f) => f.endsWith(".tmp"))) fs.writeFileSync(file, "late edit\\n");
+        };
+        const { writeWithBackup } = require(${JSON.stringify(require.resolve("../dist/rollback/writer.js"))});
+        const { mergeWithDefaults } = require(${JSON.stringify(require.resolve("../dist/config.js"))});
+        writeWithBackup(file, "new\\n", "r", mergeWithDefaults({ write: { allow: [] } }), ${JSON.stringify(box.pluginRoot)})
+            .then((res) => console.log(JSON.stringify(res)));`;
+    const run = spawnSync(process.execPath, ["-e", code], { encoding: "utf8" });
+    assert.equal(run.status, 0, run.stderr);
+    const res = JSON.parse(run.stdout);
+    assert.equal(res.ok, false, run.stdout);
+    assert.match(res.error, /nothing was written/);
+    assert.equal(read(file), "late edit\n");
+}));
+
+test("only agent .md files and skill SKILL.md files are written, whatever the allow list says", () => sandbox(async (box) => {
+    for (const name of ["agents/notes.txt", "skills/script/run.sh"]) {
+        await refused(box, write(path.join(box.root, name)), /only edits agent and skill files/);
+    }
 }));

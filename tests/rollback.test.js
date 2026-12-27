@@ -184,8 +184,8 @@ function assertFails(run, message) {
 }
 
 test("a failed or incomplete command exits 1 and says why", () => withWritten(async ({ project, pluginRoot }) => {
-  for (const command of ["rollback-file", "rollback-run", "improve-review", "improve-approve", "improve-reject"]) {
-    assertFails(cli(pluginRoot, command), command.startsWith("improve-") ? /Missing suggestion id/ : new RegExp(`Usage: ${command} <`));
+  for (const command of ["rollback-file", "rollback-run"]) {
+    assertFails(cli(pluginRoot, command), new RegExp(`Usage: ${command} <`));
   }
   assertFails(cli(pluginRoot, "rollback-file", "nope.md"), /No backup found/);
   assertFails(cli(pluginRoot, "rollback-run", "nope"), /No backups found for run/);

@@ -81,7 +81,7 @@ A filter for screens that show log text (`dist/trace/safeText.js`) has not passe
 
 ## Secret patterns
 
-The trace does not scrub text, because it shows none. metamorph scrubs secrets from its error log. It does **not** scrub the diff that `improve-review` prints and saves in `suggestions/<id>.diff`: that shows your file's text as it is. `scrubSecrets` (in `dist/security.js`) finds secret-shaped strings and replaces them with `[REDACTED]`. It matches patterns including:
+The trace does not scrub text, because it shows none. metamorph scrubs secrets from its error log. `scrubSecrets` (in `dist/security.js`) finds secret-shaped strings and replaces them with `[REDACTED]`. It matches patterns including:
 
 - API keys and tokens (`sk`, `api_key`, `token`, `secret`, `bearer`, etc.)
 - `.env`-style `NAME=value` lines (also when prefixed by a diff `+` or `-`)
@@ -108,4 +108,4 @@ Scrubbing is best-effort pattern matching, not a guarantee.
 
 ## What leaves your machine
 
-`trace` listens on your machine's loopback address only, and sends facts to the browser that has its token. Your settings, backups and suggestions are plain files on your machine. Data saved by version 1 stays in the data folder, and you can delete it by hand.
+`trace` listens on your machine's loopback address only, and sends facts to the browser that has its token. Your settings and backups are plain files on your machine. Data saved by version 1 stays in the data folder, and you can delete it by hand.

@@ -5,7 +5,7 @@ exports.classifyUserFixMessage = classifyUserFixMessage;
 exports.extractUserText = extractUserText;
 exports.extractToolResults = extractToolResults;
 const security_js_1 = require("../security.js");
-/** Matches compact caps used elsewhere (analysis.json, improve-context). */
+/** Matches compact caps used elsewhere (analysis.json). */
 const MAX_SUMMARY = 80;
 const MISTAKE_RE = /\b(wrong|incorrect|not what i (wanted|asked|meant)|that(?:'s| is) not|doesn'?t work|still (?:broken|failing|wrong)|you missed|try again|not right|bad approach|that failed|didn'?t work|stop doing|don'?t do that|fix (?:this|that|it)|please fix)\b/i;
 const CORRECTION_RE = /\b(instead(?:,| use)?|should (?:be|use)|correct (?:way|approach)|the fix is|do it (?:like|this way)|replace .+ with|use .+ not |rather than|what i (?:want|need) is)\b/i;

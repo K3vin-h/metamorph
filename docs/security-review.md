@@ -1,8 +1,8 @@
 # Security Review
 
-The threats a tool like metamorph must guard against, and exactly how it defends against each. metamorph reads your session logs and files and can edit some of your files, so it has to be careful. Every risky action passes through several independent checks, and it can never write a file without your approval.
+The threats a tool like metamorph must guard against, and exactly how it defends against each. metamorph reads your session logs and files and can restore some of your files, so it has to be careful. Every risky action passes through several independent checks, and no command makes a new edit to your files.
 
-A security review is warranted because metamorph (1) reads logs that may contain secrets, (2) can write to your agent and skill files (and restore a `CLAUDE.md` that version 1 changed), and (3) with `trace`, serves facts about a session to a browser. Anything that reads sensitive data or writes files deserves scrutiny.
+A security review is warranted because metamorph (1) reads logs that may contain secrets, (2) can restore your agent and skill files (and a `CLAUDE.md` that version 1 changed), and (3) with `trace`, serves facts about a session to a browser. Anything that reads sensitive data or writes files deserves scrutiny.
 
 ## Threats and controls
 
@@ -18,8 +18,7 @@ A security review is warranted because metamorph (1) reads logs that may contain
 | A broken file replacing a good one | Validate content, then swap atomically | `writer.js#validateContent`, `writeWithBackup`, `atomicWrite.js` |
 | Torn or planted temp files, concurrent runs | Random exclusive (`wx`) temp file + rename; cross-process lock for the backup manifest | `atomicWrite.js`, `fileLock.js` |
 | Losing the rollback copy | Byte-exact, unique-per-write backups; validated manifest, quarantined when corrupt | `writer.js` |
-| A patch that changes between review and write, or hides text in the diff | Approval bound to `baseHash`/`proposedHash`; improver regenerates the diff; hidden/bidi/tag characters rejected in new text and escaped in diffs | `improver.js#approveImprovement`, `applyPatch`, `visible` |
-| Silent or permanent changes you didn't want | Suggest-only approval + automatic backups | `improver.js`, `writer.js`, `rollback.js` |
+| Silent or permanent changes you didn't want | No command makes a new edit; the writer backs up before it changes a file | `index.js`, `writer.js`, `rollback.js` |
 | Another account on the machine reading a trace | Loopback-only server; random token per run for all session data, compared in constant time; GET only | `trace/server.js` |
 | DNS rebinding against the trace server | Host header must name `localhost` or `127.0.0.1` (any port) | `trace/server.js` |
 | Hostile log content in the trace page | No log text is sent: every string must be a fixed word or a name from disk, and every number whole. CSP allows only the page's own files; `no-store`, `nosniff` | `trace/factsCheck.js`, `trace/server.js` |
@@ -58,7 +57,7 @@ Even for a path inside the allowed folders, metamorph checks whether *that speci
 - `metamorph never edits settings or hooks` — the file is also, through a link, `settings.json` or `settings.local.json`, an entry directly in a `hooks` folder, or a file that a hook command in those settings names by a path that exists. The folders looked in: the target's own, `~/.claude`, the config folder, the project root and its `.claude`.
 - `the file has more than one hard link` — a write swaps in a new file, so the other name would be detached and keep the old text.
 
-Then the writer asks Claude Code's own rules, with the project root (or the current folder) as the session folder: a `Read` or `Edit` deny or ask rule that covers the file stops the write, and so does any settings file or rule that cannot be read for certain. A file under `~/.claude` also has that folder's rules when `CLAUDE_CONFIG_DIR` points elsewhere. The path, the protections above and these rules are checked again right before the write. Review and approve ask the same rules, so you are not offered a change that would be refused. `read.transcripts` and `read.denyGlobs` in metamorph's own settings are about reading logs and do not stop a write.
+Then the writer asks Claude Code's own rules, with the project root (or the current folder) as the session folder: a `Read` or `Edit` deny or ask rule that covers the file stops the write, and so does any settings file or rule that cannot be read for certain. A file under `~/.claude` also has that folder's rules when `CLAUDE_CONFIG_DIR` points elsewhere. The path, the protections above and these rules are checked again right before the write. `read.transcripts` and `read.denyGlobs` in metamorph's own settings are about reading logs and do not stop a write.
 
 **Undo does not ask your Edit rules.** `rollback-file` and `rollback-run` are your own command and put back your own earlier bytes. They still check the path, the file type, your deny globs, that the record's name, file and backup belong together, that the backup matches the checksum saved with it (older records have none), that no link has replaced the file or a folder on its path, and that the file is exactly what metamorph wrote; otherwise the restore is refused and the backup kept. If only the config folder moved and left a link, the same place in it still counts. It also skips the other-name and hard-link checks, so that a write made before those checks existed can be taken back.
 
@@ -74,7 +73,7 @@ When you change a setting (with `config-set`), every segment of the setting's na
 
 Neither command writes when `config.jsonc` is a symlink, including one that points nowhere: writing through it could overwrite an unrelated file, and renaming over it would silently detach the link. Only the file itself is checked, so a data folder reached through a linked parent works. The one-time data migration also leaves an existing link alone. When the file cannot be parsed, the error log records fixed text, never the parser's message, which can quote the file.
 
-Loading settings falls back to a fresh copy of the defaults if the file is missing or broken: your own privacy settings and deny rules do not apply until the file is fixed. `trace`, `config-set`, `improve-review` and `improve-approve` read it strictly and refuse instead, and rollback then keeps only the built-in limits. Every numeric setting is clamped to a sensible range. Nothing in this version reads `read.cursorRoot` or `read.codexRoot`; version 1 settings that name them still load.
+Loading settings falls back to a fresh copy of the defaults if the file is missing or broken: your own privacy settings and deny rules do not apply until the file is fixed. `trace` and `config-set` read it strictly and refuse instead, and rollback then keeps only the built-in limits. Every numeric setting is clamped to a sensible range. Nothing in this version reads `read.cursorRoot` or `read.codexRoot`; version 1 settings that name them still load.
 
 ## Control 4 — content validation (`validateContent`)
 
@@ -84,35 +83,29 @@ Before `writeWithBackup` writes anything, it inspects the proposed content and r
 - it has a YAML header but is **missing the required `name` or `description`** field, or
 - it has an **unbalanced code fence** — an odd number of ` ``` ` lines, usually meaning the file was cut off.
 
-Only after it passes does metamorph confirm the target still matches the hash it was approved against, **back up the current file**, and write the new content with `atomicWrite` (random exclusive temp file, fsync, rename) — an all-or-nothing swap, so you never end up with a half-written file. Backups are byte-exact copies, named uniquely per write, so a retry never overwrites an older backup. Each backup is recorded in `backups/manifest.json`; project-local entries (such as a project's `.claude/CLAUDE.md` that version 1 changed) are keyed under a hash of the project root so two projects never share a key. If the manifest cannot be written, the target write is undone. The manifest update is serialised by `backups/.manifest.lock`, so two concurrent approvals or rollbacks cannot overwrite each other's entry; if the lock cannot be taken within 10 s the operation fails without writing. Rollback restores only over the exact content metamorph wrote, through `atomicWrite`.
+Only after it passes does metamorph confirm the target still matches the hash its caller gave, **back up the current file**, and write the new content with `atomicWrite` (random exclusive temp file, fsync, rename) — an all-or-nothing swap, so you never end up with a half-written file. Backups are byte-exact copies, named uniquely per write, so a retry never overwrites an older backup. Each backup is recorded in `backups/manifest.json`; project-local entries (such as a project's `.claude/CLAUDE.md` that version 1 changed) are keyed under a hash of the project root so two projects never share a key. If the manifest cannot be written, the target write is undone. The manifest update is serialised by `backups/.manifest.lock`, so two concurrent writes or rollbacks cannot overwrite each other's entry; if the lock cannot be taken within 10 s the operation fails without writing. Rollback restores only over the exact content metamorph wrote, through `atomicWrite`.
 
 ### Frontmatter that grants or limits power
 
-A write to an agent or skill may change the body and these frontmatter keys: `description`, `when_to_use`, `argument-hint`, `color`, `version`, `license`. The raw text of every other key (`tools`, `allowed-tools`, `disallowedTools`, `permissionMode`, `mcpServers`, `hooks`, `model` and any key added later) must stay as it is, and a new file may not carry one (`frontmatterGuard.js`). `name` is locked too, because rules such as `Agent(name)` and `trace.exclude` depend on it; only a new file chooses one. There is no YAML parser here: when the frontmatter cannot be split into top-level keys for certain (quoted or duplicate keys, anchors, unclosed quotes or brackets, tabs, a BOM, a second block), only an unchanged frontmatter passes. Review refuses with the same message. Rollback is exempt: it restores your own earlier bytes.
+A write to an agent or skill may change the body and these frontmatter keys: `description`, `when_to_use`, `argument-hint`, `color`, `version`, `license`. The raw text of every other key (`tools`, `allowed-tools`, `disallowedTools`, `permissionMode`, `mcpServers`, `hooks`, `model` and any key added later) must stay as it is, and a new file may not carry one (`frontmatterGuard.js`). `name` is locked too, because rules such as `Agent(name)` and `trace.exclude` depend on it; only a new file chooses one. There is no YAML parser here: when the frontmatter cannot be split into top-level keys for certain (quoted or duplicate keys, anchors, unclosed quotes or brackets, tabs, a BOM, a second block), only an unchanged frontmatter passes. Rollback is exempt: it restores your own earlier bytes.
 
-## Control 5 — suggest-only with backups
+## Control 5 — no new edits, and backups
 
 The strongest protection isn't a single check — it's the shape of the whole system:
 
 - **`trace` never writes files.** The pane saves only the session's deny and ask rules about files, in the data folder.
-- **Improve only writes after approval.** `"mode": "suggest"` is force-locked in code (`mergeWithDefaults` always resets it to `"suggest"`), so it can't be turned off.
-- A suggestion is only a *proposal* in a folder. Your real files aren't touched.
-- `improve-approve` is the **only** path to a write. Rejecting deletes the proposal.
-- Every approved write makes a **backup first**, so `rollback-file` can undo it. If the file is not exactly what metamorph wrote (you edited or deleted it since, or the record has no checksum), the restore is refused, the backup is kept, its full path is printed and the command exits non-zero. A file already equal to its backup only has its record removed. An approved write, too, is refused if the file changes before it is replaced. In both, a save made in the very instant of replacing the file can still be lost.
+- **No command makes a new edit** to an agent, skill, `CLAUDE.md`, settings or hook file. The writer that version 1 used (`writeWithBackup`) is kept for the checks and backup list that undo shares, but no command calls it. The checks in Controls 2 and 4 hold for any later caller. `"mode": "suggest"` is force-locked in code.
+- `writeWithBackup` makes a **backup first**, so `rollback-file` can undo it. If the file is not exactly what metamorph wrote (you edited or deleted it since, or the record has no checksum), the restore is refused, the backup is kept, its full path is printed and the command exits non-zero. A file already equal to its backup only has its record removed. A write, too, is refused if the file changes before it is replaced. In both, a save made in the very instant of replacing the file can still be lost.
 - If the backup index (`backups/manifest.json`) fails validation, metamorph logs an error in fixed text to `data/hook-errors.log`, refuses to write, and moves the bad file aside as `manifest.json.corrupt-*` instead of silently losing your rollback history. A manifest that merely cannot be read (I/O error) is not moved.
-- **Improve approval is hash-bound.** `improve-review` applies the model's patch in memory and builds the diff itself; the model's text is never shown as the diff. The record stores `baseHash` (the target's bytes when the suggestion was made) and `proposedHash` (the reviewed result). Approval re-reads the target and the patch, and refuses if either hash differs, if the regenerated diff differs from the stored one, or if the suggestion was never reviewed. The write itself repeats the base-hash check. See [proposal-contract.md](proposal-contract.md).
-- **Hidden text.** A patch may not introduce bidi controls, zero-width, tag, variation-selector, or other control characters that the replaced text did not already contain. Any such character in a diff, or in a record's key or a host that a message names, is shown as a visible escape (for example `\u{202E}`).
-- **Improve targets are limited** to agent (`.md`) and skill (`SKILL.md`) files under `~/.claude`. CLAUDE.md is never one.
 
 ## Contributor checklist
 
 If you change the code, keep these true:
 
 - [ ] Any new "write a file" path goes through `confinePath` **and** `checkWritePermission`.
-- [ ] Any file that matters for correctness or rollback is written with `atomicWrite` (not `writeFileSync` or a fixed `.tmp` name). That covers the config, the saved rule lists, and the improver record and diff files; only append-only logs and the `.migrated` marker use plain writes, and read-modify-write of shared state is wrapped in `withLock`.
+- [ ] Any file that matters for correctness or rollback is written with `atomicWrite` (not `writeFileSync` or a fixed `.tmp` name). That covers the config and the saved rule lists; only append-only logs and the `.migrated` marker use plain writes, and read-modify-write of shared state is wrapped in `withLock`.
 - [ ] Backups stay byte-exact and unique per write; manifest keys for a project, or for a config folder other than `~/.claude`, stay namespaced by a hash of that folder; a backup is only ever replaced for its own file.
-- [ ] Anything that changes what an approval writes keeps the `baseHash`/`proposedHash` binding and the improver-built diff.
-- [ ] New text shown to a reviewer passes through the hidden-character escaping; new text from a model is checked for hidden characters.
+- [ ] Any new way to propose an edit shows the exact change before it is written, writes only what was approved, and makes hidden characters visible.
 - [ ] Any new place that reads paths from a transcript applies the deny globs and fails closed when a path cannot be normalized.
 - [ ] Any file content shown to a model is cleaned in order: `scrubSecrets` → `stripDirectives` → `wrapUntrusted` (for a later release: no code calls the last two steps now).
 - [ ] Any new setting key is covered by the safe-name guard and clamped to a valid range.
@@ -124,20 +117,19 @@ If you change the code, keep these true:
 These are deliberate or accepted gaps. Do not rely on metamorph beyond them.
 
 - The folder check does not cover the command lines that start metamorph: a project that sets the plugin root variable can have its own program run.
-- An absolute data folder outside the project, also one that does not exist yet, is accepted: your settings and deny list are then replaced by the defaults, or by whatever is in that folder. The first `paths`, `rollback-list` or `improve-list` on such a folder warns, then puts the shipped settings in it; later runs say nothing. `trace` writes nothing.
+- An absolute data folder outside the project, also one that does not exist yet, is accepted: your settings and deny list are then replaced by the defaults, or by whatever is in that folder. The first `paths` or `rollback-list` on such a folder warns, then puts the shipped settings in it; later runs say nothing. `trace` writes nothing.
 - Without a project variable the check knows only the working directory: run from a subfolder, or after leaving the project, it does not see the project (metamorph does not look upward for it).
 - A shell standing in the data folder is accepted when nothing marks it as a project.
-- A skill or agent body can be changed, and a `!`command`` line in a skill body runs when the skill loads, within what the unchanged `allowed-tools` and your permission rules allow. Read the diff.
+- The writer, which no command calls now, lets a skill or agent body change, and a `!`command`` line in a skill body runs when the skill loads, within what the unchanged `allowed-tools` and your permission rules allow.
 - A link from a `CLAUDE.md` is noticed only when that `CLAUDE.md` is next to the target, or in `~/.claude`, the config folder, the project root or its `.claude`. One elsewhere (such as a project subfolder) that points at an agent or skill file is not seen, nor is a chain of dangling links, nor a file that `CLAUDE.md` pulls in with `@import`.
 - Protected files under another name are only looked for as listed in Control 2. Not seen: a file run by a hook that is defined elsewhere (a plugin, organization settings, agent or skill frontmatter, a parent or other folder's settings), by a status line or helper command, or through a script that another script calls; a file in a subfolder of `hooks`; a path built from other variables.
 - Secret scrubbing and directive stripping (the latter for a later release: no code calls it now) are best-effort pattern matching. A secret or hijack phrase in an unrecognized shape can pass through.
 - A millisecond race remains between the final hash check and the rename. A change made inside that window is not detected.
 - An agent or skill file that is a link out of the Claude folder, for example into a dotfiles repo, can't be changed.
 - A file run by a hook command is not recognised when the command reaches it with `cd` plus a relative path, wildcards, escapes or a changed `PATH`.
-- A write does not know rules given on the command line or added in a session, nor a project's rules when you approve from another folder.
+- A write does not know rules given on the command line or added in a session, nor a project's rules when it runs from another folder.
 - An organization's `policyHelper` or macOS profile stops every write, because its rules can't be read.
 - A forged backup record with a correct checksum is believed.
-- A forged `analysis.json` can still choose which allowed editable file is targeted. The diff header always shows the real file, and the write checks still apply.
 - A hidden agent still shows as a number, as the step in its parent that started it, and as the parent's wait ([privacy-model.md](privacy-model.md#hidden-agents)).
 - The info file of an excluded agent (`agent-<id>.meta.json`) is read for its type and place; a `Read` rule on it stops that ([privacy-model.md](privacy-model.md#hidden-agents)).
 - A log that only a project's own rule denies is read to its end for the session's folders, which is where that rule is found.

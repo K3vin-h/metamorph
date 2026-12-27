@@ -1,5 +1,5 @@
 "use strict";
-// U9: manifest lock, migrated-backup rebase, legacy suggestions.
+// U9: manifest lock, migrated-backup rebase.
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
@@ -8,7 +8,6 @@ const { spawn } = require("child_process");
 const { writeWithBackup, readManifest } = require("../dist/rollback/writer.js");
 const { rollbackFile } = require("../dist/rollback/rollback.js");
 const { ensurePersistentData } = require("../dist/runtime.js");
-const { listImprovements, approveImprovement, rejectImprovement } = require("../dist/improve/improver.js");
 const { mkTemp, rmTemp, setupProjectClaudeMd, setupAgent, CLAUDEMD_CFG, mkPluginRoot } = require("./_setup.js");
 
 const ROOT = path.resolve(__dirname, "..");
@@ -174,24 +173,5 @@ test("an ELOCKTIMEOUT thrown inside the locked section is not reported as 'nothi
     }), /inner/);
   } finally {
     rmTemp(pluginRoot);
-  }
-});
-
-// ---- 4: legacy suggestions -----------------------------------------------------------------
-test("legacy .diff suggestions are listed, rejectable, and approve fails with a regenerate message", async () => {
-  const root = mkTemp("mm-u9leg-");
-  try {
-    const dir = path.join(root, "suggestions");
-    fs.mkdirSync(dir, { recursive: true });
-    const id = "run-2026-01-01-agent1";
-    fs.writeFileSync(path.join(dir, `${id}.diff`), "old diff");
-    assert.match(listImprovements(root), /can only be rejected; new suggestions are not available in this version\.[\s\S]*legacy suggestion \(old format\): cannot be approved/);
-    await assert.rejects(approveImprovement(root, path.join(root, "claude"), id), /old format[\s\S]*new suggestions are not available in this version\. You can reject it\./);
-    assert.ok(fs.existsSync(path.join(dir, `${id}.diff`)));
-    await rejectImprovement(root, id);
-    assert.equal(fs.existsSync(path.join(dir, `${id}.diff`)), false);
-    assert.match(listImprovements(root), /No pending suggestions/);
-  } finally {
-    rmTemp(root);
   }
 });

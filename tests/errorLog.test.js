@@ -4,7 +4,6 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
 const path = require("path");
-const crypto = require("crypto");
 const { spawnSync } = require("child_process");
 const { mkTemp, rmTemp } = require("./_setup.js");
 const { logHookError } = require("../dist/hookErrors.js");
@@ -72,20 +71,15 @@ for (const umask of [0o022, 0o002]) {
       assert.strictEqual(cli(at, "config-set", "no-such-key", "1").status, 1);
       fs.rmSync(at("data", "config.jsonc"));
       assert.strictEqual(cli(at, "config-set", "flagThreshold", "50").status, 0);
-      // What version 1 would have left: a suggestion to review.
-      const id = "run-1-demo";
-      const write = (name, value) => {
-        fs.mkdirSync(path.dirname(at("data", name)), { recursive: true, mode: 0o700 });
-        fs.writeFileSync(at("data", name), JSON.stringify(value), { mode: 0o600 });
-      };
-      write("data/analysis.json", { agents: [], skills: [{ id: "demo", kind: "skill", path: "skills/demo/SKILL.md", absPath: target }] });
-      write(`suggestions/${id}.record.json`, { suggestionId: id, target: "demo", targetPath: fs.realpathSync(target),
-        baseHash: crypto.createHash("sha256").update(text).digest("hex") });
-      write(`data/patch-${id}.json`, { suggestionId: id, target: "demo", rationale: "r", edits: [{ old: "old", new: "new" }] });
-      for (const command of ["improve-review", "improve-approve"]) {
-        const { status, stderr } = cli(at, command, id);
-        assert.strictEqual(status, 0, stderr);
-      }
+      // A write with its backup, as the umask of this process leaves it.
+      const dist = path.join(__dirname, "..", "dist");
+      const code = `const d = ${JSON.stringify(dist)};
+        const { writeWithBackup } = require(d + "/rollback/writer.js");
+        const { loadConfig } = require(d + "/config.js");
+        writeWithBackup(${JSON.stringify(target)}, ${JSON.stringify(text.replace("old words", "new words"))}, "run-1-demo",
+          loadConfig(${JSON.stringify(at("data"))}), ${JSON.stringify(at("data"))}).then((r) => process.exit(r.ok ? 0 : 1));`;
+      const written = spawnSync(process.execPath, ["-e", code], { cwd: at(), env: { PATH: process.env.PATH, HOME: at("home") } });
+      assert.strictEqual(written.status, 0, String(written.stderr));
       assert.ok(fs.readFileSync(target, "utf8").includes("new words"));
       assert.ok(fs.existsSync(at("data", "backups", "skills", "demo")) && fs.existsSync(at("data", "data", "hook-errors.log")));
       assert.deepStrictEqual(open(at("data")), []);
@@ -216,7 +210,7 @@ test("a mistyped argument that holds a password is not logged", () => temp((at) 
   fs.mkdirSync(at("home"));
   const secret = mixed(14);
   for (const args of [["config-set", `postgres://app:${secret}@db/x`, "1"], ["rollback-file", `https://a:${secret}@e.example/r`],
-    ["improve-review", `AccountKey=${secret}`]])
+    ["rollback-file", `AccountKey=${secret}`]])
     assert.strictEqual(cli(at, ...args).status, 1);
   assert.ok(!logOf(at).includes(secret), logOf(at));
 }));

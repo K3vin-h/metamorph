@@ -36,17 +36,15 @@ snapshot -> chip/session.js, scene.js -> hooks/register.tsx (pane) or chip/termi
 | `terminal.js`, `flameCells.js`, `cells.js`, `picture.js` | Characters, the separate terminal and the PNG |
 | `demo.json` | The made-up session of `/metamorph demo` |
 
-## Improve and rollback
+## Undo and the writer
 
-No command creates new suggestions at the moment. What is kept is the safe half of the flow, which a later release calls again:
+`rollback-file` and `rollback-run` (`dist/rollback/rollback.js`) restore a file that version 1 changed, one step back only: see [undo](configuration.md#undo).
 
-1. **Review** (`improve-review`, `dist/improve/improver.js`) applies a JSON patch in memory, builds the diff itself and stores the base and proposed hashes. See [proposal-contract.md](proposal-contract.md).
-2. **Approve or reject** (`improve-approve`, `improve-reject`). Approve refuses a suggestion that was never reviewed, a target whose hash changed, or a patch whose result differs from what was reviewed.
-3. **Write with backup** (`dist/rollback/writer.js`) checks permission and content, saves a byte-exact backup, then swaps in the new version. `rollback-file` and `rollback-run` restore it, one step back only: see [undo](configuration.md#undo).
+`writeWithBackup` in `dist/rollback/writer.js` checks permission and content, saves a byte-exact backup, then swaps in the new version. No command calls it now. It is kept, with its tests, because undo shares its checks and its list of backups.
 
 ## Data persistence
 
-Settings, pending suggestions and backups survive plugin updates. See [plugin-runtime.md](plugin-runtime.md).
+Settings and backups survive plugin updates. See [plugin-runtime.md](plugin-runtime.md).
 
 Shared write primitives:
 
@@ -55,6 +53,6 @@ Shared write primitives:
 
 ## Guarantees
 
-- **Suggest-only.** No file is changed without approval. `"mode": "suggest"` is force-locked in code.
+- **No edits of its own.** Undo is the only command that changes your agent, skill or `CLAUDE.md` files. `"mode": "suggest"` is force-locked in code.
 - **Local-first.** No network calls and no model calls. `trace` shows a session's facts in your browser, which may be on your laptop through your own SSH tunnel.
-- **Reversible.** Every approved change is backed up first.
+- **Reversible.** The writer backs a file up before it changes it.

@@ -318,7 +318,7 @@ async function writeWithBackup(targetPath, proposedContent, runId, config, plugi
     if (opts.expectedSha !== undefined) {
         const actual = existed ? crypto.createHash("sha256").update(currentBytes).digest("hex") : null;
         if (actual !== opts.expectedSha) {
-            return { ok: false, error: `Target changed since it was verified; refusing to write ${confined}; ${require("../utils.js").NO_NEW}` };
+            return { ok: false, error: `Target changed since it was verified; refusing to write ${confined}` };
         }
     }
     if (existingEntry && existed) {
