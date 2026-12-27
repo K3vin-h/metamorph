@@ -494,15 +494,17 @@ function partsOf(text) {
 
 const NONE = { command: NO_MATCH, program: null };
 
-// The words for a command that worked, and for one that failed or whose end nobody knows.
-function bothOf(text) {
+// Reads a command once, and gives a function: hasFailed -> its words. hasFailed: the call ended in an error, so what
+// came after "&&" may never have run.
+function wordsOf(text) {
     const tokens = typeof text !== "string" || text.length > MAX_COMMAND || ODD_HEREDOC.test(text) ? null : read(text);
     const partsFor = tokens && readParts(tokens);
-    return [false, true].map((hasFailed) => partsFor ? wordsFor(partsFor(hasFailed)) : { ...NONE });
+    return (hasFailed) => partsFor ? wordsFor(partsFor(hasFailed)) : { ...NONE };
 }
 
-// hasFailed: the call ended in an error, so what came after "&&" may never have run.
-const commandOf = (text, hasFailed = false) => bothOf(text)[hasFailed ? 1 : 0];
+const commandOf = (text, hasFailed = false) => wordsOf(text)(hasFailed);
+// The words for a command that worked, and for one that failed or whose end nobody knows.
+const bothOf = (text) => [false, true].map(wordsOf(text));
 
 function wordsFor(parts) {
     // A pipe is described by its first part.
