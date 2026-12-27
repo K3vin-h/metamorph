@@ -283,6 +283,21 @@ test("all agents", () => {
     assert.ok(open({}, lost).note.endsWith("Some unknown."));
 });
 
+test("one call, one reply and one request are not said as many", () => {
+    const data = session();
+    Object.assign(data.overview.agents[0], { requests: 1, tools: [{ tool: "Bash", calls: 1, failed: 0, denied: 0, own: 300000 }] });
+    data.flame.agents = data.flame.agents.slice(0, 1);
+    data.flame.agents[0].segments = [seg("model", 0, 300000, { n: 1 }), seg("tool", 300000, 200000, { tool: "Bash", n: 3 })];
+    data.box = totalsOf(data.flame, data.overview, "time");
+    const said = (o) => nums(open(o, data));
+    assert.ok(said({}).includes("1 tool call"));
+    assert.ok(said({ agent: "main" }).includes("1 tool call"));
+    assert.ok(said({ agent: "main", part: "Tools" }).includes("1 call"));
+    assert.ok(said({ agent: "main", part: "Context" }).includes("1 request"));
+    assert.ok(said({ view: "flame", part: "main/Bash" }).includes("1 tool call"));
+    assert.ok(said({ view: "flame", part: "main/model" }).includes("1 reply"));
+});
+
 test("a shared block, opened by its path", () => {
     const d = open({ part: "group:agent-1" }, { ...session(), most: 1 });
     assert.deepStrictEqual([d.title, d.back.go.part, d.rows.length], ["Explore ×3", "", 3]);

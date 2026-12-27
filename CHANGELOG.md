@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented here, following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- The pane keeps the keyboard when the window gets so wide or narrow that Claude Code moves the pane beside or under the chat. Before, its keys went to the chat input.
+- One call, reply or request is no longer called "1 tool calls", "1 replies" or "1 requests".
+
 ## [2.1.0]
 
 ### Removed

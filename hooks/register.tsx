@@ -30,6 +30,8 @@ const RUNNING_MS = 10_000;
 const IDLE_MS = 60_000;
 // The old facts go when this many timed asks would have found no transcript path.
 const PATH_TRIES = 3;
+// A moved pane loses the keys in the same drawing or some ms later.
+const MOVED_MS = 100;
 // ms from the end of a session to the look for the next one.
 const SWITCH_MS = 1000;
 const NO_PATH = "Claude Code gave no path to this session's log just now, so its facts could not be checked.";
@@ -103,6 +105,8 @@ let moves = 0; // runs in a row not started: the path was another one just befor
 let took = 0; // ms of the last reading of the logs
 let settingsSeen: number | null = null; // the best settings file an answer found while the pane is open
 let surfaceNow: RenderSurface = "terminal";
+let seat: { placement: string; isFocused: boolean } | null = null; // where the terminal drew the pane last
+let regain: Timer | null = null; // the look whether a moved pane lost the keys
 let noKeep = ""; // the log whose snapshot is too large to hand back
 
 // The path is there, or nothing of the last session is left.
@@ -123,9 +127,15 @@ function forget() {
   isFresh = false;
   took = 0;
   settingsSeen = null;
+  seat = null;
+  regain?.cancel();
+  regain = null;
   timer?.cancel();
   timer = null;
 }
+
+// Opening the open pane again only asks for the keys. The engine gives them only over an empty chat input.
+const openPane = ($: EngineInterface) => $.ui.open({ id: PANE, title: "metamorph", focus: true, columns: 64, rows: 40 });
 
 // Text from another program: no escape sequences and no control or invisible characters, which Text refuses, and cut.
 const ESCAPES = /(\x1b\]|\x9d)[^\x07\x1b\x9c]*(\x07|\x9c|\x1b\\)?|(\x1b\[|\x9b)[0-?]*[ -\/]*[@-~]|\x1b[ -\/]*[0-~]/g;
@@ -541,7 +551,7 @@ export const register: Register = on => {
     ran.clear();
     sizeOn.clear();
     await update($, view, (v): View => ({ ...v, source, mode, want: BASE, shown: {}, turn: v.turn + 1, command: "", keys: false, info: false }));
-    const { isPlaced } = await $.ui.open({ id: PANE, title: "metamorph", focus: true, columns: 64, rows: 40 });
+    const { isPlaced } = await openPane($);
     if (!isPlaced) $.ui.toast("The metamorph pane can't be shown here.");
     return {};
   });
@@ -569,6 +579,11 @@ export const register: Register = on => {
   // of the typing with it. Named keys, chords, Tab and Esc are left alone.
   on("ui.key", { component: "Pane", requestId: PANE }, ($, e, next) => {
     // Named keys are ASCII words, so anything else is typed, however long.
+    if (e.key === "escape") {
+      // The person leaves the pane: it must not take the keys back.
+      regain?.cancel();
+      regain = null;
+    }
     const typed = e.key.length === 1 || e.key === "space" || /[^\x00-\x7f]/.test(e.key);
     if (!typed || e.ctrl || e.meta) return next(e);
     // Not awaited: an answer later than 50 ms lets the key through.
@@ -581,6 +596,19 @@ export const register: Register = on => {
     const { Box, Text, Button, Image } = $.ui.resolve(e);
     const Raster = e.surface === "terminal" ? $.ui.resolve(e).Raster : undefined;
     surfaceNow = e.surface;
+    if (e.surface === "terminal") {
+      // A window made wide or narrow moves the pane beside or under the chat, and its keys then go to the chat.
+      const { placement, isFocused } = e.props;
+      if (seat && seat.placement !== placement && (seat.isFocused || regain)) {
+        regain?.cancel();
+        regain = $.clock.after(MOVED_MS, () => {
+          regain = null;
+          // Refused, the pane is as it was: a click or /metamorph gives it the keys.
+          if (!seat?.isFocused) void openPane($).catch(() => {});
+        });
+      }
+      seat = { placement, isFocused };
+    }
     const v = await read($, view);
     const { value: cell } = await $.state.get(CELL);
     const cellWidth = cell?.width || 8;

@@ -99,6 +99,8 @@
     const SOME = "Some unknown.";
     const noted = (...notes) => notes.filter(Boolean).join(" ");
     const num = (value, label) => ({ value: String(value), label });
+    // For a number that is text by now: `1 tool call`, `1.2k tool calls`, `unknown tool calls`.
+    const numOf = (value, word) => num(value, plural(value === "1" ? 1 : 2, word));
     const stateOf = (state, o) => ({ ...BASE, measure: state.measure, ...o });
     // A list of thousands of rows names an agent in each: looked up, not searched for.
     const byId = new WeakMap(); // overview.agents -> id to row
@@ -513,7 +515,7 @@
         const ids = only || overview.agents.map((a) => a.id);
         const wanted = new Set(ids);
         const rows = overview.agents.filter((a) => wanted.has(a.id));
-        const calls = num(counted(rows.map(callsOf)), "tool calls");
+        const calls = numOf(counted(rows.map(callsOf)), "tool call");
         const failed = failedNum(counted(rows.map(failedOf)), rows);
         const some = isPartly(rows.map(callsOf)) || isPartly(rows.map(failedOf)) ? SOME : "";
         const api = apiNums(total(rows.map(apiOf)));
@@ -534,7 +536,7 @@
 
     function agentDetails({ overview }, state, row) {
         return details(row.name, agentSentence(overview, row), {
-            nums: [num(worked(row), "worked"), num(short(callsOf(row)), "tool calls"), failedNum(short(failedOf(row)), [row]),
+            nums: [num(worked(row), "worked"), numOf(short(callsOf(row)), "tool call"), failedNum(short(failedOf(row)), [row]),
                 num(short(tokensOf(row)), `new ${token(tokensOf(row))}`), ...apiNums(apiOf(row))],
             rows: partsOf(row).map((p) => infoRow(p.key, p.name, {
                 end: p.value, tone: p.isBad ? "bad" : "plain", go: stateOf(state, { agent: row.id, part: p.key }),
@@ -642,7 +644,7 @@
                 ...tools.map((t) => line(t.tool, t.calls, "call", row.time ? t.own : null, firstOf((s) => s.tool === t.tool), t.missing)),
             ];
             return [usedBy, [
-                num(short(callsOf(row)), "calls"),
+                numOf(short(callsOf(row)), "call"),
                 num(row.tools && row.time ? amount({ ms: own, about: row.time.about, missing: row.time.missing }) : UNKNOWN, "in tools"),
                 failedNum(row.tools ? short(total(tools.map((t) => t.failed))) : UNKNOWN, [row]),
             ], rows, "Bars show the share of the time this agent worked."];
@@ -651,7 +653,7 @@
             // The line of growth is drawn by the view, from row.contexts.
             const counts = [["cacheRead", "Read from cache"], ["cacheWrite", "Written to cache"], ["output", "Written by the model"], ["input", "New input"]];
             return [`How much ${row.name} had in mind at each request.`,
-                [num(short(row.context), atEnd(row)), num(short(row.requests), "requests")],
+                [num(short(row.context), atEnd(row)), numOf(short(row.requests), "request")],
                 counts.map(([key, label]) => infoRow(key, label, { end: row.tokens ? `${short(row.tokens[key])} ${token(row.tokens[key])}` : UNKNOWN })), ""];
         }
         if (state.part === "Files") {
@@ -801,7 +803,7 @@
         }
         // A small box says calls only where they apply: not for tokens, and not for replies alone.
         if (box.kind === "small" ? isTime && box.calls !== null : isTime || holdsAgents(box))
-            nums.push(num(short(box.calls), box.kind === "model" ? "replies" : "tool calls"), failedNum(short(box.failed),
+            nums.push(numOf(short(box.calls), box.kind === "model" ? "reply" : "tool call"), failedNum(short(box.failed),
                 box.kind === "model" ? [] : counts, box.kind === "tool" ? box.label : undefined), ...apiNums(box.apiErrors));
 
         let rows;

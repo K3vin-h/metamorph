@@ -1070,6 +1070,8 @@ buildSnapshot(file, projects, { ..., live, held, have }) -> Snapshot | { revisio
   forgets the wish; a late answer is thrown away, and so is a key pressed before.
 - **After closing** nothing is read until `/metamorph` opens the pane again: a wish that was waiting starts no read and no timer, and a last drawing of
   the closing pane asks for nothing. Another plugin's hook can refuse a close: a control pressed in the pane that is still there reads again.
+- **When Claude Code moves the pane** beside or under the chat, because the window got wide or narrow, the pane loses the keyboard. If it had it, it asks
+  for it again, once. If the person had left the pane, it doesn't ask.
 - **After a change of session** (`/clear`, `/resume`): before each read the pane asks for the log's path. When it is not the path of the wish, or of the
   last read, the `Held` and every kept answer are dropped and the drawing is cleared. The drawing that follows asks for all agents of the new session, at
   the size of Agents, so it is read once.
@@ -1238,6 +1240,7 @@ than is known:** what may still change says `yet` or `so far`, and what is unkno
 
 `amount` for all totals. In numbers, row ends and sentences, "failed" counts failed tool calls. An API error has no tool: it is no call, and is named on its own (`1 API error`,
 in the numbers only when above 0). A row or box with either is `bad`, and the filter `only: "failed"` of Steps keeps both.
+The labels of numbers below are for more than one: a 1 takes the singular (`1 tool call`, `1 reply`, `1 request`).
 
 | State | Title and sentence | Numbers | Rows (key; text; end; opens) |
 |---|---|---|---|
