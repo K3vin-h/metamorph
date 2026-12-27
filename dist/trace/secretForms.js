@@ -275,7 +275,7 @@ const AFTER = [
     // expect "assword:" then send "X"; child.expect(..) then child.sendline("X")
     /assword[^\n]{0,80}(?:\n|;|\{)[ \t]{0,40}(?:[\w.]{0,40}\.)?send(?:line)?(?:[ \t]{0,8}\(|[ \t]{1,8}(?:--[ \t]{1,8})?)[ \t]{0,8}(?=["'])/gi,
     // network device settings
-    /(?<=(?:^|\n)[ \t]{0,40})(?:enable|username[ \t]{1,8}\S{1,64})[ \t]{1,8}(?:secret|password)[ \t]{1,8}(?:\d[ \t]{1,8})?/g,
+    /(?=enable|username)(?<=(?:^|\n)[ \t]{0,40})(?:enable|username[ \t]{1,8}\S{1,64})[ \t]{1,8}(?:secret|password)[ \t]{1,8}(?:\d[ \t]{1,8})?/g,
     // flags that mean a password whatever the program
     /(?<![\w-])(?:--?(?:storepass|keypass|srcstorepass|deststorepass|srckeypass|destkeypass|pw|pwd|pass|passcode|requirepass|masterauth)(?:[ \t]{1,8}|=)(?!-)|-pass(?:in|out)?[ \t]{1,8}pass:|\/(?:p|pass|password):(?![A-Z][A-Za-z]{2,60}=))/gi,
 ];

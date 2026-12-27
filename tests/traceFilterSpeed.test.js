@@ -13,10 +13,12 @@ const LARGE = 1e6;
 const MAX_RATIO = 15;
 // Below this, start-up and garbage collection decide the time, not the text.
 const FLOOR_MS = 60;
+// GitHub's machines are slower than the one the limits were set on, and not all alike. MAX_RATIO is the same there.
+const SLOWER = process.env.CI ? 1.5 : 1;
 // CPU time for 1,000,000 characters. Ordinary log text of that size takes about 0.2 seconds.
-const MAX_CPU_MS = 5000;
+const MAX_CPU_MS = 5000 * SLOWER;
 // The same for 100,000: if the input cap comes to lie under 1,000,000, only this one sees the work.
-const MAX_SMALL_CPU_MS = 1000;
+const MAX_SMALL_CPU_MS = 1000 * SLOWER;
 // By the clock, so with room for a busy machine.
 const KILL_MS = 20000;
 const KILL_SMALL_MS = 8000;

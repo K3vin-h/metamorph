@@ -35,6 +35,9 @@ test("cost: more pattern text than can be followed hides", () => world((w) => {
     assert.equal(quick("100 long sets, one name", () => limits.withholds(w.at("repo", name))), true);
 }));
 
+// macOS takes no path over 1,024 characters, so such deep folders can't be there.
+const skip = process.platform === "darwin" && "no folders this deep on macOS";
+
 // Real folders, one inside the next, and rules that name the way down.
 function nest(w, depth) {
     const down = Array(depth).fill("d").join("/");
@@ -42,7 +45,7 @@ function nest(w, depth) {
     return down;
 }
 
-test("cost: many long rules through deep folders are too many, quickly", () => world((w) => {
+test("cost: many long rules through deep folders are too many, quickly", { skip }, () => world((w) => {
     const down = nest(w, 1500);
     w.write("repo/.claude/settings.json", deny(...Array.from({ length: 1400 }, (_, i) => `Read(${down}/x${i})`)));
     const limits = quick("load 1,400 deep rules", () => w.load());
@@ -51,7 +54,7 @@ test("cost: many long rules through deep folders are too many, quickly", () => w
     assert.equal(limits.withholds(w.at("repo/a")), true);
 }));
 
-test("cost: fewer deep rules from many folders stop at a limit on the walking, and hide", () => world((w) => {
+test("cost: fewer deep rules from many folders stop at a limit on the walking, and hide", { skip }, () => world((w) => {
     const down = nest(w, 1500);
     w.write("repo/.claude/settings.json", { permissions: {
         deny: Array.from({ length: 30 }, (_, i) => `Read(${down}/x${i})`),

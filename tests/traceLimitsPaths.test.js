@@ -98,14 +98,15 @@ test("C2: a path that is tidied first can lead through another link, and .. leav
 }));
 
 test("C2: metamorph's own list and the built-in secret files count behind a link too", () => world((w) => {
-    w.write("vault/private/a.txt", "x");
+    // Not "private": on macOS every temp folder lies below one of that name.
+    w.write("vault/closed/a.txt", "x");
     w.write("vault/sub/prod.env", "x");
     link(w, "vault/sub", "repo/link");
     link(w, "vault/sub/prod.env", "repo/values.txt");
-    w.write("data/config.jsonc", { read: { denyGlobs: ["**/private/**", "**/*.env"] } });
+    w.write("data/config.jsonc", { read: { denyGlobs: ["**/closed/**", "**/*.env"] } });
     const limits = w.load();
-    assert.equal(limits.withholds("link/../private/a.txt"), true);
-    assert.equal(limits.withholds(`${w.at("repo")}/link/../private/a.txt`), true);
+    assert.equal(limits.withholds("link/../closed/a.txt"), true);
+    assert.equal(limits.withholds(`${w.at("repo")}/link/../closed/a.txt`), true);
     assert.equal(limits.withholds(w.at("repo/values.txt")), true);
     assert.equal(limits.withholds(w.at("repo/link/b.txt")), false);
 }));
