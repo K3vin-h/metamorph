@@ -29,16 +29,22 @@ function isUsable(row) {
     return true;
 }
 
-function isTooDeep(row) {
-    const open = [[row, 1]];
-    while (open.length > 0) {
-        const [value, depth] = open.pop();
-        if (depth > MAX_DEPTH)
-            return true;
-        for (const key in value) {
-            if (typeof value[key] === "object" && value[key] !== null)
-                open.push([value[key], depth + 1]);
+// It calls itself at most MAX_DEPTH times, however deep the value is.
+function isTooDeep(value, depth = 1) {
+    if (depth > MAX_DEPTH)
+        return true;
+    // A parsed list has no other keys than its places, and going through them as keys is slow.
+    if (Array.isArray(value)) {
+        for (const inner of value) {
+            if (typeof inner === "object" && inner !== null && isTooDeep(inner, depth + 1))
+                return true;
         }
+        return false;
+    }
+    for (const key in value) {
+        const inner = value[key];
+        if (typeof inner === "object" && inner !== null && isTooDeep(inner, depth + 1))
+            return true;
     }
     return false;
 }
@@ -56,7 +62,8 @@ async function* linesOf(handle) {
         pieces.push(piece);
     };
     const line = () => {
-        const text = Buffer.concat(pieces).toString("utf8");
+        // Most lines are one piece. It is turned into text here, before the buffer is used again.
+        const text = (pieces.length === 1 ? pieces[0] : Buffer.concat(pieces)).toString("utf8");
         pieces = [];
         length = 0;
         return text;
@@ -135,4 +142,4 @@ async function readSession(file) {
     return { rows, stats };
 }
 
-module.exports = { readSession };
+module.exports = { readSession, openSession, linesOf, isUsable, isTooDeep, KNOWN_TYPES };

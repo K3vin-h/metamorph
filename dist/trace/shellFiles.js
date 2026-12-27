@@ -19,8 +19,10 @@ const MAX_TOKENS = 10000;
 // Index just past the quote that closes the one at i.
 function skipQuote(text, i) {
     const quote = text[i];
+    // In $'...' a backslash escapes too, so \' doesn't end it.
+    const isEscaping = quote !== "'" || (text[i - 1] === "$" && text[i - 2] !== "\\" && text[i - 2] !== "$");
     for (let j = i + 1; j < text.length; j++) {
-        if (text[j] === "\\" && quote !== "'")
+        if (text[j] === "\\" && isEscaping)
             j++;
         else if (text[j] === quote)
             return j + 1;
@@ -314,4 +316,4 @@ function shellFiles(command) {
     return [...found];
 }
 
-module.exports = { shellFiles };
+module.exports = { shellFiles, tokenize };

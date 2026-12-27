@@ -56,7 +56,7 @@ function breakStale(lockPath, staleMs) {
     const breakPath = lockPath + ".break";
     let fd;
     try {
-        fd = fs.openSync(breakPath, "wx");
+        fd = fs.openSync(breakPath, "wx", 0o600);
     }
     catch (err) {
         if (err.code === "EEXIST") {
@@ -86,12 +86,12 @@ function breakStale(lockPath, staleMs) {
     }
 }
 function acquire(lockPath, timeoutMs, staleMs) {
-    fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+    fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
     const deadline = Date.now() + timeoutMs;
     const nonce = crypto.randomBytes(12).toString("hex");
     for (;;) {
         try {
-            const fd = fs.openSync(lockPath, "wx");
+            const fd = fs.openSync(lockPath, "wx", 0o600);
             try {
                 fs.writeSync(fd, JSON.stringify({ pid: process.pid, ts: Date.now(), nonce }));
             }
@@ -136,7 +136,7 @@ function release(lockPath, nonce) {
 // Cross-process mutex. Do not call withLock concurrently within one process: acquisition blocks (Atomics.wait).
 // Acquisition is synchronous (Atomics.wait); fn may be sync or async.
 // Throws an error with code "ELOCKTIMEOUT" when the lock cannot be taken in time.
-// ponytail: a tiny window remains between the last staleness re-check and unlink; fine for session-end hooks.
+// ponytail: a tiny window remains between the last staleness re-check and unlink; fine for one user's commands.
 function withLock(lockPath, fn, { timeoutMs = 10000, staleMs = 60000 } = {}) {
     const nonce = acquire(lockPath, timeoutMs, staleMs);
     let result;

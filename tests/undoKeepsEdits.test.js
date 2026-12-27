@@ -1,5 +1,5 @@
 "use strict";
-// Undo never overwrites a file that was edited after metamorph wrote it. Made-up homes only:
+// Undo never overwrites a file that was edited after metamorph wrote it, nor does a write. Made-up homes only:
 // everything runs in child processes whose HOME is a temp folder.
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -306,12 +306,12 @@ for (const command of Object.keys(COMMANDS)) {
     });
   }
 
-  test(`${command}: an older record with an unclosed fence says it cannot be verified`, (t) => {
+  // v2 dropped the fence count: a backup is the user's own bytes, odd fences or not
+  test(`${command}: an older record with an unclosed fence restores byte for byte`, (t) => {
     const home = withChecksum(t, UNCLOSED, undefined);
-    assertKept(home, command, Buffer.from(NEW));
     const r = home.run(command, COMMANDS[command]);
-    assert.match(r.stdout + r.stderr, /cannot be verified.*Nothing was changed/);
-    assert.doesNotMatch(r.stdout + r.stderr, /corrupt/i);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.deepEqual(fs.readFileSync(home.file), Buffer.from(UNCLOSED));
   });
 }
 
@@ -349,7 +349,7 @@ test("rollback-list: missing, unreadable and outside the current roots are told 
     "ORIGINAL MISSING": (home) => fs.unlinkSync(home.file),
     "ORIGINAL MISSING ": (home) => fs.rmSync(path.dirname(home.file), { recursive: true }),
     "ORIGINAL UNREADABLE": (home) => { fs.unlinkSync(home.file); fs.mkdirSync(home.file); },
-    "OUTSIDE CURRENT ROOTS": (home) => patchEntry(home, (e) => { e.originalPath = path.join(home.home, "other", "CLAUDE.md"); }),
+    "OUTSIDE THIS PROJECT AND THE CLAUDE FOLDER": (home) => patchEntry(home, (e) => { e.originalPath = path.join(home.home, "other", "CLAUDE.md"); }),
   };
   for (const [label, breakIt] of Object.entries(cases)) {
     const home = setup(t);
@@ -412,8 +412,7 @@ for (const command of Object.keys(COMMANDS)) {
     });
   }
 
-  // The restore itself needs permissions.js to accept a linked home (SHI-11); here: no false refusal
-  // TODO once SHI-11 is on main: drop |permission denied and assert the file holds OLD again
+  // A home reached through a link is not a new link: it restores
   test(`${command}: a home reached through a link is not taken for a new link`, (t) => {
     const home = setup(t);
     const link = path.join(home.home, "linked-home");
@@ -422,8 +421,8 @@ for (const command of Object.keys(COMMANDS)) {
       cwd: path.join(home.home, "proj"), encoding: "utf8", timeout: 20000,
       env: { PATH: process.env.PATH, HOME: link, METAMORPH_DATA: home.data, CLAUDE_PLUGIN_DATA: home.data },
     });
-    assert.doesNotMatch(r.stdout + r.stderr, /now a link/);
-    assert.match(r.stdout + r.stderr, /Restored|OK  |permission denied/);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(fs.readFileSync(home.file, "utf8"), OLD);
   });
 }
 
@@ -768,4 +767,23 @@ test("write: a failed record on a new file that cannot be removed says to delete
     const unlink = fs.unlinkSync;
     fs.unlinkSync = (p) => { if (failed && p === FILE) throw new Error("EPERM"); unlink(p); };`);
   assert.match(result.error, /automatic undo failed.*EPERM.*delete it manually/);
+});
+
+test("rollback-list: a Claude folder that moved and left a link is not a replaced file", (t) => {
+  const home = setup(t);
+  const moved = path.join(home.home, "dotfiles");
+  fs.renameSync(path.join(home.home, ".claude"), moved);
+  fs.symlinkSync(moved, path.join(home.home, ".claude"));
+  assert.match(home.run("rollback-list").stdout, /clean/);
+});
+
+test("rollback-list: works from a folder that was deleted", { skip: process.platform === "win32" }, (t) => {
+  const home = setup(t);
+  const gone = path.join(home.home, "gone");
+  fs.mkdirSync(gone);
+  const env = { PATH: process.env.PATH, HOME: home.home, METAMORPH_DATA: home.data, CLAUDE_PLUGIN_DATA: home.data };
+  const r = spawnSync("/bin/sh", ["-c", 'rmdir "$0" && exec "$@"', gone, process.execPath, path.join(DIST, "index.js"), "rollback-list"],
+    { cwd: gone, env, encoding: "utf8", timeout: 20000 });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /agents\/a\.md/);
 });

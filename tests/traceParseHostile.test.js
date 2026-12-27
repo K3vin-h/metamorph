@@ -5,7 +5,7 @@ const assert = require("node:assert");
 const fs = require("fs");
 const path = require("path");
 const { execFileSync } = require("child_process");
-const { mkTemp, rmTemp } = require("./_setup.js");
+const { mkTemp, rmTemp, cpuTimed } = require("./_setup.js");
 const f = require("./_traceFixture.js");
 const { findSession, TraceError } = require("../dist/trace/findSession.js");
 const { readSession } = require("../dist/trace/readSession.js");
@@ -22,12 +22,7 @@ const classifierOf = (rows) => {
     const classify = createClassifier(rows, steps, calls);
     return (role, ...blocks) => classify({ role, blocks });
 };
-const timed = (run, limit = 3000) => {
-    const start = Date.now();
-    const out = run();
-    assert.ok(Date.now() - start < limit, `took ${Date.now() - start} ms`);
-    return out;
-};
+const timed = (run, limit = 3000) => cpuTimed(limit, run);
 async function withDir(run) {
     const root = mkTemp("mm-host-");
     try {

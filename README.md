@@ -1,33 +1,66 @@
 # metamorph
 
-metamorph does two things for people who use coding assistants. **Session Trace** shows what an agent did in one Claude Code session, and what it could see at each step. The **improver** finds agents, skills and CLAUDE.md files that are unused or out of date, and proposes small diffs that you approve or reject.
+See where your Claude Code agents spent their time and tokens, and what failed.
 
-Version 1.2.8.
+![The page: agents, one agent, the flame graph by time and by tokens, the timeline playing, and the steps](docs/images/demo.gif)
 
-## Quick start
+*A made-up session, the one of `/metamorph demo`.*
 
-You need Node.js 18 or newer. There are no dependencies to install and nothing to build. macOS and Linux are supported; Windows is not.
+## New in version 2
+
+- **Four new views** of a session: agents, flame graph, timeline and steps.
+- **In Claude Code itself:** `/metamorph` opens a pane that follows the running session. The same views are on a web page and in a terminal.
+- **Facts only.** No prompt, reply, command, path or result is shown, and there is no setting that changes that.
+- **You decide what is read:** exclude projects, sessions or agents. Your Claude Code deny rules are followed.
+- **Made for long sessions** with many subagents: while the web page or the terminal follows one, logs of finished agents are not read again.
+- **Compare** two sessions side by side on the web page.
+
+It replaces version 1. Reports, scores, new suggestions, and Cursor and Codex support are gone: read [what changed](CHANGELOG.md#200) before you update.
+
+You need Node.js 18.2 or newer. There are no dependencies to install and nothing to build. macOS and Linux are supported; Windows is not. It reads Claude Code sessions only. The `/metamorph` pane needs Claude Code 2.1.337 or newer.
+
+## Install
 
 In Claude Code:
 
 ```text
 /plugin marketplace add K3vin-h/metamorph
 /plugin install metamorph
-/metamorph-setup
 ```
 
-Work as usual for a few sessions, then run `/metamorph-report` and `/metamorph`. To update later, run `/plugin marketplace update` and `/plugin update metamorph`; settings and data are kept.
-
-**Cursor:** `git clone https://github.com/K3vin-h/metamorph.git ~/.cursor/plugins/local/metamorph`, then run **Developer: Reload Window**. From Claude Code, `/metamorph-setup` can link the plugin there for you.
-
-**Codex:** `codex plugin marketplace add K3vin-h/metamorph` (or give the path of a local checkout), restart Codex, and enable **metamorph** in the plugin picker.
+To update, also from version 1, run `/plugin marketplace update` and `/plugin update metamorph`, then restart Claude Code. Your settings and backups are kept. If an older 1.x build left them in its own version folder, [bring them over](docs/plugin-runtime.md#data-left-in-an-older-versions-folder) before you open `/metamorph`, or your deny rules will not apply.
 
 ## See what happened in a session
 
-The installed plugin lives in `~/.claude/plugins/cache/metamorph/metamorph/<version>/`. From that folder:
+metamorph shows one session, finished or running, in four views:
+
+**Agents:** a chip with one block for each agent, sized by its work time. Open one to see its tools, context, files, skills, errors and checks.
+
+| All agents | One agent |
+|---|---|
+| ![Eight agents as blocks on a chip, with a list of their work times](docs/images/agents.png) | ![The agent "tester": tools, context, files, skills, errors and checks](docs/images/agent.png) |
+
+**Flame graph:** where the time or the tokens went. Wider means more.
+
+![The flame graph: all agents on top, then each agent, then model and tools](docs/images/flame.png)
+
+**Timeline:** what happened when, and what ran at the same time. **Play** runs through it.
+
+![The timeline: seven agents at work at once, a wait for you, and two failed calls](docs/images/timeline.png)
+
+**Steps:** what one agent did, in order, in plain words.
+
+![The steps of "tester", such as "Edited file 13" and "Ran the tests, failed"](docs/images/steps.png)
+
+When more than one agent edited the same file, a link under the list of agents shows which ones, as "file 12". Edits made by shell commands aren't seen.
+
+In Claude Code, type `/metamorph` to open it for the running session. `/metamorph demo` shows a made-up session.
+
+For the web page, run `trace` from a clone:
 
 ```bash
-node dist/index.js trace <session-id | path> [--port N]
+git clone https://github.com/K3vin-h/metamorph.git && cd metamorph
+node dist/index.js trace <session-id | path> [<other session>] [--port N]
 ```
 
 To find a session ID, list your newest logs. The file name without `.jsonl` is the ID, and its first 8 characters are enough.
@@ -36,72 +69,74 @@ To find a session ID, list your newest logs. The file name without `.jsonl` is t
 ls -t ~/.claude/projects/*/*.jsonl | head -5
 ```
 
-The command starts a server on `127.0.0.1` (port 4870 by default) and prints a `Trace ready:` URL with a token that is new on each run. Open it. Ctrl+C stops the server and the link.
+**To compare two sessions,** give both. The page then has a fifth view, **Compare**, with agents, time, tokens and errors side by side. It does not say which one is better.
 
-The page lists every step in order (prompts, replies, tool calls, errors, denials, summaries), shows the input and result of the step you select, shows what was in the agent's context at that step, and suggests what could be improved. A running session is followed live.
+The command starts a server on `127.0.0.1` (port 4870 by default) and prints a `Trace ready:` URL with a token that is new on each run. Open it. Ctrl+C stops the server and the link.
 
 **From a laptop over SSH:** the command also prints `ssh -L 4870:127.0.0.1:4870 <this-machine>`. Run that on the laptop, with your SSH name for the machine, leave it open, and open the URL there.
 
-**The page shows full session content**, including prompts, file contents and command output, even when transcript privacy is `redacted`. Anyone with the URL can read it while the server runs.
-
-**From a git clone,** no install is needed. A clone uses its own `config.jsonc`, so point it at your saved settings if you have any, or your own deny rules will not apply:
+**Your settings.** A clone reads its own `config.jsonc`. If you have saved settings, point the command at them, or your own rules will not apply:
 
 ```bash
-git clone https://github.com/K3vin-h/metamorph.git && cd metamorph
 CLAUDE_PLUGIN_DATA=~/.claude/plugins/data/metamorph-metamorph node dist/index.js trace <session-id>
 ```
 
-To try the whole plugin from a clone, start Claude Code with `claude --plugin-dir /path/to/metamorph`.
+To try the pane from a clone, turn the installed plugin off (`claude plugin disable metamorph@metamorph`) and start `claude --plugin-dir /path/to/metamorph`. It then may use another data folder, so your saved `config.jsonc` may not reach it; when that folder has no settings, the pane's "i" says so.
 
-More on the page, its labels and its limits: [docs/session-trace.md](docs/session-trace.md).
+## Facts only
 
-## Improve your agents and skills
+The trace shows **no text from your logs**: no prompts, replies, commands, file paths or results. It shows numbers, times, fixed words such as "Ran the tests", program names from a fixed list, and file numbers such as "file 3".
 
-1. **Set up.** `/metamorph-setup` chooses what is read, what may be edited and how transcripts are stored. The defaults work: transcripts `redacted`, agent and skill edits on, CLAUDE.md edits off.
-2. **Collect.** Hooks run at session start and end. They score each target and write `report.md`, using no model tokens. The report shows `warm-up 2/5` until 5 sessions are in, then `ready`. Warm-up does not block any command.
-3. **Read the report.** `/metamorph-report` shows a score from 0 to 100 and a flag for each agent and skill. See [docs/scoring-model.md](docs/scoring-model.md).
-4. **Improve.** `/metamorph` asks which targets to work on, has the model draft a patch for each, and shows you the diffs. This is the step where the model reads your files.
-5. **Approve or reject** each diff. Approval is refused if the file or the patch changed since you reviewed it. The original is backed up first.
-6. **Roll back** with `/metamorph-rollback --list` and `--file <path>`. Only the version from just before metamorph's last edit is kept. **Rollback does not overwrite edits you made since**: it refuses, keeps the file and the backup, and prints the backup path so you can copy what you want by hand. `--list` marks such files `DIVERGED`.
+It does show the **names of your own agents and skills**, taken from their file names. When a session's rules can't all be read, for example because its folder was deleted, your agents read "custom agent" and the "i" says why. To turn names off:
 
-## Commands
+```bash
+node dist/index.js config-set trace.names false
+```
 
-| Command | What it does |
-|---------|--------------|
-| `/metamorph` | Pick targets, review diffs, approve |
-| `/metamorph --status` | Warm-up progress and top flags |
-| `/metamorph --target <id>` | Improve one target (an agent or skill name, or `global` / `local` for CLAUDE.md) |
-| `/metamorph-report` | Refresh and show the report |
-| `/metamorph-setup [--reset]` | Setup wizard; `--reset` restores defaults first |
-| `/metamorph-config show` / `set key=value` | Show or change one setting |
-| `/metamorph-improve --list` | Pending suggestions |
-| `/metamorph-improve --approve <id>` / `--reject <id>` | Apply or discard one suggestion |
-| `/metamorph-rollback --list` / `--file <path>` / `--run <runId>` | List backups, restore one file or one run |
-| `/metamorph-feedback "text"` / `--list` / `--clear` | Notes that shape later suggestions (500 characters each) |
+With a clone, put the same `CLAUDE_PLUGIN_DATA=…` in front as above.
 
-In Codex, only `/metamorph` and the session hooks are provided. Settings: [docs/configuration.md](docs/configuration.md).
+**To hide agents, projects or sessions**, list them under `trace.exclude` in `config.jsonc` ([how](docs/configuration.md#settings)). Their logs are not opened; only to tell which project a session belongs to, its log is read up to the folder you excluded. The page still says how many agents are hidden. Your Claude Code deny rules are followed too.
+
+A wait for your permission counts inside the tool's time. Background time isn't counted.
+
+More on the views and how time is counted: [docs/session-trace.md](docs/session-trace.md).
+
+## Kept from version 1
+
+Version 1's slash commands and session hooks are removed.
+
+Your settings and backups in the data folder (`~/.claude/plugins/data/metamorph-metamorph`) are still read. Older builds of version 1 could keep them elsewhere. If yours did, [bring them over](docs/plugin-runtime.md#data-left-in-an-older-versions-folder) **before you run any command below**, or your deny rules will not apply.
+
+You can restore a file version 1 edited, or finish a suggestion it left behind, from a terminal:
+
+```bash
+cd <your project>
+CLAUDE_PLUGIN_DATA=~/.claude/plugins/data/metamorph-metamorph node <metamorph folder>/dist/index.js rollback-list
+CLAUDE_PLUGIN_DATA=~/.claude/plugins/data/metamorph-metamorph node <metamorph folder>/dist/index.js rollback-file <path>
+CLAUDE_PLUGIN_DATA=~/.claude/plugins/data/metamorph-metamorph node <metamorph folder>/dist/index.js improve-list
+```
+
+Run them from your project folder: that is how metamorph knows which project you mean. `<metamorph folder>` is your clone or the installed plugin folder. Keep `CLAUDE_PLUGIN_DATA=…` in front: without it a clone looks for backups in its own folder.
+
+**Rollback does not overwrite a file that changed since metamorph wrote it**: it refuses and names the backup, so you can copy what you want by hand (a save made in the very instant of replacing the file can still be lost). `rollback-list` marks such files `DIVERGED`. Undo goes one step back per file: metamorph's next write to a file replaces its backup. All commands: [docs/configuration.md](docs/configuration.md#commands).
 
 ## Privacy and safety
 
-- **Local scripts.** The hooks and scripts run on your machine, with no telemetry and no network calls of their own.
-- **What your model sees.** A short status line at session start, and the output of any metamorph slash command. `/metamorph` also gives it a scrubbed, shortened view of each target, your feedback and, in `full` mode, mistake notes. To write an edit, the model reads the original file, unscrubbed.
-- **Nothing is edited without your approval.** Improve writes only agents and skills under `~/.claude`, and CLAUDE.md files (global or project) when you enable that. Cursor and Codex targets are reported, never edited.
-- **Transcript privacy** (`read.transcripts`): `redacted` (default) stores metadata only, `full` stores scrubbed tool inputs, `off` records no tool events and disables `trace`.
-- **Scrubbing is best effort.** Some secrets can get through, both into stored data and onto the trace page. `read.denyGlobs` keeps matching files out of scans and scores, and `trace` withholds content tied to them, but a session log can still quote them elsewhere. It is not checked when you improve a CLAUDE.md file.
+- **Local scripts.** Everything runs on your machine, with no telemetry and no network calls of its own. No model is called.
+- **Facts only.** No log text reaches the page, the pane or the terminal ([what does](docs/privacy-model.md#what-leaves-the-process)).
+- **Nothing is edited without your approval.**
 
 Details: [privacy model](docs/privacy-model.md), [security review and known limits](docs/security-review.md), [reporting a vulnerability](SECURITY.md).
 
 ## Troubleshooting
 
+The first two messages come from `trace`.
+
 | Problem | What to do |
 |---------|------------|
-| No data in the report | Finish at least one session, then run `/metamorph-report` |
-| A command fails with no message, or hooks misbehave | Read `data/hook-errors.log` in the [data folder](docs/configuration.md#data-files) |
 | `Port 4870 is in use` | Add `--port 4871` |
 | `Transcript reading is off` | Set `read.transcripts` to `redacted` in the file named in the message |
-| Approval refused | The original file is unchanged. Run `/metamorph` again for a fresh diff |
-| Rollback finds no backup | Use the exact path shown by `/metamorph-rollback --list` |
-| Scores look unreliable | Collect more sessions |
+| A command failed and you closed the terminal | Some errors are also in `data/hook-errors.log` in the [data folder](docs/configuration.md#data-files). `trace` writes none |
 
 ## Development
 
@@ -113,14 +148,15 @@ npm run lint       # syntax check
 npm run validate   # plugin manifest check
 ```
 
+The plugin module (`hooks/register.tsx`) is checked by hand with `claude plugin validate .` and `claude plugin test .`, because the CI machines have no Claude Code.
+
 ## Documentation
 
-- [Session Trace](docs/session-trace.md): the page, labels, suggestions, limits
-- [Configuration](docs/configuration.md): settings, data files, runtime commands
+- [Session Trace](docs/session-trace.md): the four views, keys, how time is counted, limits
+- [Configuration](docs/configuration.md): settings, data files, commands
 - [Architecture](docs/architecture.md): structure and data flow
-- [Scoring model](docs/scoring-model.md): scores and flags
-- [Privacy model](docs/privacy-model.md): read modes, scrubbing, deny globs
-- [Plugin runtime](docs/plugin-runtime.md): packaging, hooks, data persistence
+- [Privacy model](docs/privacy-model.md): what is shown and what is never shown
+- [Plugin runtime](docs/plugin-runtime.md): packaging and data persistence
 - [Security review](docs/security-review.md): threat model and controls
 - [Proposal contract](docs/proposal-contract.md): the patch format
 

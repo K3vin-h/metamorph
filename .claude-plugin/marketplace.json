@@ -4,13 +4,13 @@
     "name": "Kevin Huang",
     "email": "yyc.kevinh@gmail.com"
   },
-  "description": "Self-improving agents and skills for Claude Code, Cursor, and Codex",
+  "description": "See where your Claude Code agents spent their time and tokens, and what failed",
   "plugins": [
     {
       "name": "metamorph",
       "source": "./",
-      "description": "Observes your actual usage patterns across agents, skills, and CLAUDE.md. Computes utilization scores, generates a habits dashboard, and proposes targeted improvements.",
-      "version": "1.2.8",
+      "description": "Shows what your Claude Code agents did, as facts only: a pane in Claude Code and a page in your browser.",
+      "version": "2.0.0",
       "author": {
         "name": "Kevin Huang",
         "email": "yyc.kevinh@gmail.com"
@@ -18,7 +18,7 @@
       "homepage": "https://github.com/K3vin-h/metamorph",
       "repository": "https://github.com/K3vin-h/metamorph",
       "license": "MIT",
-      "keywords": ["agents", "skills", "improvement", "analytics", "habits"]
+      "keywords": ["agents", "trace", "flame graph", "timeline", "tokens"]
     }
   ]
 }

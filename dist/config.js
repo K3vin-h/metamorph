@@ -36,15 +36,22 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.DEFAULTS = void 0;
 exports.loadConfig = loadConfig;
 exports.writeConfig = writeConfig;
+exports.warnLeftOut = warnLeftOut;
+exports.configBeforeSave = configBeforeSave;
 exports.setConfigValue = setConfigValue;
 exports.assertValidPayload = assertValidPayload;
+exports.keepExclusions = keepExclusions;
+exports.readConfigForUpdate = readConfigForUpdate;
 exports.mergeWithDefaults = mergeWithDefaults;
 exports.stripJsoncComments = stripJsoncComments;
+const { isDeepStrictEqual } = require("util");
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const os = __importStar(require("os"));
 const atomicWrite_js_1 = require("./atomicWrite.js");
 const hookErrors_js_1 = require("./hookErrors.js");
+const { EXCLUDES, excludeList, excludeProblem } = require("./trace/excludeConfig.js");
+const { clean } = require("./runtime.js");
 const DEFAULTS = {
     mode: "suggest",
     warmupSessions: 5,
@@ -70,6 +77,7 @@ const DEFAULTS = {
         minScore: 30,
         minInvocations: 1,
     },
+    trace: { exclude: { agents: [], projects: [], sessions: [] }, names: true },
 };
 exports.DEFAULTS = DEFAULTS;
 function stripJsoncComments(text) {
@@ -151,6 +159,7 @@ function mergeWithDefaults(raw) {
     const targets = (typeof write.targets === "object" && write.targets !== null ? write.targets : {});
     const style = (typeof r.style === "object" && r.style !== null ? r.style : {});
     const improve = (typeof r.improve === "object" && r.improve !== null ? r.improve : {});
+    const exclude = r.trace?.exclude;
     return {
         mode: "suggest",
         warmupSessions: typeof r.warmupSessions === "number" ? Math.max(1, Math.min(50, r.warmupSessions)) : DEFAULTS.warmupSessions,
@@ -193,6 +202,14 @@ function mergeWithDefaults(raw) {
                 ? Math.max(0, Math.min(100, improve.minInvocations))
                 : DEFAULTS.improve.minInvocations,
         },
+        trace: {
+            exclude: {
+                agents: excludeList(exclude?.agents),
+                projects: excludeList(exclude?.projects),
+                sessions: excludeList(exclude?.sessions),
+            },
+            names: r.trace?.names !== false,
+        },
     };
 }
 function loadConfig(pluginRoot) {
@@ -223,19 +240,67 @@ function assertPlainConfigFile(configPath) {
 function writeConfig(pluginRoot, config) {
     const configPath = path.join(pluginRoot, "config.jsonc");
     const json = JSON.stringify(config, null, 2);
-    fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    const cannotWrite = (err) => new Error(`Cannot write ${clean(configPath)} (${err.code}). Nothing was changed.`);
+    try {
+        fs.mkdirSync(path.dirname(configPath), { recursive: true, mode: 0o700 });
+    }
+    catch (err) {
+        throw cannotWrite(err);
+    }
     const stat = assertPlainConfigFile(configPath);
     if (stat && !stat.isFile()) {
         throw new Error("config.jsonc in the data folder is not a regular file. Nothing was changed.");
     }
-    (0, atomicWrite_js_1.atomicWrite)(configPath, json);
+    try {
+        // A new one is private, since it can name excluded projects. One that is there keeps its mode.
+        (0, atomicWrite_js_1.atomicWrite)(configPath, json, stat ? {} : { mode: 0o600 });
+    }
+    catch (err) {
+        throw cannotWrite(err);
+    }
+}
+// Dotted names of the keys that do not come through mergeWithDefaults: ones it cannot keep, and known ones whose
+// value goes back to the default. Names only: values may be private.
+function notKept(given, kept, defaults, prefix = "") {
+    return Object.keys(given).flatMap((key) => {
+        const name = `${prefix}${key}`;
+        if (!Object.hasOwn(kept, key))
+            return [{ name, unknown: true }];
+        if (isPlainObject(given[key]) && isPlainObject(kept[key]))
+            return notKept(given[key], kept[key], defaults?.[key], `${name}.`);
+        const isReset = !isDeepStrictEqual(given[key], kept[key]) && isDeepStrictEqual(kept[key], defaults?.[key]);
+        return isReset ? [{ name, unknown: false }] : [];
+    });
+}
+// before: the settings being replaced. A value of theirs that the new ones give again is not reset.
+function warnLeftOut(before, given = {}) {
+    const has = (name) => name.split(".").reduce((o, k) => (isPlainObject(o) && Object.hasOwn(o, k) ? o[k] : undefined), given) !== undefined;
+    const [old, now] = [before, given].map((config) => notKept(config, mergeWithDefaults(config), DEFAULTS));
+    const found = [...old.filter((f) => f.unknown || !has(f.name)), ...now];
+    for (const [unknown, text] of [
+        [true, "config.jsonc was saved without these keys, which it cannot keep"],
+        [false, "these settings had a value metamorph cannot use and are now at the default"],
+    ]) {
+        const names = new Set(found.filter((f) => f.unknown === unknown).map((f) => clean(f.name)));
+        if (names.size > 0)
+            console.warn(`metamorph: ${text}: ${[...names].join(", ")}`);
+    }
+}
+// The settings a save is about to replace, for the warning above; a file that can't be read gives none
+function configBeforeSave(dataRoot, pluginRoot) {
+    try {
+        return readConfigInUse(dataRoot, pluginRoot, "").config;
+    }
+    catch {
+        return {};
+    }
 }
 const SAFE_KEY_RE = /^[a-zA-Z][a-zA-Z0-9_]*$/;
 const isPlainObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 const isGlobList = (v) => Array.isArray(v) && v.length <= MAX_GLOBS
     && v.every((g) => typeof g === "string" && g.length > 0 && g.length <= MAX_GLOB_LENGTH);
 // mergeWithDefaults silently drops these, so writing its result back would lose the user's rules
-function assertRulesSurviveMerge(config, source = "config.jsonc in the data folder", outcome = "Nothing was changed; fix the file and try again.") {
+function assertRulesSurviveMerge(config, source, outcome) {
     const check = (name, value, isValid, expected) => {
         if (value !== undefined && !isValid(value)) {
             throw new Error(`${name} in ${source} must be ${expected}. ${outcome}`);
@@ -256,6 +321,10 @@ function assertRulesSurviveMerge(config, source = "config.jsonc in the data fold
     check("read.trackCodex", read?.trackCodex, isBoolean, "true or false");
     check("read.mistakeTracking", read?.mistakeTracking, isBoolean, "true or false");
     check("read.transcripts", read?.transcripts, isValidPrivacyMode, '"full", "redacted" or "off"');
+    const problem = excludeProblem(config.trace);
+    if (problem) {
+        throw new Error(`${problem[0]} in ${source} must be ${problem[1]}. ${outcome}`);
+    }
 }
 // config-write replaces the whole file, so only the payload is checked
 function assertValidPayload(payload) {
@@ -264,35 +333,79 @@ function assertValidPayload(payload) {
     }
     assertRulesSurviveMerge(payload, "the config-write payload", "Nothing was written.");
 }
-// loadConfig falls back to defaults, which would overwrite the user's rules if written back
-function readConfigForUpdate(pluginRoot) {
-    const configPath = path.join(pluginRoot, "config.jsonc");
-    assertPlainConfigFile(configPath);
-    let raw;
+// The config the trace uses: the data folder's, else the plugin's. loadConfig falls back to defaults, which would lose the user's rules when written back.
+function readConfigInUse(dataRoot, pluginRoot, outcome, isSaving = true) {
+    if (isSaving)
+        assertPlainConfigFile(path.join(dataRoot, "config.jsonc"));
+    for (const [root, folder] of [[dataRoot, "data"], [pluginRoot, "plugin"]]) {
+        const source = `config.jsonc in the ${folder} folder`;
+        const configPath = path.join(root, "config.jsonc");
+        let raw;
+        try {
+            raw = fs.readFileSync(configPath, "utf8");
+        }
+        catch (err) {
+            // A link that leads nowhere is a lost config, not a missing one
+            if ((0, hookErrors_js_1.isNodeError)(err, "ENOENT") && !fs.lstatSync(configPath, { throwIfNoEntry: false }))
+                continue;
+            throw new Error(`Cannot read ${source} (${err.code}). ${outcome}`);
+        }
+        let config;
+        try {
+            config = JSON.parse(stripJsoncComments(raw));
+        }
+        catch {
+            // Fixed text: the parser's message can quote the file
+            throw new Error(`${source} is not valid JSON. ${outcome}`);
+        }
+        if (!isPlainObject(config)) {
+            throw new Error(`${source} is not a JSON object. ${outcome}`);
+        }
+        return { config, source };
+    }
+    return { config: {} };
+}
+// config-write replaces the file. A payload that leaves out an exclusion list or trace.names must not show again what
+// the user hid.
+function keepExclusions(dataRoot, pluginRoot, payload) {
+    const given = payload.trace?.exclude ?? {};
+    const isComplete = Object.keys(EXCLUDES).every((key) => given[key] !== undefined);
+    if (isComplete && payload.trace.names !== undefined) {
+        return payload;
+    }
+    const outcome = "Nothing was written; fix the file, or give all three exclusion lists (agents, projects, sessions) in the payload.";
+    // Stays false when the old value can't be read
+    let names = false;
+    let trace;
     try {
-        raw = fs.readFileSync(configPath, "utf8");
+        const { config, source } = readConfigInUse(dataRoot, pluginRoot, outcome);
+        trace = config.trace;
+        names = excludeProblem(trace) === null && trace?.names !== false;
+        if (!isComplete) {
+            assertRulesSurviveMerge({ trace }, source, outcome);
+        }
     }
     catch (err) {
-        if ((0, hookErrors_js_1.isNodeError)(err, "ENOENT"))
-            return cloneDefaults();
-        throw new Error(`Cannot read config.jsonc in the data folder (${err.code}). Nothing was changed.`);
+        // A payload with all three lists is how a broken file is replaced
+        if (!isComplete) {
+            throw err;
+        }
     }
-    let parsed;
-    try {
-        parsed = JSON.parse(stripJsoncComments(raw));
-    }
-    catch {
-        // Fixed text: the parser's message can quote the file
-        throw new Error("config.jsonc in the data folder is not valid JSON. Nothing was changed; fix the file and try again.");
-    }
-    if (!isPlainObject(parsed)) {
-        throw new Error("config.jsonc in the data folder is not a JSON object. Nothing was changed; fix the file and try again.");
-    }
-    assertRulesSurviveMerge(parsed);
-    return mergeWithDefaults(parsed);
+    return { ...payload, trace: { names, ...payload.trace, exclude: { ...trace?.exclude, ...given } } };
 }
-function setConfigValue(pluginRoot, keyPath, rawValue) {
-    const config = readConfigForUpdate(pluginRoot);
+// Every rule must be readable. isSaving: the file is about to be written back, so it must not be a link.
+function readConfigForUpdate(dataRoot, pluginRoot, isSaving = true) {
+    return mergeWithDefaults(readCheckedConfig(dataRoot, pluginRoot, isSaving));
+}
+function readCheckedConfig(dataRoot, pluginRoot, isSaving) {
+    const outcome = "Nothing was changed; fix the file and try again.";
+    const { config, source } = readConfigInUse(dataRoot, pluginRoot, outcome, isSaving);
+    assertRulesSurviveMerge(config, source, outcome);
+    return config;
+}
+function setConfigValue(dataRoot, keyPath, rawValue, pluginRoot = dataRoot) {
+    const before = readCheckedConfig(dataRoot, pluginRoot, true);
+    const config = mergeWithDefaults(before);
     const keys = keyPath.split(".");
     // Block prototype pollution — every key segment must be a safe identifier (M-6)
     for (const k of keys) {
@@ -334,6 +447,7 @@ function setConfigValue(pluginRoot, keyPath, rawValue) {
     if (keys.reduce((o, k) => o?.[k], validated) !== expected) {
         throw new Error(`${keyPath} is not a setting, or does not accept that value. Nothing was changed.`);
     }
-    writeConfig(pluginRoot, validated);
+    writeConfig(dataRoot, validated);
+    warnLeftOut(before, keys.reduceRight((inner, key) => ({ [key]: inner }), value));
 }
 //# sourceMappingURL=config.js.map

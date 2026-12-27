@@ -2,84 +2,85 @@
 
 All notable changes to this project are documented here, following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [2.0.0]
 
-### Known follow-ups
+Version 2. Its one feature so far is the session trace, and it keeps enough of version 1 to restore or finish what it left behind. The SessionStart and SessionEnd hooks of version 1 are gone; the pane only notices when a session ends, to show the next one. The only slash command is `/metamorph`, from the plugin module (`hooks/register.tsx`).
 
-- Manifests migrated by an older release may still hold absolute paths into old version dirs (rollback fails closed); `hook-errors.log` written under `~/.claude` by the history parser; CI actions pinned by tag; non-atomic hook-error log truncation; wall-clock thresholds in timing tests.
+### Upgrading from 1.x
+
+Version 1 left files that version 2 does not use. Nothing is deleted automatically; you can delete them by hand:
+
+- In the data folder (`~/.claude/plugins/data/metamorph-metamorph`): `data/profile.json`, `data/style-profile.json`, `data/mistake-feedback.jsonl`, `data/feedback.log`, `data/session-counter.json`, `data/improve-context-*.json`, `data/improve-context-*.txt`, `data/proposed-*.md`, `data/profile.json.corrupt`, `data/.profile.json.*.tmp` and `report.md`.
+- `data/analysis.json` too, but only once no suggestion is pending: `improve-review` and `improve-approve` still read it.
+- If `/metamorph-setup` set up Cursor or Codex: `~/.cursor/plugins/local/metamorph` and `~/.agents/plugins/metamorph` are links to the plugin folder. Remove the link itself with `unlink ~/.cursor/plugins/local/metamorph` and `unlink ~/.agents/plugins/metamorph`; never delete them recursively, which can empty the plugin folder. (A clone you made there yourself is a real folder, not a link.) Then remove the `metamorph` entry from `~/.agents/plugins/marketplace.json`.
+
+Going back to version 1 after deleting these files loses its history.
 
 ### Added
 
-- Session Trace: `node dist/index.js trace <session-id | path> [--port N]` opens one Claude Code session in a local web page, with the trace, step details, the context the agent could see at each step, and skill marks (available, loaded, used). It shows full content under `read.transcripts` `redacted` and `full`, refuses under `off`, stores nothing, and withholds content tied to credential files or `read.denyGlobs` matches. See [docs/privacy-model.md](docs/privacy-model.md#session-trace).
-- Session Trace "What to improve": what is always loaded, and up to five kinds of suggestions (a tool denied more than once, repeated tool failure, context summaries, unused tool definitions, mostly unused skill list) with the steps behind them. It only suggests. It reads the saved `data/profile.json` read-only to note use in other sessions. Deferred tool definitions count only once a tool reference loads them, and a failed or denied Skill call does not count as use.
-- Session Trace follows a session that is still running: new steps appear while the page is open. If a refresh fails, the last good version stays and it tries again.
-- `paths` subcommand prints the resolved plugin, data, and host roots as JSON; slash commands use it instead of re-deriving roots in shell.
-- `improve-review` step: the improver builds the diff itself from a model-written JSON patch ([docs/proposal-contract.md](docs/proposal-contract.md)).
-- File lock (`dist/fileLock.js`) and `atomicWrite` (`dist/atomicWrite.js`) for the profile cache, session counter, backups, manifest, and target writes.
-- Fingerprinted session cache that records the privacy mode, deny-glob hash, mistake-tracking setting, and schema version.
-- CI matrix (Node 18 and 20 on Ubuntu and macOS), manifest version validation, `LICENSE`, `SECURITY.md`, and a `files` whitelist in `package.json`.
-- Proposal contract, `paths` usage, and shared agent rules in the docs.
+- Session trace with four views (Agents, Flame graph, Timeline, Steps) in the `/metamorph` pane, a separate terminal and a local web page (`node dist/index.js trace <session-id | path> [<other session>] [--port N]`). `/metamorph demo` shows made-up data.
+- Facts only: no text from a log is shown. Your Claude Code permission rules and `trace.exclude` are followed; `trace` stores nothing. See [docs/privacy-model.md](docs/privacy-model.md#session-trace).
+- Files edited by more than one agent are listed, as "file 12" with the agents that edited it. Edits made by commands aren't seen.
+- The web page can compare two sessions: agents, time, tokens and errors side by side, without a winner. Each session follows its own rules and exclusions.
+- A large running session is still followed; it updates less often. Changed rules still take its facts away at once.
+- The pane answers a key press sooner, most of all in a long session: it no longer loads the parked text filter, and it reads the session's folders without parsing every line.
+- Opening a large session takes less time. While the web page or the terminal follows a session, only the logs that changed are read again, and the main log for its folders; what was read from the others stays in memory and is dropped as soon as rules, names or settings change.
+- Every subagent has its own steps, and commands are described in fixed words. A command that only looks, such as `git stash list` or `git add -n`, is not said to have changed anything.
+- "failed" counts failed tool calls; API errors are counted and named on their own.
+- An agent that waits for a long command still shows as running.
+- A log must be allowed under every name: as given, as named below the Claude folder, its real path, and the names that links in `projects/` give it, also when a session is opened by its ID. A subagent's log can't be opened as a session of its own. A session with damaged saved rules is not shown until `/metamorph` in it saves them again, and excluding `plugin:reviewer` also hides an agent logged as `reviewer`.
+- A session is excluded when any folder it ran in is in `trace.exclude.projects`, not only the first, and its log is read no further than that folder. An excluded session ID also counts for a log that a link in `projects/` gives that ID.
+- A project's `.git` file can no longer make metamorph open a file such as `~/.aws/config`: only a real git folder's settings are read, and no links to them.
+- After `/clear` or `/resume` the pane shows the new session. When Claude Code gives no path to the log, facts that can't be checked again leave the pane: at once after "Read again", else after a short time. Long names are cut in front of their number.
+- The names of your own agents and skills are shown; `trace.names: false` turns them off.
+- A filter for log text (`dist/trace/safeText.js`), parked: it has not passed its attack test, and nothing uses it. See [docs/contracts.md](docs/contracts.md#known-limits-of-the-filter). It checks a quoted file name such as `app/(auth)/page.tsx` whole.
 
 ### Changed
 
-- README shortened to a quick start; Session Trace and configuration reference moved to [docs/session-trace.md](docs/session-trace.md) and [docs/configuration.md](docs/configuration.md).
-- **`write.targets.claudeMd` now defaults to off** (and a config that fails to load falls back to the safest config). Enable it explicitly to edit `CLAUDE.md`.
-- **Improve is patch-based with hash-bound approval.** A patch of exact `old`/`new` edits is reviewed, and approval is refused if the target or patch changed since review.
-- **Scores can shift.** Tool score is now declared tools that were used, over declared tools; unknown (unparseable) declared tools are excluded and the weights renormalized; skills have no tool evidence, so their tool and section components are excluded.
-- **Dead-section findings are always low confidence**, and the improver only selects `dead-section` (full mode) sections.
-- **Codex `apply_patch` events with relative, denied, unparseable, or outside-root targets are dropped** from analysis, so that activity is no longer scored.
-- **Cursor and Codex targets are shown in reports but improve refuses to write them** (write roots are `~/.claude` and the project directory).
-- The cache is cleared and rebuilt when the privacy mode, deny globs, or mistake tracking change, and derived files are purged. History is kept when a transcript disappears (500 most recent sessions).
-- Plugin root lookup order is `CLAUDE_PLUGIN_ROOT`, `PLUGIN_ROOT`, `CURSOR_PLUGIN_ROOT`, `CODEX_PLUGIN_ROOT`; an empty value falls through.
-- Data migration into the persistent data folder runs once (`.migrated` marker).
-- `cursorRoot` and `codexRoot` are only honored inside the home directory.
-- Config, `analysis.json`, `report.md`, style profile, Codex marketplace and improver files are written with `atomicWrite` instead of plain writes or a fixed `.tmp` name.
-- `hooks/hooks.json` now falls back through `CURSOR_PLUGIN_ROOT` and `CODEX_PLUGIN_ROOT` too, matching `dist/index.js` and the slash commands.
-- Docs no longer mention a TypeScript source; `dist/` is the hand-maintained source.
+- Folders from environment variables, which a project's settings can set, are checked: metamorph reads only its own plugin folder, and a relative data folder or one reached through the current project is refused with an error. The first `paths`, `rollback-list` or `improve-list` on a named data folder without settings warns, then puts the shipped settings in it; later runs say nothing. `trace` writes nothing.
+- **Settings, suggestions and backups are no longer imported from neighbouring folders**, such as an older version's folder. If an old build left them there, see [docs/plugin-runtime.md](docs/plugin-runtime.md#data-left-in-an-older-versions-folder): until you bring them over, the defaults apply and those backups are not listed.
+- Writes go to agent and skill files only. A write is refused for CLAUDE.md, settings, hooks, `rules` files, files your hooks run, and the links to them that metamorph recognises. It does not recognise every link or script: see [docs/security-review.md](docs/security-review.md#known-limits).
+- A write asks your Claude Code `Edit` and `Read` deny and ask rules, and cannot change frontmatter that grants or limits power, or the `name` of an existing file.
+- `improve-review` and `improve-approve` refuse a `config.jsonc` they cannot read for certain, instead of falling back to the defaults.
+- **Rollback no longer overwrites a file that changed since metamorph wrote it.** It refuses, keeps the backup and prints where it is.
+- A failed `rollback-file` or `rollback-run`, or a command without its argument, exits 1 and says why.
+- `improve-approve` refuses a Claude folder (`~/.claude` or `CLAUDE_CONFIG_DIR`) that is itself a link, as 1.x did; a home folder reached through a link works.
+- `improve-list` prints commands with the full path, to run from your project folder.
+- `paths` prints the plugin, data and Claude roots and the suggestions folder. It no longer prints Cursor, Codex or report paths.
+- `write.targets.claudeMd` still loads and saves, and does nothing.
+
+### Removed
+
+- All version 1 `/metamorph` slash commands, the diff agent and the SessionStart and SessionEnd hooks.
+- Transcript analysis, scoring, the report, mistake tracking and feedback, and the style guide.
+- Making new suggestions (`prepare-improve` and the other `improve-*` commands except `review`, `approve`, `reject` and `list`). Pending ones can still be finished.
+- Cursor and Codex support: plugin manifests, setup, log reading and the Codex skill.
 
 ### Fixed
 
-- A `read.denyGlobs` rule that starts with `/` (or `//`) or `~/` now works: it used to match no file, with no warning. A linked home folder or `~/.claude` no longer lets Session Trace show a file that a rule covers. A `?` in a deny-read rule is now any one character or itself and no longer stops a scan with an error, and a rule with many wildcards now rarely stalls it. Cached sessions are rebuilt once after the update.
-- Undo now restores a file with an unclosed code fence, checking the backup against a saved checksum, and says precisely why something cannot be restored or listed (never had a backup, missing, unreadable, outside the current roots). It also refuses when a link now leads the recorded path somewhere else.
-- Session Trace withholds a token split by `__` or `:` in hook names, `<command-name>` tags, types, denial kinds and API error values, and more split forms in tool and skill names (a stray `_` beside the separator, a token holding `__`).
-- Session Trace hides a skill list that quotes a denied file however its content is nested, and lists no shell-command paths for a withheld step.
-- Session Trace hides a password or token that stands on the line below its label or inside a `<password>`-style or `[password]` block, and one stated in a sentence ("the password is ...", "use ... as the password").
-- Session Trace no longer scrubs a call's title again for every error, denial or context part of that call, and bounds the name checks per session, so a crafted log cannot stall it that way.
-- `rollback-file` and `rollback-run` no longer overwrite a file edited or deleted since metamorph wrote it: they keep the file and the backup, say where the backup is, and exit non-zero.
-- An approved write is now refused when an edit, deletion or new file is saved while it is writing (a save in the very moment of the rename can still be lost), and the automatic undo after a failed manifest write leaves a file edited since as it is and names the backup. `improve-approve` now prints why it failed, and writing again over a file metamorph created succeeds.
-- `rollback-file` accepts only an exact manifest key or exact path; a same-named file's backup is never restored (same-name keys are shown as hints), and the CLI prints the real result message.
-- `rollback-run` verifies each entry's run and backup under the lock, so a concurrent write cannot swap the entry between selection and restore.
-- Migration merges every version dir's backup manifest (a newer empty one no longer hides real history) and rebases backup paths.
-- Deny globs use one fail-closed check (`isReadDenied`) for file reads, patch targets and agent/skill definitions: names containing `..` are denied and case is folded on macOS/Windows.
-- Folders from environment variables, which a project's settings can set, are checked: metamorph reads only its own plugin folder and, when installed, its older versions; a relative data folder or one reached through the current project is refused with an error, and a clone no longer imports settings or backups from the folders beside it.
-- A superseded backup is only deleted when no other manifest entry references it.
-- Improve context drops correction text unless the current config is `read.transcripts: "full"` with mistake tracking on.
-- `redacted` mode stores only allowlisted extensions; `off` mode stores no agent call mappings.
-- Cache, analysis, report, improve context and suggestion files are written 0600; a cache with a malformed `fingerprints`/`privacy` is rebuilt; a failed lock-owner write no longer leaves an empty lock.
-- `validate-manifests` reports an error instead of swallowing a failure in its version/path checks.
+- The error log hides more kinds of passwords and keys, such as the password in `postgres://user:password@host`, `Authorization: Basic`, `aws_secret_access_key` and newer token forms. A damaged list of backups no longer puts a piece of its text there.
+- The error log, settings, suggestions and backups that metamorph creates can be read by your account only. An error log that is already there is changed when it is next written.
+- `improve-review` and `improve-approve` show control characters in a damaged record as visible text instead of sending them to the terminal.
+- A damaged kept reading no longer makes the pane show an error or keep the program busy.
+- A `read.denyGlobs` rule that starts with `/` (or `//`) or `~/` now works: it used to match no file, with no warning. A linked home folder or `~/.claude` no longer lets Session Trace show a file that a rule covers. A `?` in a deny-read rule is now any one character or itself, and a rule with many wildcards now rarely stalls the trace.
+- `rollback-list` exits 1 when the list of backups is damaged or unreadable. A damaged list is never merged over: a warning names it. Its valid records are still brought in from an old plugin folder, the number left out is shown, and a copy of the list is kept.
+- An interrupted first run no longer leaves a half-copied settings file, or backup records that point into the plugin folder.
+- `config-set` and `config-write` name the settings keys they cannot keep, and those whose unusable value goes back to the default.
+- Undo, settings and `improve-*` commands name what they could not write, instead of printing a raw error.
+- Rollback restores a byte-exact backup even when it has an odd number of code fences.
+- `rollback-file` accepts only an exact record key or path, and a record whose key, file and backup disagree is refused.
+- A backup still restores after the Claude folder moved and left a link.
+- Undo refuses a backup that no longer matches its saved checksum, and says precisely why something cannot be restored or listed (never had a backup, missing, unreadable, outside this project and the Claude folder).
+- `rollback-list` also works when started from a folder that was deleted.
+- `rollback-list` marks a file that a link replaced, and `write.deny` rules such as `**/CLAUDE.md` now also stop a restore of the project's `.claude/CLAUDE.md`.
+- A link saved over a file while it is being written is kept, and no recovery message advises deleting or restoring over a later edit.
+- The review diff shows the short name of a file when the home folder is reached through a link.
+- Backups are byte-exact and unique per write, and the backup manifest is locked, validated and set aside when corrupt.
 
-- Backups are byte-exact and unique per write; project-local manifest keys are namespaced by project root hash.
-- Manifest read-modify-write (write, rollback) is serialised with a cross-process lock (`backups/.manifest.lock`); a held lock returns an error and writes nothing.
-- Migrated backup manifests are rewritten to point at the permanent data folder; an entry whose backup is missing still fails closed, and a restore never deletes a backup another entry references.
-- `redacted` mode records file extensions only from a strict `.ext` shape and only from path-like tokens of a shell command, never arbitrary text (a command with a token no longer leaks fragments).
-- `improve-list` shows suggestions left by the previous release (`.diff` without a record) as legacy; they can be rejected, and approve tells you to re-run prepare.
-- A change to the privacy settings now also discards pending suggestions and patch/proposal copies derived from the old data (they can be regenerated).
-- Backup manifest is validated and quarantined when corrupt, and the write is refused rather than losing rollback history.
-- The write path checks ids strictly and aborts if the target no longer matches the expected hash.
-- `confinePath` rejects `..` only as a whole path segment.
-- Setup no longer deletes a real directory or overwrites a malformed Codex marketplace.
-- Hook error log is scrubbed and rotated, and stdin is read with a bound.
-- YAML tool lists are parsed, and unknown tools are told apart from none declared.
-- Importing `dist/index.js` has no side effects.
-- Improve and rollback work on a project's `.claude/CLAUDE.md` when the project or home folder is reached through a symlink (they were refused as `outside-root`); a link that leaves the allowed folders and a `~/.claude` linked elsewhere stay refused. `write.deny` rules such as `**/CLAUDE.md` now cover the project's `.claude/CLAUDE.md`, `improve` refuses a CLAUDE.md that is a link to another file, and `read.denyGlobs` matches when the home folder or `~/.claude` is a link.
+### Known follow-ups
 
-### Security
-
-- Nested tool inputs are scrubbed recursively with a depth and size cap, and values under sensitive keys are redacted.
-- Deny globs now apply to skill-path reads and Codex `apply_patch` targets.
-- `scrubSecrets` handles unprefixed and truncated PEM private keys (in linear time) and diff-prefixed `KEY=VALUE` lines.
-- Hidden, bidi, and tag characters are rejected in patch text and escaped in diffs.
-- `scrubSecrets` redacts private keys inside `KEY="..."` values and more vendor tokens (GitHub fine-grained, GitLab, Slack app and webhook, Stripe, npm, Hugging Face, Google OAuth, SendGrid, Linear, Supabase), no longer slows down on repeated JWT-like text, and leaves names such as `skill-creator-for-big-projects` alone. Data already stored in `full` mode is not scrubbed again, so `data/profile.json` from an earlier version may hold private key text. To remove it, delete that file (history for sessions whose transcripts are gone is lost too), and replace any key that was exposed.
+- Known limits are listed in [docs/security-review.md](docs/security-review.md#known-limits).
+- CI actions are pinned by tag.
 
 ## [1.2.8]
 

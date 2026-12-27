@@ -1,4 +1,6 @@
 {
+  // Version 2 does nothing with these; they still load: warmupSessions, maxSuggestionsPerRun, flagThreshold, read.scope,
+  // read.mistakeTracking, read.trackCursor, read.trackCodex, write.targets.claudeMd, style, trackers, improve
   "mode": "suggest",
   "warmupSessions": 5,
   "maxSuggestionsPerRun": 3,
@@ -16,6 +18,7 @@
     "trackCursor": true,
     "trackCodex": true
   },
+  // metamorph never edits CLAUDE.md, settings or hooks. "claudeMd" still loads from old files and does nothing.
   "write": {
     "targets": {
       "agents": true,
@@ -45,5 +48,15 @@
     "skipNeverInvoked": true,
     "minScore": 30,
     "minInvocations": 1
+  },
+  // What to hide from the trace: agent types or logged IDs, project folders, session IDs (8 or more characters)
+  // names: false leaves the names of your own agents and skills out
+  "trace": {
+    "exclude": {
+      "agents": [],
+      "projects": [],
+      "sessions": []
+    },
+    "names": true
   }
 }

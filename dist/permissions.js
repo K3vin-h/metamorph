@@ -34,8 +34,6 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.resolveProjectRoot = resolveProjectRoot;
-exports.realClaudeRoot = realClaudeRoot;
-exports.localClaudeMdPath = localClaudeMdPath;
 exports.checkWritePermission = checkWritePermission;
 exports.checkReadPermission = checkReadPermission;
 exports.isReadDenied = isReadDenied;
@@ -46,6 +44,7 @@ exports.getCategory = getCategory;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 const os = __importStar(require("os"));
+const runtime_js_1 = require("./runtime.js");
 function globToRegex(pattern) {
     const escapeRegex = (s) => s.replace(/[.+^${}()|[\]\\]/g, "\\$&");
     let regex = "";
@@ -177,19 +176,18 @@ function matchGlob(pattern, filePath) {
     const regex = new RegExp(globToRegex(pattern));
     return regex.test(normalized);
 }
+// The folder a command was started in may have been deleted, and cwd() then throws
 function resolveProjectRoot() {
     const candidates = [
         process.env.CLAUDE_PROJECT_DIR,
-        process.env.CURSOR_PROJECT_DIR,
         process.env.CLAUDE_CODE_PROJECT_DIR,
-        process.cwd(),
+        (0, runtime_js_1.workingDirectory)(),
     ].filter((v) => typeof v === "string" && v.trim().length > 0);
     for (const candidate of candidates) {
         const resolved = path.resolve(candidate);
         try {
             if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
-                // Real path: it is compared with confinePath() results, which have links resolved
-                return fs.realpathSync(resolved);
+                return resolved;
             }
         }
         catch {
@@ -201,89 +199,167 @@ function resolveProjectRoot() {
 function localClaudeMdPath(projectRoot) {
     return path.join(projectRoot, ".claude", "CLAUDE.md");
 }
-// Resolves links above .claude (a linked home), never .claude itself: one linked from a dotfiles
-// repository stays uneditable.
-function realClaudeRoot(claudeRoot) {
-    try {
-        return path.join(fs.realpathSync(path.dirname(claudeRoot)), path.basename(claudeRoot));
-    }
-    catch {
-        return claudeRoot;
-    }
-}
-function realOr(p) {
-    try {
-        return fs.realpathSync(p);
-    }
-    catch {
-        return p;
-    }
-}
 function getCategory(resolvedPath, claudeRoot) {
-    const rel = path.relative(realClaudeRoot(claudeRoot), resolvedPath);
+    const rel = path.relative(claudeRoot, resolvedPath);
     if (rel.startsWith("agents" + path.sep) || rel === "agents")
         return "agents";
     if (rel.startsWith("skills" + path.sep))
         return "skills";
-    if (rel === "CLAUDE.md")
-        return "claudeMd";
     return null;
 }
-function claudeMdScopeAllowed(resolvedPath, config, claudeRoot, projectRoot) {
-    const scope = config.write.targets.claudeMd;
-    if (!scope)
-        return null;
-    const globalPath = path.join(claudeRoot, "CLAUDE.md");
-    if (path.resolve(resolvedPath) === path.resolve(globalPath)) {
-        if (scope === "global" || scope === "both")
-            return { allowed: true, reason: "ok" };
-        return { allowed: false, reason: "category-disabled" };
+const NEVER_CLAUDE_MD = "metamorph never edits CLAUDE.md";
+exports.NEVER_CLAUDE_MD = NEVER_CLAUDE_MD;
+exports.LINKED_OUT = "an agent or skill file that is a link out of the Claude folder, for example into a dotfiles repo, can't be changed";
+const CLAUDE_MD_NAME = /^claude(\.local)?\.md$/i;
+// A CLAUDE.md link to a file that is not there yet: a new write would create its text
+function danglingTo(link, file) {
+    try {
+        const to = path.resolve(fs.realpathSync(path.dirname(link)), fs.readlinkSync(link));
+        return path.join(fs.realpathSync(path.dirname(to)), path.basename(to)) === file;
     }
-    if (projectRoot) {
-        const localPath = localClaudeMdPath(projectRoot);
-        if (path.resolve(resolvedPath) === path.resolve(localPath)) {
-            if (scope !== "local" && scope !== "both")
-                return { allowed: false, reason: "category-disabled" };
-            // This is not the global path, so a match here means the global file is a link to this one
-            if (realOr(globalPath) === path.resolve(resolvedPath))
-                return { allowed: false, reason: "linked-file" };
-            // Deny rules name this file by its path in the project; it is usually outside ~/.claude
-            if (config.write.deny.some((glob) => matchGlob(glob, ".claude/CLAUDE.md")))
-                return { allowed: false, reason: "deny-glob" };
-            return { allowed: true, reason: "ok" };
+    catch {
+        return false;
+    }
+}
+// stat follows links, so this also matches the file a CLAUDE.md link points at
+function sameExistingFile(a, b) {
+    try {
+        const x = fs.statSync(a, { bigint: true });
+        const y = fs.statSync(b, { bigint: true });
+        return x.dev === y.dev && x.ino === y.ino;
+    }
+    catch {
+        return false;
+    }
+}
+const sameAs = (candidate, file) => sameExistingFile(candidate, file) || danglingTo(candidate, file);
+// The folders whose CLAUDE.md, settings and hooks a write may be a second name of
+function ownDirs(resolvedPath, claudeRoot, projectRoot) {
+    const dirs = [path.dirname(resolvedPath), claudeRoot, path.join(os.homedir(), ".claude")];
+    if (projectRoot)
+        dirs.push(projectRoot, path.join(projectRoot, ".claude"));
+    return dirs;
+}
+function namesIn(dir) {
+    try {
+        return fs.readdirSync(dir);
+    }
+    catch {
+        return [];
+    }
+}
+function isClaudeMd(resolvedPath, claudeRoot, projectRoot) {
+    if (CLAUDE_MD_NAME.test(path.basename(resolvedPath)))
+        return true;
+    return ownDirs(resolvedPath, claudeRoot, projectRoot)
+        .some((dir) => namesIn(dir).some((name) => CLAUDE_MD_NAME.test(name) && sameAs(path.join(dir, name), resolvedPath)));
+}
+// Every path a hook command in these settings may run. A file that can't be parsed names none, and stops
+// the write by itself: the permission rules can't be read either.
+function hookFiles(settingsFile, claudeRoot, projectRoot) {
+    let hooks;
+    try {
+        hooks = JSON.parse(fs.readFileSync(settingsFile, "utf8").replace(/^\uFEFF/, "")).hooks;
+    }
+    catch {
+        return [];
+    }
+    const vars = { HOME: os.homedir(), CLAUDE_PROJECT_DIR: projectRoot, CLAUDE_CONFIG_DIR: claudeRoot };
+    const expand = (text) => text.replace(/\$\{?(HOME|CLAUDE_PROJECT_DIR|CLAUDE_CONFIG_DIR)\}?/g, (all, name) => vars[name] ?? all);
+    const files = [];
+    for (const group of Object.values(hooks ?? {}).flat()) {
+        for (const hook of [group?.hooks].flat()) {
+            for (const text of [hook?.command, ...[hook?.args ?? []].flat()]) {
+                if (typeof text !== "string")
+                    continue;
+                // Quoted words whole (a path may hold spaces), and the words left when the quotes are dropped
+                const quoted = [...text.matchAll(/"([^"]*)"|'([^']*)'/g)].map((m) => m[1] ?? m[2]);
+                for (const word of [text, ...quoted, ...text.replace(/["']/g, "").split(/[\s;|&<>()`=]+/)]) {
+                    const file = expand(word).replace(/^~(?=\/)/, os.homedir());
+                    if (file)
+                        files.push(path.resolve(projectRoot ?? process.cwd(), file));
+                }
+            }
         }
     }
+    return files;
+}
+const MAX_RULE_PATHS = 2000;
+// Why this file is refused as a rule, or null. A file under a rules folder, by any name, is instructions like CLAUDE.md.
+function ruleRefusal(resolvedPath, claudeRoot, projectRoot) {
+    const found = [claudeRoot, path.join(os.homedir(), ".claude"), ...(projectRoot ? [path.join(projectRoot, ".claude")] : [])]
+        .map((dir) => path.join(dir, "rules"));
+    for (let i = 0; i < found.length; i++) {
+        if (found.length > MAX_RULE_PATHS)
+            return `metamorph can't search all of ${found[i]} (more than ${MAX_RULE_PATHS} entries or a link loop), so it writes nothing`;
+        if (sameAs(found[i], resolvedPath))
+            return "metamorph never edits rules files";
+        found.push(...namesIn(found[i]).map((name) => path.join(found[i], name)));
+    }
     return null;
 }
-function checkWritePermission(resolvedPath, config, claudeRoot, projectRoot = resolveProjectRoot()) {
+// Settings, hooks and what hooks run, reached under the name of an agent or skill
+function isProtected(resolvedPath, claudeRoot, projectRoot) {
+    return ownDirs(resolvedPath, claudeRoot, projectRoot).some((dir) => {
+        const settings = ["settings.json", "settings.local.json"].map((name) => path.join(dir, name));
+        const hooksDir = path.join(dir, "hooks");
+        return [...settings, ...namesIn(hooksDir).map((name) => path.join(hooksDir, name)),
+            ...settings.flatMap((file) => hookFiles(file, claudeRoot, projectRoot))]
+            .some((candidate) => sameAs(candidate, resolvedPath));
+    });
+}
+function hasHardLinks(file) {
+    try {
+        const stat = fs.statSync(file);
+        return stat.isFile() && stat.nlink > 1;
+    }
+    catch {
+        return false;
+    }
+}
+const realDir = (dir) => {
+    try {
+        return fs.realpathSync(dir);
+    }
+    catch {
+        return dir;
+    }
+};
+// Resolves the links above the Claude folder (a linked home), never the folder itself
+const realParent = (dir) => path.join(realDir(path.dirname(dir)), path.basename(dir));
+// restore is for undo only: it also lets through the two CLAUDE.md files that version 1 could change
+function checkWritePermission(resolvedPath, config, claudeRoot, projectRoot = resolveProjectRoot(), restore = false) {
+    // resolvedPath is resolved, so the folders it is compared with must be too (a home can be a link)
+    // A Claude folder that is itself a link takes no new write; undo still follows one that moved
+    claudeRoot = restore ? realDir(claudeRoot) : realParent(claudeRoot);
+    projectRoot = projectRoot && realDir(projectRoot);
+    // First, so that no setting and no location changes the answer
+    if (!restore && isClaudeMd(resolvedPath, claudeRoot, projectRoot)) {
+        return { allowed: false, reason: NEVER_CLAUDE_MD };
+    }
     if (resolvedPath.includes("..")) {
         return { allowed: false, reason: "path-traversal" };
     }
-    claudeRoot = realClaudeRoot(claudeRoot);
-    const claudeMdResult = claudeMdScopeAllowed(resolvedPath, config, claudeRoot, projectRoot);
-    if (claudeMdResult) {
-        for (const denyGlob of config.write.deny) {
-            const relFromClaude = path.relative(claudeRoot, resolvedPath);
-            if (!relFromClaude.startsWith("..") && matchGlob(denyGlob, relFromClaude)) {
-                return { allowed: false, reason: "deny-glob" };
-            }
-        }
-        return claudeMdResult;
-    }
     const rel = path.relative(claudeRoot, resolvedPath);
+    const oldClaudeMd = restore && [path.join(claudeRoot, "CLAUDE.md"), ...(projectRoot ? [localClaudeMdPath(projectRoot)] : [])]
+        .some((p) => path.resolve(p) === path.resolve(resolvedPath));
+    if (oldClaudeMd) {
+        // Deny rules also name the project's file by its path in the project; it is usually outside ~/.claude
+        const isLocal = projectRoot && path.resolve(resolvedPath) === path.resolve(localClaudeMdPath(projectRoot))
+            && path.resolve(resolvedPath) !== path.join(claudeRoot, "CLAUDE.md");
+        if (config.write.deny.some((denyGlob) => (!rel.startsWith("..") && matchGlob(denyGlob, rel))
+            || (isLocal && matchGlob(denyGlob, ".claude/CLAUDE.md")))) {
+            return { allowed: false, reason: "deny-glob" };
+        }
+        return { allowed: true, reason: "ok" };
+    }
     if (rel.startsWith("..")) {
-        return { allowed: false, reason: "outside-root" };
+        const why = realDir(claudeRoot) === claudeRoot ? exports.LINKED_OUT : "the Claude folder is itself a link, so nothing in it can be changed";
+        return { allowed: false, reason: `outside-root: ${why}` };
     }
     const category = getCategory(resolvedPath, claudeRoot);
-    if (category !== null) {
-        if (category === "claudeMd") {
-            if (!config.write.targets.claudeMd) {
-                return { allowed: false, reason: "category-disabled" };
-            }
-        }
-        else if (!config.write.targets[category]) {
-            return { allowed: false, reason: "category-disabled" };
-        }
+    if (category !== null && !config.write.targets[category]) {
+        return { allowed: false, reason: "category-disabled" };
     }
     for (const denyGlob of config.write.deny) {
         if (matchGlob(denyGlob, rel)) {
@@ -295,6 +371,21 @@ function checkWritePermission(resolvedPath, config, claudeRoot, projectRoot = re
         if (!allowed) {
             return { allowed: false, reason: "allow-glob-missing" };
         }
+    }
+    // Whatever the allow globs say: settings, hooks and permission files are neither of these
+    const base = path.basename(resolvedPath);
+    if (!(category === "agents" ? base.endsWith(".md") : category === "skills" && base === "SKILL.md")) {
+        return { allowed: false, reason: "metamorph only edits agent and skill files" };
+    }
+    const rule = restore ? null : ruleRefusal(resolvedPath, claudeRoot, projectRoot);
+    if (rule) {
+        return { allowed: false, reason: rule };
+    }
+    if (!restore && isProtected(resolvedPath, claudeRoot, projectRoot)) {
+        return { allowed: false, reason: "metamorph never edits settings or hooks" };
+    }
+    if (!restore && hasHardLinks(resolvedPath)) {
+        return { allowed: false, reason: "the file has more than one hard link, and a write would detach it from the other name" };
     }
     return { allowed: true, reason: "ok" };
 }
@@ -312,7 +403,7 @@ const realHomes = new Map();
 function homeSpellings() {
     const home = os.homedir();
     if (!realHomes.has(home))
-        realHomes.set(home, realOr(home));
+        realHomes.set(home, realDir(home));
     return [...new Set([home, realHomes.get(home)].map(slashed))];
 }
 // The one reading of a path for read.denyGlobs, shared with trace. The Claude folder and the home
@@ -320,7 +411,7 @@ function homeSpellings() {
 // Links anywhere else are not followed: that would take a realpath per path.
 function denyPlaces(denyGlobs, claudeRoot, fold) {
     const rooted = rootedRules(denyGlobs);
-    const roots = [...new Set([claudeRoot, realClaudeRoot(claudeRoot), realOr(claudeRoot)].map(slashed))];
+    const roots = [...new Set([claudeRoot, realParent(claudeRoot), realDir(claudeRoot)].map(slashed))];
     const homes = homeSpellings();
     // no link and no rooted rule, the usual case: one spelling, and this runs for every word of a log
     const single = roots.length === 1 && homes.length === 1 && rooted.length === 0;
@@ -391,7 +482,7 @@ function isReadDenied(filePath, denyGlobs, claudeRoot, platform = process.platfo
         || (placed !== null && rooted.some((candidate) => placed.test(low(candidate))));
 }
 function checkReadPermission(filePath, denyGlobs, claudeRoot, platform = process.platform) {
-    if ([claudeRoot, realClaudeRoot(claudeRoot)].every((root) => path.relative(root, filePath).startsWith("..")))
+    if ([claudeRoot, realParent(claudeRoot)].every((root) => path.relative(root, filePath).startsWith("..")))
         return false;
     return !isReadDenied(filePath, denyGlobs, claudeRoot, platform);
 }

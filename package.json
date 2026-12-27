@@ -1,33 +1,33 @@
 {
   "name": "metamorph",
-  "version": "1.2.8",
-  "description": "Self-improving agents & skills Claude Code plugin",
+  "version": "2.0.0",
+  "description": "See where your Claude Code agents spent their time and tokens, and what failed",
   "main": "dist/index.js",
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=18.2.0"
   },
   "scripts": {
     "lint": "node scripts/check-syntax.mjs",
     "validate": "node scripts/validate-manifests.mjs",
     "test": "node --test tests/*.test.js",
-    "test:unit": "node --test tests/scoring.test.js tests/config.test.js tests/denyReadGlob.test.js tests/rollback.test.js tests/transcriptMalformed.test.js tests/diffValidation.test.js tests/security.test.js",
+    "test:unit": "node --test tests/config.test.js tests/denyReadGlob.test.js tests/rollback.test.js tests/diffValidation.test.js tests/security.test.js",
     "test:package": "node --test tests/packageValidation.test.js",
     "test:smoke": "node --test tests/pluginStructure.test.js"
   },
   "files": [
     "dist",
-    "agents",
-    "commands",
     "docs",
+    "!docs/images",
     "hooks",
-    "codex-skills",
+    "!hooks/*.test.tsx",
+    "types",
     ".claude-plugin",
-    ".codex-plugin",
-    ".cursor-plugin",
+    "!.claude-plugin/types",
     "config.jsonc",
     "backups/manifest.json",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "SECURITY.md"
   ],
   "license": "MIT"
 }

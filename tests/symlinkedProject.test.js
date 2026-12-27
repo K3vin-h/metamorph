@@ -1,6 +1,7 @@
 "use strict";
-// SHI-11: a project (or home) folder reached through a symlink is editable; paths that really leave
-// the allowed roots are still refused. All data is made up and lives in temp folders.
+// SHI-11: a project (or home) folder reached through a symlink works; paths that really leave the allowed
+// roots are still refused. Version 2 edits only agent and skill files, never CLAUDE.md: the records it can
+// still restore for CLAUDE.md are the ones version 1 left. All data is made up and lives in temp folders.
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
@@ -9,6 +10,7 @@ const improver = require("../dist/improve/improver.js");
 const { writeWithBackup } = require("../dist/rollback/writer.js");
 const { rollbackFile, rollbackList, rollbackRun } = require("../dist/rollback/rollback.js");
 const { resolveProjectRoot, isReadDenied, checkReadPermission } = require("../dist/permissions.js");
+const crypto = require("crypto");
 const { mkTemp, rmTemp, mkPluginRoot, CLAUDEMD_CFG } = require("./_setup.js");
 
 const BEFORE = "# Notes\n\nbody\n";
@@ -19,6 +21,8 @@ const put = (file, text) => {
   fs.writeFileSync(file, text, "utf8");
 };
 const read = (file) => fs.readFileSync(file, "utf8");
+const sha = (text) => crypto.createHash("sha256").update(text).digest("hex");
+const manifestFile = (fx) => path.join(fx.pluginRoot, "backups", "manifest.json");
 
 // base/{home,project,outside}; linkHome/linkProject make the env point at a symlink to the folder.
 async function sandbox({ linkHome = false, linkProject = false }, fn) {
@@ -57,16 +61,41 @@ async function sandbox({ linkHome = false, linkProject = false }, fn) {
 
 const write = (fx, target, runId = "run-1-a") => writeWithBackup(target, AFTER, runId, CLAUDEMD_CFG, fx.pluginRoot);
 
-async function prepareAndReview(fx, targetId) {
-  const res = await improver.prepareImprove(fx.pluginRoot, fx.claudeRoot, targetId);
-  assert.equal(res.skipped.length, 0, JSON.stringify(res.skipped));
-  const ctx = JSON.parse(read(res.prepared[0].contextPath));
-  const id = ctx.suggestionId;
-  fs.writeFileSync(ctx.patchPath, JSON.stringify({
-    suggestionId: id, target: ctx.targetId, rationale: "test", edits: [{ old: "body", new: "new body" }],
+// What version 1 left after improving a CLAUDE.md: its record, its backup, and the new text in place.
+function v1Change(fx, file, key, runId = "run-1-a") {
+  put(file, AFTER);
+  const backupPath = path.join(fx.pluginRoot, "backups", `${key}.1700000000000-0a1b2c3d.metamorph-bak`);
+  put(backupPath, BEFORE);
+  const manifest = fs.existsSync(manifestFile(fx)) ? JSON.parse(read(manifestFile(fx))) : { entries: {} };
+  manifest.entries[key] = {
+    originalPath: fs.realpathSync(file), backupPath, existed: true, runId,
+    timestamp: new Date().toISOString(), writtenChecksum: sha(AFTER),
+  };
+  put(manifestFile(fx), JSON.stringify(manifest));
+}
+const localKey = (fx) => path.join(`project-${sha(fx.real.project).slice(0, 12)}`, ".claude", "CLAUDE.md");
+const v1Local = (fx) => v1Change(fx, fx.local, localKey(fx));
+const v1Global = (fx) => v1Change(fx, fx.global, "CLAUDE.md");
+
+// The record version 1's prepare step wrote for a skill, and the patch the model wrote for it.
+const SKILL = path.join("skills", "demo", "SKILL.md");
+async function prepareAndReview(fx) {
+  const target = path.join(fx.claudeRoot, SKILL);
+  put(target, BEFORE);
+  put(path.join(fx.pluginRoot, "data", "analysis.json"), JSON.stringify({
+    agents: [], feedback: [], totals: {}, sessionCount: 1,
+    skills: [{ id: "demo", kind: "skill", path: SKILL, absPath: target, host: "claude", flags: [], declaredTools: [], usedTools: [] }],
   }));
-  await improver.reviewImprovement(fx.pluginRoot, fx.claudeRoot, id);
-  return id;
+  const id = "run-1-b-demo";
+  put(path.join(fx.pluginRoot, "suggestions", `${id}.record.json`), JSON.stringify({
+    suggestionId: id, target: "demo", host: "claude", targetPath: fs.realpathSync(target),
+    baseHash: sha(BEFORE), createdAt: new Date().toISOString(), runId: "run-1-b",
+  }));
+  put(path.join(fx.pluginRoot, "data", `patch-${id}.json`), JSON.stringify({
+    suggestionId: id, target: "demo", rationale: "test", edits: [{ old: "body", new: "new body" }],
+  }));
+  const { diff } = await improver.reviewImprovement(fx.pluginRoot, fx.claudeRoot, id);
+  return { id, target, diff };
 }
 
 const LAYOUTS = [
@@ -77,34 +106,46 @@ const LAYOUTS = [
 ];
 
 for (const [name, layout] of LAYOUTS) {
-  for (const [targetId, key] of [["local", "local"], ["global", "global"]]) {
-    test(`${name}: ${targetId} CLAUDE.md is improved, approved and rolled back`, () => sandbox(layout, async (fx) => {
-      put(fx[key], BEFORE);
-      const id = await prepareAndReview(fx, targetId);
-      await improver.approveImprovement(fx.pluginRoot, fx.claudeRoot, id);
-      assert.equal(read(fx[key]), AFTER);
-      const res = await rollbackFile(fx.pluginRoot, fx[key]);
+  for (const [which, prepare] of [["local", v1Local], ["global", v1Global]]) {
+    test(`${name}: a ${which} CLAUDE.md that version 1 changed is rolled back`, () => sandbox(layout, async (fx) => {
+      prepare(fx);
+      const res = await rollbackFile(fx.pluginRoot, fx[which]);
       assert.equal(res.ok, true, res.error);
-      assert.equal(read(fx[key]), BEFORE);
+      assert.equal(read(fx[which]), BEFORE);
     }));
   }
 
-  test(`${name}: rollback-run restores both CLAUDE.md files and an agent`, () => sandbox(layout, async (fx) => {
-    const files = [fx.local, fx.global, path.join(fx.claudeRoot, "agents", "demo.md")];
-    for (const file of files) {
+  test(`${name}: CLAUDE.md is never written`, () => sandbox(layout, async (fx) => {
+    for (const file of [fx.local, fx.global]) {
       put(file, BEFORE);
-      const res = await write(fx, file);
-      assert.equal(res.ok, true, res.error);
+      await refused(fx, file);
     }
+  }));
+
+  test(`${name}: a skill is reviewed, approved and rolled back`, () => sandbox(layout, async (fx) => {
+    const { id, target } = await prepareAndReview(fx);
+    await improver.approveImprovement(fx.pluginRoot, fx.claudeRoot, id);
+    assert.equal(read(target), "# Notes\n\nnew body\n");
+    const res = await rollbackFile(fx.pluginRoot, target);
+    assert.equal(res.ok, true, res.error);
+    assert.equal(read(target), BEFORE);
+  }));
+
+  test(`${name}: rollback-run restores both CLAUDE.md files and an agent`, () => sandbox(layout, async (fx) => {
+    const agent = path.join(fx.claudeRoot, "agents", "demo.md");
+    put(agent, BEFORE);
+    const res = await write(fx, agent);
+    assert.equal(res.ok, true, res.error);
+    v1Local(fx);
+    v1Global(fx);
     const out = await rollbackRun(fx.pluginRoot, "run-1-a");
     assert.equal(out.match(/^ {2}OK /gm)?.length, 3, out);
-    for (const file of files) assert.equal(read(file), BEFORE);
+    for (const file of [agent, fx.local, fx.global]) assert.equal(read(file), BEFORE);
   }));
 }
 
 test("linked project: rollback-file accepts the relative path", () => sandbox({ linkProject: true }, async (fx) => {
-  put(fx.local, BEFORE);
-  assert.equal((await write(fx, fx.local)).ok, true);
+  v1Local(fx);
   const res = await rollbackFile(fx.pluginRoot, path.join(".claude", "CLAUDE.md"));
   assert.equal(res.ok, true, res.error);
   assert.equal(read(fx.local), BEFORE);
@@ -112,8 +153,9 @@ test("linked project: rollback-file accepts the relative path", () => sandbox({ 
 
 // ---- short names with a linked home ----
 
-const keys = (fx) => Object.keys(JSON.parse(read(path.join(fx.pluginRoot, "backups", "manifest.json"))).entries);
-const SHORT = ["CLAUDE.md", path.join("agents", "demo.md")];
+const keys = (fx) => Object.keys(JSON.parse(read(manifestFile(fx))).entries);
+const AGENT = path.join("agents", "demo.md");
+const SHORT = [SKILL, AGENT];
 
 async function restoresByShortName(fx, name, file) {
   const res = await rollbackFile(fx.pluginRoot, name);
@@ -135,29 +177,29 @@ for (const [name, layout] of LAYOUTS) {
 test("linked home that is also the project: the global file keeps its short key", () =>
   sandbox({ linkHome: true }, async (fx) => {
     process.env.CLAUDE_PROJECT_DIR = fx.home;
-    put(fx.global, BEFORE);
-    assert.equal((await write(fx, fx.global)).ok, true);
-    assert.deepEqual(keys(fx), ["CLAUDE.md"]);
-    await restoresByShortName(fx, "CLAUDE.md", fx.global);
+    const agent = path.join(fx.claudeRoot, AGENT);
+    put(agent, BEFORE);
+    assert.equal((await write(fx, agent)).ok, true);
+    assert.deepEqual(keys(fx), [AGENT]);
+    await restoresByShortName(fx, AGENT, agent);
   }));
 
 test("a backup written before the home became a link still rolls back by short name", () =>
   sandbox({}, async (fx) => {
-    put(fx.global, BEFORE);
-    assert.equal((await write(fx, fx.global)).ok, true);
+    const agent = path.join(fx.claudeRoot, AGENT);
+    put(agent, BEFORE);
+    assert.equal((await write(fx, agent)).ok, true);
     fs.symlinkSync(fx.home, `${fx.home}-link`);
     process.env.HOME = process.env.USERPROFILE = `${fx.home}-link`;
-    await restoresByShortName(fx, "CLAUDE.md", fx.global);
+    await restoresByShortName(fx, AGENT, agent);
   }));
 
 test("linked home: the review diff and rollback list show the short name", () =>
   sandbox({ linkHome: true }, async (fx) => {
-    put(fx.global, BEFORE);
-    const id = await prepareAndReview(fx, "global");
-    const { diff } = await improver.reviewImprovement(fx.pluginRoot, fx.claudeRoot, id);
-    assert.match(diff, /^\+\+\+ b\/CLAUDE\.md$/m);
+    const { id, diff } = await prepareAndReview(fx);
+    assert.match(diff, /^\+\+\+ b\/skills\/demo\/SKILL\.md$/m);
     await improver.approveImprovement(fx.pluginRoot, fx.claudeRoot, id);
-    assert.match(rollbackList(fx.pluginRoot), /^ {2}CLAUDE\.md$/m);
+    assert.match(rollbackList(fx.pluginRoot), /^ {2}skills\/demo\/SKILL\.md$/m);
   }));
 
 // ---- still refused ----
@@ -183,11 +225,6 @@ for (const [name, layout] of LAYOUTS) {
     fs.rmSync(path.dirname(fx.local), { recursive: true });
     fs.symlinkSync(fx.real.outside, path.dirname(fx.local));
     await refused(fx, fx.local, victim);
-    await assert.rejects(async () => {
-      const res = await improver.prepareImprove(fx.pluginRoot, fx.claudeRoot, "local");
-      assert.equal(res.prepared.length, 0);
-      throw new Error("skipped");
-    }, /skipped/);
   }));
 
   test(`${name}: a .claude folder linked from a dotfiles repository stays refused`, () => sandbox(layout, async (fx) => {
@@ -221,125 +258,74 @@ test("a project folder that does not exist is refused", () => sandbox({ linkProj
   await refused(fx, target);
 }));
 
-test("linked project: local scope off stays off", () => sandbox({ linkProject: true }, async (fx) => {
-  put(fx.local, BEFORE);
-  const cfg = { ...CLAUDEMD_CFG, write: { ...CLAUDEMD_CFG.write, targets: { ...CLAUDEMD_CFG.write.targets, claudeMd: "global" } } };
-  const res = await writeWithBackup(fx.local, AFTER, "run-1-a", cfg, fx.pluginRoot);
-  assert.equal(res.ok, false);
-  assert.match(res.error, /category-disabled/);
-}));
-
-test("project link repointed after review: approve is refused, neither project changes", () =>
-  sandbox({ linkProject: true }, async (fx) => {
-    put(fx.local, BEFORE);
-    const other = path.join(fx.real.outside, ".claude", "CLAUDE.md");
+// Version 1's prepare step is gone, so the link that can move between review and approve is the home's.
+test("home link repointed after review: approve is refused, neither home changes", () =>
+  sandbox({ linkHome: true }, async (fx) => {
+    const { id, target } = await prepareAndReview(fx);
+    const other = path.join(fx.real.outside, ".claude", SKILL);
     put(other, BEFORE);
-    const id = await prepareAndReview(fx, "local");
-    fs.unlinkSync(fx.project);
-    fs.symlinkSync(fx.real.outside, fx.project);
+    fs.unlinkSync(fx.home);
+    fs.symlinkSync(fx.real.outside, fx.home);
     await assert.rejects(() => improver.approveImprovement(fx.pluginRoot, fx.claudeRoot, id), /does not match/);
     assert.equal(read(other), BEFORE);
-    assert.equal(read(path.join(fx.real.project, ".claude", "CLAUDE.md")), BEFORE);
+    assert.equal(read(path.join(fx.real.home, path.relative(fx.home, target))), BEFORE);
   }));
 
 for (const swapped of ["file", "folder"]) {
-  test(`linked project: ${swapped} swapped for an outside link refuses approve and rollback`, () =>
-    sandbox({ linkProject: true }, async (fx) => {
-      put(fx.local, BEFORE);
-      const victim = path.join(fx.real.outside, "CLAUDE.md");
+  test(`linked home: ${swapped} swapped for an outside link refuses approve and rollback`, () =>
+    sandbox({ linkHome: true }, async (fx) => {
+      const { id, target } = await prepareAndReview(fx);
+      assert.equal((await write(fx, target)).ok, true);
+      const victim = path.join(fx.real.outside, "SKILL.md");
       put(victim, AFTER);
-      const id = await prepareAndReview(fx, "local");
-      assert.equal((await write(fx, fx.local)).ok, true);
-      const link = swapped === "file" ? fx.local : path.dirname(fx.local);
+      const link = swapped === "file" ? target : path.dirname(target);
       fs.rmSync(link, { recursive: true });
       fs.symlinkSync(swapped === "file" ? victim : fx.real.outside, link);
       await assert.rejects(() => improver.approveImprovement(fx.pluginRoot, fx.claudeRoot, id));
+      assert.equal((await rollbackFile(fx.pluginRoot, target)).ok, false);
+      assert.match(await rollbackRun(fx.pluginRoot, "run-1-a"), /FAIL|SKIP/);
+      assert.equal(read(victim), AFTER);
+    }));
+
+  test(`linked project: CLAUDE.md ${swapped} swapped for an outside link refuses rollback`, () =>
+    sandbox({ linkProject: true }, async (fx) => {
+      v1Local(fx);
+      const victim = path.join(fx.real.outside, "CLAUDE.md");
+      put(victim, AFTER);
+      const link = swapped === "file" ? fx.local : path.dirname(fx.local);
+      fs.rmSync(link, { recursive: true });
+      fs.symlinkSync(swapped === "file" ? victim : fx.real.outside, link);
       assert.equal((await rollbackFile(fx.pluginRoot, fx.local)).ok, false);
       assert.match(await rollbackRun(fx.pluginRoot, "run-1-a"), /FAIL|SKIP/);
       assert.equal(read(victim), AFTER);
     }));
 }
 
-// ---- write.deny covers the project's CLAUDE.md ----
+// ---- write.deny covers the project's CLAUDE.md, which version 2 can only restore ----
 
-const config = (over) => ({ ...CLAUDEMD_CFG, write: { ...CLAUDEMD_CFG.write, ...over } });
-const saveConfig = (fx, cfg) => fs.writeFileSync(path.join(fx.pluginRoot, "config.jsonc"), JSON.stringify(cfg));
-const targets = (claudeMd) => ({ ...CLAUDEMD_CFG.write.targets, claudeMd });
+const saveDeny = (fx, deny) => fs.writeFileSync(path.join(fx.pluginRoot, "config.jsonc"),
+  JSON.stringify({ ...CLAUDEMD_CFG, write: { ...CLAUDEMD_CFG.write, deny } }));
 
 for (const [name, layout] of [["ordinary", {}], ["linked project", { linkProject: true }]]) {
   for (const glob of ["**/CLAUDE.md", ".claude/CLAUDE.md", ".claude/**"]) {
-    test(`${name}: deny ${glob} refuses improve, write and restore of the project file`, () =>
-      sandbox(layout, async (fx) => {
-        put(fx.local, BEFORE);
-        assert.equal((await write(fx, fx.local)).ok, true); // backup made before the rule was added
-        const cfg = config({ deny: [glob] });
-        saveConfig(fx, cfg);
-        const restore = await rollbackFile(fx.pluginRoot, fx.local);
-        assert.equal(restore.ok, false);
-        assert.match(restore.error, /deny-glob/);
-        const res = await writeWithBackup(fx.local, BEFORE, "run-2-b", cfg, fx.pluginRoot);
-        assert.match(res.error ?? "", /deny-glob/);
-        const prep = await improver.prepareImprove(fx.pluginRoot, fx.claudeRoot, "local");
-        assert.equal(prep.prepared.length, 0);
-        assert.equal(read(fx.local), AFTER);
-      }));
+    test(`${name}: deny ${glob} refuses restore of the project file`, () => sandbox(layout, async (fx) => {
+      v1Local(fx);
+      saveDeny(fx, [glob]);
+      const restore = await rollbackFile(fx.pluginRoot, fx.local);
+      assert.equal(restore.ok, false);
+      assert.match(restore.error, /deny-glob/);
+      assert.equal(read(fx.local), AFTER);
+    }));
   }
 }
 
 test("a bare CLAUDE.md deny rule still means the global file only", () => sandbox({}, async (fx) => {
-  put(fx.local, BEFORE);
-  put(fx.global, BEFORE);
-  const cfg = config({ deny: ["CLAUDE.md"] });
-  assert.equal((await writeWithBackup(fx.local, AFTER, "run-1-a", cfg, fx.pluginRoot)).ok, true);
-  assert.match((await writeWithBackup(fx.global, AFTER, "run-1-a", cfg, fx.pluginRoot)).error, /deny-glob/);
+  v1Local(fx);
+  v1Global(fx);
+  saveDeny(fx, ["CLAUDE.md"]);
+  assert.equal((await rollbackFile(fx.pluginRoot, fx.local)).ok, true);
+  assert.match((await rollbackFile(fx.pluginRoot, fx.global)).error, /deny-glob/);
 }));
-
-// ---- a global file that is a link to the project's file stays uneditable ----
-
-for (const linked of ["folder", "file"]) {
-  for (const scope of ["local", "both"]) {
-    test(`scope ${scope}: global CLAUDE.md linked (${linked}) to the project's file is refused`, () =>
-      sandbox({}, async (fx) => {
-        put(fx.local, BEFORE);
-        if (linked === "folder") fs.symlinkSync(path.dirname(fx.local), fx.claudeRoot);
-        else {
-          fs.mkdirSync(fx.claudeRoot);
-          fs.symlinkSync(fx.local, fx.global);
-        }
-        const cfg = config({ targets: targets(scope) });
-        saveConfig(fx, cfg);
-        for (const target of [fx.local, fx.global]) {
-          assert.equal((await writeWithBackup(target, AFTER, "run-1-a", cfg, fx.pluginRoot)).ok, false, target);
-        }
-        const prep = await improver.prepareImprove(fx.pluginRoot, fx.claudeRoot, "local");
-        assert.equal(prep.prepared.length, 0);
-        assert.equal(read(fx.local), BEFORE);
-      }));
-  }
-}
-
-test("ordinary project that is the home folder keeps editing the global file", () => sandbox({}, async (fx) => {
-  process.env.CLAUDE_PROJECT_DIR = fx.home;
-  put(fx.global, BEFORE);
-  assert.equal((await write(fx, fx.global)).ok, true);
-}));
-
-// ---- improve refuses a CLAUDE.md that is a link to another file ----
-
-for (const [targetId, to] of [["local", "agent"], ["local", "global"], ["global", "agent"]]) {
-  test(`improve ${targetId}: CLAUDE.md linked to the ${to} file is refused`, () => sandbox({}, async (fx) => {
-    const dest = to === "agent" ? path.join(fx.claudeRoot, "agents", "demo.md") : fx.global;
-    put(dest, BEFORE);
-    put(fx[targetId], BEFORE);
-    const id = await prepareAndReview(fx, targetId);
-    fs.unlinkSync(fx[targetId]);
-    fs.symlinkSync(dest, fx[targetId]);
-    await assert.rejects(() => improver.approveImprovement(fx.pluginRoot, fx.claudeRoot, id));
-    const prep = await improver.prepareImprove(fx.pluginRoot, fx.claudeRoot, targetId);
-    assert.equal(prep.prepared.length, 0, JSON.stringify(prep.prepared));
-    assert.equal(read(dest), BEFORE);
-  }));
-}
 
 test("an agent file linked to another agent file stays editable", () => sandbox({ linkHome: true }, async (fx) => {
   const dest = path.join(fx.claudeRoot, "agents", "demo.md");

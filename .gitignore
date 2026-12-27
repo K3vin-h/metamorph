@@ -9,3 +9,6 @@ package-lock.json
 backups/*
 !backups/manifest.json
 graphify-out/
+# Claude Code writes these into a folder it loads a mod from.
+tsconfig.json
+.claude-plugin/types/

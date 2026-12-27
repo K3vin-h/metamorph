@@ -277,4 +277,5 @@ function buildSteps(rows) {
     return { steps, calls, malformed };
 }
 
-module.exports = { buildSteps, textOf, str, SKILL_BODY };
+module.exports = { buildSteps, textOf, str, SKILL_BODY, INTERRUPTED, LOCAL_OUTPUT, isErrorObject, pathsOf, callType,
+    promptType };

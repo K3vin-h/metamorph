@@ -1,114 +1,30 @@
 "use strict";
-const fs = require("fs");
-const path = require("path");
-const { DEFAULTS, stripJsoncComments } = require("../config.js");
-const { TraceError } = require("./findSession.js");
-const { isObject } = require("./requests.js");
 const { attachmentTexts, headerPath } = require("./classify.js");
-const { WITHHELD: UNSAFE, scrubStrict, hasTokenShape, scrubValueStrict, isDenied, deniedInCall, deniedInOutput }
+const { WITHHELD: UNSAFE, scrubStrict, hasTokenShape, scrubValueStrict, deniedInCall, deniedInOutput }
     = require("./sensitive.js");
+const { readConfig, loadPrivacy, isDeniedPath } = require("./privacySettings.js");
+const { holdsLogins } = require("./loginFiles.js");
+const { MIN_LINE, LINE_NUMBER, lineMatcher } = require("./pieces.js");
 
-const MODES = new Set(["full", "redacted", "off"]);
-// Same limits as config.js, which drops bad globs silently; here they stop the command.
-const MAX_GLOBS = 100;
-const MAX_GLOB_LENGTH = 256;
 const MAX_TEXT = 200000;
 const MAX_TITLE = 200;
 const WITHHELD = "[withheld: matches a deny rule]";
 const NO_CALL = "[withheld: its tool call is not in the log]";
-// Shorter lines are too common to tie a text to a file.
-const MIN_LINE = 8;
 // Characters compared before text is withheld unchecked: per session for denied lines, per block for split secrets.
 const LINE_BUDGET = 2e7;
 // What each text may still compare for denied lines once the session's budget is spent.
 const LINE_MINIMUM = 5e3;
-const LINE_NUMBER = /^\s*\d{1,9}(?:\u2192|\t)/;
 
-const isGlob = (g) => typeof g === "string" && g.length > 0 && g.length <= MAX_GLOB_LENGTH;
-
-// null when the file does not exist; any other failure stops the command.
-function readConfig(file) {
-    let raw;
-    try {
-        raw = fs.readFileSync(file, "utf8");
-    }
-    catch (err) {
-        // A broken link is a config that got lost, not one that was never written.
-        if (err.code === "ENOENT" && !fs.lstatSync(file, { throwIfNoEntry: false }))
-            return null;
-        throw new TraceError(`Can't read privacy config ${file} (${err.code})`);
-    }
-    try {
-        return { file, config: JSON.parse(stripJsoncComments(raw)) };
-    }
-    catch {
-        throw new TraceError(`Invalid JSON in privacy config ${file}`);
-    }
-}
-
-function readSettings({ file, config }) {
-    const bad = (what) => new TraceError(`Invalid privacy config ${file}: ${what}`);
-    if (!isObject(config))
-        throw bad("not an object");
-    const read = config.read === undefined ? {} : config.read;
-    if (!isObject(read))
-        throw bad("read must be an object");
-    const transcripts = read.transcripts === undefined ? DEFAULTS.read.transcripts : read.transcripts;
-    if (!MODES.has(transcripts))
-        throw bad('read.transcripts must be "full", "redacted" or "off"');
-    const denyGlobs = read.denyGlobs === undefined ? DEFAULTS.read.denyGlobs : read.denyGlobs;
-    if (!Array.isArray(denyGlobs) || denyGlobs.length > MAX_GLOBS || !denyGlobs.every(isGlob))
-        throw bad(`read.denyGlobs must be at most ${MAX_GLOBS} strings of 1 to ${MAX_GLOB_LENGTH} characters`);
-    if (transcripts === "off")
-        throw new TraceError(`Transcript reading is off. Set read.transcripts to "redacted" in ${file} to use trace.`);
-    return { denyGlobs };
-}
-
-function loadPrivacy(dataRoot, pluginRoot, claudeRoot) {
-    const found = readConfig(path.join(dataRoot, "config.jsonc")) ?? readConfig(path.join(pluginRoot, "config.jsonc"));
-    const settings = found ? readSettings(found) : { denyGlobs: DEFAULTS.read.denyGlobs };
-    return { ...settings, claudeRoot };
-}
-
-const isDeniedPath = (file, privacy) => file !== undefined && file !== null
-    && (typeof file !== "string" || isDenied(file, privacy));
-
-// text -> does it carry a line of a denied attachment? Copies arrive numbered, shortened or re-wrapped, so
-// whole texts can't be compared.
+// text -> does it carry a line of a denied attachment?
 function deniedLines(rows, privacy) {
-    const byStart = new Map();
+    const lines = lineMatcher({ budget: LINE_BUDGET, least: LINE_MINIMUM });
     for (const row of rows) {
         for (const item of row.type === "attachment" ? attachmentTexts(row.attachment) : []) {
-            if (!isDeniedPath(item.path, privacy))
-                continue;
-            for (const raw of item.text.split("\n")) {
-                const line = raw.replace(LINE_NUMBER, "").trim().slice(0, 200);
-                if (line.length < MIN_LINE)
-                    continue;
-                const start = line.slice(0, MIN_LINE);
-                byStart.set(start, (byStart.get(start) ?? new Set()).add(line));
-            }
+            if (isDeniedPath(item.path, privacy) || holdsLogins(item.text))
+                lines.addLines(item.text);
         }
     }
-    if (byStart.size === 0)
-        return () => false;
-    let budget = LINE_BUDGET;
-    return (text) => {
-        const allowed = Math.max(budget, LINE_MINIMUM);
-        let left = allowed;
-        let hit = false;
-        for (let i = 0; !hit && i + MIN_LINE <= text.length; i++) {
-            for (const line of byStart.get(text.slice(i, i + MIN_LINE)) ?? []) {
-                left -= line.length + 20;
-                if (left < 0 || text.startsWith(line, i)) {
-                    hit = true;
-                    break;
-                }
-            }
-        }
-        budget -= allowed - left;
-        return hit;
-    };
+    return lines.quotes;
 }
 
 // Shell mode ("!"): the command and the output that follows it are two plain user texts. Fed them in order.
@@ -139,7 +55,7 @@ function shellGuard(privacy) {
 function decide(rows, steps, privacy) {
     const cwd = rows.find((r) => typeof r.cwd === "string")?.cwd;
     const quoted = deniedLines(rows, privacy);
-    const quotes = (text) => quoted(text)
+    const quotes = (text) => quoted(text) || holdsLogins(text)
         || text.split("\n").some((line) => isDeniedPath(headerPath(line) ?? undefined, privacy));
     // A row without a folder of its own is judged in the session's, in every check alike.
     const folder = (own) => typeof own === "string" && own ? own : cwd;
@@ -273,6 +189,9 @@ const MAX_NAME_LENGTH = 2000;
 // Stands for "__" while a whole name is scrubbed, so a word in one piece does not make a secret of the next.
 const PIECE_END = "\uE002";
 
+// "auth:login-flow", "password:reset-flow": lower-case words only, so no value is read into the second part.
+const SKILL_NAME = /^[a-z]{1,30}(?:[-_][a-z]{1,30}){0,8}:[a-z]{1,30}(?:-[a-z]{1,30}){0,8}$/;
+
 // A tool or skill name. "__" and ":" hide where a secret starts or split it, so each piece is scrubbed, and each run
 // of pieces without them is checked for token shapes. Names only: in a title or a sentence ":" is ordinary.
 function presentName(name) {
@@ -293,8 +212,10 @@ function presentName(name) {
         || joins(parts) || joins(parts.map((part) => KEY_WORD.test(part) ? "" : part), true)
         || joins(parts.map((part) => part.replace(/^_+|_+$/g, "")))
         || TOKEN_HEAD.test(String(name).replace(/_+:[_:]*|:_[_:]*|_{3,}[_:]*/g, "_"));
+    if (!hidden && SKILL_NAME.test(String(name)))
+        return String(name);
     return hidden ? "[withheld]"
         : presentTitle(String(name).replaceAll("__", PIECE_END)).replaceAll(PIECE_END, "__");
 }
 
-module.exports = { MAX_NAME_LENGTH, presentName, loadPrivacy, decide, isDeniedPath, isPartDenied, crossesSplit, shellGuard, present, presentTitle };
+module.exports = { lineMatcher, NO_CALL, MIN_LINE, LINE_NUMBER, MAX_NAME_LENGTH, presentName, readConfig, loadPrivacy, decide, isDeniedPath, isPartDenied, crossesSplit, shellGuard, present, presentTitle };

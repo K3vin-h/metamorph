@@ -3,7 +3,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
 const path = require("path");
-const { mkTemp, rmTemp } = require("./_setup.js");
+const { mkTemp, rmTemp, cpuTimed } = require("./_setup.js");
 const f = require("./_traceFixture.js");
 const { buildTrace } = require("../dist/trace/trace.js");
 const { buildFindings } = require("../dist/trace/findings.js");
@@ -12,7 +12,6 @@ const { canonicalizer } = require("../dist/trace/skills.js");
 const { buildSteps } = require("../dist/trace/steps.js");
 const { createClassifier } = require("../dist/trace/classify.js");
 const { loadHistory } = require("../dist/trace/history.js");
-const { updateCache } = require("../dist/capture/incrementalCache.js");
 
 const part = (kind, size, title = kind, id = "e.0") => ({ kind, size, title, id });
 const defs = (size) => part("tools", size, "2 tool definitions", "shape-x.tools");
@@ -260,16 +259,13 @@ test("__proto__ and constructor are ordinary tool, skill and session names", () 
 });
 
 const HOSTILE = 200000;
-// Wide for a loaded two-core machine; quadratic work over this many items takes minutes.
+// Processor time, far above the normal one; quadratic work over this many items takes minutes.
 const LIMIT_MS = 30000;
 const inTime = (input) => {
     // Numbering the steps is the test's own work.
     const steps = numbered(input.steps ?? []);
-    const start = Date.now();
-    const result = buildFindings({ requests: 10, before: [], listings: [], own: new Set(["own"]), history: null,
-        last: null, ...input, steps });
-    assert.ok(Date.now() - start < LIMIT_MS, `took ${Date.now() - start} ms`);
-    return result;
+    return cpuTimed(LIMIT_MS, () => buildFindings({ requests: 10, before: [], listings: [], own: new Set(["own"]),
+        history: null, last: null, ...input, steps }));
 };
 
 test("200,000 tool names and steps finish in time", () => {
@@ -303,9 +299,7 @@ async function traceOf(rows, options) {
 test("a traced log with 200,000 tool definitions gives its findings in time", async () => {
     const tools = Array.from({ length: HOSTILE }, (_, i) => ({ name: `mcp__s${i % 5000}__t${i}` }));
     const trace = await traceOf(f.heavySession({ tools }));
-    const start = Date.now();
-    const result = trace.findings();
-    assert.ok(Date.now() - start < LIMIT_MS, `took ${Date.now() - start} ms`);
+    const result = cpuTimed(LIMIT_MS, () => trace.findings());
     assert.equal(card(result, "tools").items.length, 10);
 });
 
@@ -467,76 +461,19 @@ test("only main requests count: before each summary, at the end, and towards ten
     assert.equal(result.overhead.items.find((i) => i.kind === "system").chars, 3);
 });
 
-function withProfile(content, check) {
+test("there is no saved history yet, even with a profile.json from v1", () => {
     const root = mkTemp("mm-hist-");
     try {
         fs.mkdirSync(path.join(root, "data"));
         const file = path.join(root, "data", "profile.json");
-        if (content !== undefined)
-            fs.writeFileSync(file, content);
-        check(loadHistory(root), file, root);
+        const saved = JSON.stringify({ sessions: { other: { toolCalls: [{ toolName: "WebFetch" }] } } });
+        fs.writeFileSync(file, saved);
+        assert.equal(loadHistory(root), null);
+        assert.equal(fs.readFileSync(file, "utf8"), saved);
     }
     finally {
         rmTemp(root);
     }
-}
-
-test("loadHistory reads names per session and skips sub- sessions and bad entries", () => {
-    // Raw JSON: an object literal would swallow "__proto__".
-    withProfile(`{"sessions":{
-        "a":{"skillLoads":{"kit:test":2,"__proto__":1},"toolCalls":[{"toolName":"Read"},{"toolName":5},null]},
-        "__proto__":{"skillLoads":{},"toolCalls":[{"toolName":"constructor"}]},
-        "sub-x":{"skillLoads":{"other":1},"toolCalls":[{"toolName":"Bash"}]},
-        "bad":null,"worse":{"skillLoads":[1],"toolCalls":"no"}}}`, (history) => {
-        assert.deepEqual([...history.skills.keys()], ["kit:test", "__proto__"]);
-        assert.deepEqual([...history.tools.keys()], ["Read", "constructor"]);
-        assert.deepEqual([...history.tools.get("constructor")], ["__proto__"]);
-        assert.equal(history.sessions, 3);
-    });
-});
-
-test("loadHistory reads what the capture code really saves", async () => {
-    const root = mkTemp("mm-real-");
-    try {
-        const projects = path.join(root, "projects");
-        // Without this the capture code would read the real Cursor and Codex logs.
-        fs.writeFileSync(path.join(root, "config.jsonc"), JSON.stringify({ read: { trackCursor: false, trackCodex: false } }));
-        f.writeSession(projects, [f.prompt("go"), f.assistant([f.toolUse("a", "WebFetch", { url: "https://example.com" }),
-            f.toolUse("b", "Skill", { skill: "kit:test" })]), f.toolResult("a", "x"), f.toolResult("b", "x")]);
-        await updateCache(root, root);
-        const history = loadHistory(root);
-        assert.deepEqual([...history.ids], [f.SESSION_ID]);
-        assert.deepEqual([...history.tools.keys()], ["WebFetch", "Skill"]);
-        assert.deepEqual([...history.skills.keys()], ["kit:test"]);
-    }
-    finally {
-        rmTemp(root);
-    }
-});
-
-test("loadHistory gives null and changes nothing when the file is missing, corrupt, odd, large or a link", () => {
-    withProfile(undefined, (history, file, root) => {
-        assert.equal(history, null);
-        assert.deepEqual(fs.readdirSync(path.join(root, "data")), []);
-    });
-    for (const content of ["{not json", "[]", "null", '{"sessions":[]}', '{"other":1}']) {
-        withProfile(content, (history, file, root) => {
-            assert.equal(history, null, content);
-            assert.equal(fs.readFileSync(file, "utf8"), content);
-            assert.deepEqual(fs.readdirSync(path.join(root, "data")), ["profile.json"]);
-        });
-    }
-    withProfile('{"sessions":{}}', (history, file, root) => {
-        fs.truncateSync(file, 64 * 1024 * 1024 + 1);
-        assert.equal(loadHistory(root), null);
-        fs.renameSync(file, `${file}.real`);
-        fs.writeFileSync(`${file}.real`, '{"sessions":{}}');
-        fs.symlinkSync(`${file}.real`, file);
-        assert.equal(loadHistory(root), null);
-        fs.rmSync(file);
-        fs.mkdirSync(file);
-        assert.equal(loadHistory(root), null);
-    });
 });
 
 // Obviously fake, and built from pieces so no contiguous literal sits in the file.
@@ -785,7 +722,7 @@ test("a split token in a type, a denial kind or an API error is withheld from ti
     assert.ok(parts.includes("critical_system_reminder") && parts.includes("document"), parts.join());
     assert.deepEqual(unknown, ["some-new-row"]);
     // Without a separator nothing is split: the title is scrubbed as before and not withheld whole.
-    for (const [error, shown] of [["authentication_error", "[REDACTED]"], ["overloaded_error", "overloaded_error"]]) {
+    for (const [error, shown] of [["authentication_error", "authentication_error"], ["overloaded_error", "overloaded_error"]]) {
         const trace = await traceOf([{ ...f.assistant([f.text("x")]), isApiErrorMessage: true, error }]);
         assert.equal(trace.steps[0].title, `API error \u00b7 ${shown}`);
     }

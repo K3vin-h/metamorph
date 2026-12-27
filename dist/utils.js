@@ -1,6 +1,49 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.SAFE_ID_RE = void 0;
+const fs = require("fs");
+const path = require("path");
+const { defaultDataRoot } = require("./runtime.js");
+// How an error ends when a suggestion can only be rejected.
+exports.NO_NEW = "new suggestions are not available in this version.";
+// Single quotes keep everything literal in a shell.
+const quote = (text) => `'${text.replace(/'/g, "'\\''")}'`;
+// A path with one of these cannot be pasted back as it is.
+const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+const ENTRY = path.join(__dirname, "index.js");
+// The full path: these commands are run from the project folder, not the plugin's.
+const PROGRAM = `node ${quote(ENTRY)}`;
+// Stands for the command where none can be printed; printable() drops those lines.
+const NO_COMMAND = "\0";
+let why = "";
+setCommand("", UNPRINTABLE.test(ENTRY) ? "program" : "");
+exports.useDataRoot = useDataRoot;
+exports.printable = printable;
+exports.usage = usage;
+function setCommand(prefix, unprintable) {
+    why = unprintable && `No command to paste: the ${unprintable} folder's path holds a line break or an invisible character. Rename the folder.`;
+    exports.CLI = why ? NO_COMMAND : prefix + PROGRAM;
+}
+/** Text with commands in it, without the lines that would hold one when none can be pasted. */
+function printable(text) {
+    return why ? [...text.split("\n").filter((line) => !line.includes(NO_COMMAND)), why].join("\n") : text;
+}
+function usage(rest) {
+    return why ? `${why}\nUsage: ${rest}` : `Usage: ${exports.CLI} ${rest}`;
+}
+const real = (p) => { try {
+    return fs.realpathSync(p);
+}
+catch {
+    return path.resolve(p);
+} };
+/** Puts CLAUDE_PLUGIN_DATA in front of printed commands when a fresh shell would take another data folder. */
+function useDataRoot(dataRoot) {
+    // What this program takes with nothing set.
+    const own = defaultDataRoot(path.join(__dirname, ".."));
+    const other = real(own) !== real(dataRoot);
+    setCommand(other ? `CLAUDE_PLUGIN_DATA=${quote(dataRoot)} ` : "", UNPRINTABLE.test(ENTRY) ? "program" : other && UNPRINTABLE.test(dataRoot) ? "data" : "");
+}
 exports.parseFrontmatter = parseFrontmatter;
 exports.assertSafeId = assertSafeId;
 exports.splitList = splitList;

@@ -1,5 +1,5 @@
 "use strict";
-// U9: manifest lock, migrated-backup rebase, privacy extension shape, legacy suggestions, privacy purge.
+// U9: manifest lock, migrated-backup rebase, legacy suggestions.
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
@@ -8,11 +8,8 @@ const { spawn } = require("child_process");
 const { writeWithBackup, readManifest } = require("../dist/rollback/writer.js");
 const { rollbackFile } = require("../dist/rollback/rollback.js");
 const { ensurePersistentData } = require("../dist/runtime.js");
-const { filterTranscriptEvent } = require("../dist/privacy.js");
 const { listImprovements, approveImprovement, rejectImprovement } = require("../dist/improve/improver.js");
-const { updateCache } = require("../dist/capture/incrementalCache.js");
-const { sha256 } = require("../dist/security.js");
-const { mkTemp, rmTemp, setupProjectClaudeMd, CLAUDEMD_CFG, mkPluginRoot } = require("./_setup.js");
+const { mkTemp, rmTemp, setupProjectClaudeMd, setupAgent, CLAUDEMD_CFG, mkPluginRoot } = require("./_setup.js");
 
 const ROOT = path.resolve(__dirname, "..");
 
@@ -65,7 +62,7 @@ test("concurrent writeWithBackup processes keep every manifest entry and restora
 });
 
 test("a held manifest lock makes writeWithBackup and rollbackFile return ok:false without writing", async () => {
-  const project = setupProjectClaudeMd("ORIG\n");
+  const project = setupAgent("ORIG\n");
   const pluginRoot = mkPluginRoot();
   try {
     const first = await writeWithBackup(project.target, "ONE\n", "r1", CLAUDEMD_CFG, pluginRoot);
@@ -91,22 +88,18 @@ test("a held manifest lock makes writeWithBackup and rollbackFile return ok:fals
 });
 
 // ---- 2: migration rebases backup paths -----------------------------------------------------
-test("migrated manifest entries are rebased and rollback works after the old version dir is removed", async () => {
-  const project = setupProjectClaudeMd("ORIG\n");
+test("migrated manifest entries are rebased and rollback works after the plugin folder is removed", async () => {
+  const project = setupAgent("ORIG\n");
   const base = mkTemp("mm-u9mig-");
   try {
     const parent = path.join(base, "cache", "pub", "metamorph");
     const oldRoot = path.join(parent, "1.0.0");
-    const newRoot = path.join(parent, "1.1.0");
-    for (const r of [oldRoot, newRoot]) {
-      fs.mkdirSync(path.join(r, ".claude-plugin"), { recursive: true });
-      fs.writeFileSync(path.join(r, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "metamorph" }));
-    }
+    fs.mkdirSync(oldRoot, { recursive: true });
     fs.writeFileSync(path.join(oldRoot, "config.jsonc"), JSON.stringify(CLAUDEMD_CFG));
     const w = await writeWithBackup(project.target, "NEW\n", "run-m", CLAUDEMD_CFG, oldRoot);
     assert.ok(w.ok, w.error);
     const dataRoot = path.join(base, "data", "pub-metamorph");
-    ensurePersistentData(newRoot, dataRoot);
+    ensurePersistentData(oldRoot, dataRoot);
     const [entry] = Object.values(readManifest(dataRoot).entries);
     assert.ok(entry.backupPath.startsWith(path.join(dataRoot, "backups")), entry.backupPath);
     fs.rmSync(oldRoot, { recursive: true, force: true });
@@ -135,7 +128,7 @@ test("a missing backup fails closed and never borrows or deletes another entry's
     fs.writeFileSync(gBak, "GLOBAL-PERSONAL\n");
     const target = fs.realpathSync(project.target);
     fs.writeFileSync(path.join(pluginRoot, "backups", "manifest.json"), JSON.stringify({ entries: {
-      "CLAUDE.md": { originalPath: globalFile, backupPath: gBak, runId: "g", timestamp: "2026-01-01T00:00:00Z", writtenChecksum: sha256("GLOBAL-NOW\n") },
+      "CLAUDE.md": { originalPath: globalFile, backupPath: gBak, runId: "g", timestamp: "2026-01-01T00:00:00Z", writtenChecksum: require("../dist/security.js").sha256("GLOBAL-NOW\n") },
       ".claude/CLAUDE.md": { originalPath: target, backupPath: "/gone/old-version/backups/.claude/CLAUDE.md.metamorph-bak", runId: "p", timestamp: "2026-01-02T00:00:00Z", writtenChecksum: "y" },
     } }));
     const r = await rollbackFile(pluginRoot, ".claude/CLAUDE.md");
@@ -154,7 +147,7 @@ test("a missing backup fails closed and never borrows or deletes another entry's
 });
 
 test("restoring never unlinks a backup another entry references via a different spelling", async () => {
-  const project = setupProjectClaudeMd("ORIG\n");
+  const project = setupAgent("ORIG\n");
   const pluginRoot = mkPluginRoot();
   try {
     assert.ok((await writeWithBackup(project.target, "NEW\n", "r", CLAUDEMD_CFG, pluginRoot)).ok);
@@ -184,19 +177,6 @@ test("an ELOCKTIMEOUT thrown inside the locked section is not reported as 'nothi
   }
 });
 
-// ---- 3: privacy extension shape ------------------------------------------------------------
-test("redacted mode stores no token fragment as a file extension", () => {
-  const token = "sk" + "-" + "live" + "abcdef1234567890";
-  const mk = (name, input) => ({ role: "assistant", content: [{ type: "tool_use", name, input }] });
-  const run = (name, input) => filterTranscriptEvent(mk(name, input), "s", "redacted", [], "/tmp/none")[0];
-  const curl = run("Bash", { command: `curl https://example.com -H Authorization:Bearer_${token}` });
-  assert.equal(JSON.stringify(curl).includes(token), false);
-  assert.deepEqual(curl.fileExtensions, []);
-  assert.deepEqual(run("Bash", { command: "cat src/app.ts" }).fileExtensions, [".ts"]);
-  assert.deepEqual(run("Read", { file_path: "/tmp/none/a/b.test.js" }).fileExtensions, [".js"]);
-  assert.deepEqual(run("Read", { file_path: "/tmp/none/a/weird.not an ext!" }).fileExtensions, []);
-});
-
 // ---- 4: legacy suggestions -----------------------------------------------------------------
 test("legacy .diff suggestions are listed, rejectable, and approve fails with a regenerate message", async () => {
   const root = mkTemp("mm-u9leg-");
@@ -205,8 +185,8 @@ test("legacy .diff suggestions are listed, rejectable, and approve fails with a 
     fs.mkdirSync(dir, { recursive: true });
     const id = "run-2026-01-01-agent1";
     fs.writeFileSync(path.join(dir, `${id}.diff`), "old diff");
-    assert.match(listImprovements(root), /legacy suggestion \(old format\): re-run prepare/);
-    await assert.rejects(approveImprovement(root, path.join(root, "claude"), id), /old format[\s\S]*re-run prepare/);
+    assert.match(listImprovements(root), /can only be rejected; new suggestions are not available in this version\.[\s\S]*legacy suggestion \(old format\): cannot be approved/);
+    await assert.rejects(approveImprovement(root, path.join(root, "claude"), id), /old format[\s\S]*new suggestions are not available in this version\. You can reject it\./);
     assert.ok(fs.existsSync(path.join(dir, `${id}.diff`)));
     await rejectImprovement(root, id);
     assert.equal(fs.existsSync(path.join(dir, `${id}.diff`)), false);
@@ -214,41 +194,4 @@ test("legacy .diff suggestions are listed, rejectable, and approve fails with a 
   } finally {
     rmTemp(root);
   }
-});
-
-// ---- 5: privacy change purges proposals ----------------------------------------------------
-test("a privacy mode change removes patches, legacy proposals and pending suggestions", async () => {
-  const base = mkTemp("mm-u9pur-");
-  const prevHome = process.env.HOME;
-  try {
-    const pluginRoot = path.join(base, "plugin");
-    const claudeRoot = path.join(base, "claude");
-    fs.mkdirSync(pluginRoot, { recursive: true });
-    fs.mkdirSync(path.join(claudeRoot, "projects", "p1"), { recursive: true });
-    const cfg = (t) => JSON.stringify({ read: { trackCursor: false, trackCodex: false, mistakeTracking: false, transcripts: t } });
-    process.env.HOME = base;
-    fs.writeFileSync(path.join(pluginRoot, "config.jsonc"), cfg("full"));
-    await updateCache(pluginRoot, claudeRoot);
-    const seeded = [
-      ["data", "patch-run-1-a.json"], ["data", "proposed-run-1-a.md"],
-      ["suggestions", "run-1-a.record.json"], ["suggestions", "run-1-a.diff"],
-    ].map(([d, n]) => path.join(pluginRoot, d, n));
-    for (const f of seeded) {
-      fs.mkdirSync(path.dirname(f), { recursive: true });
-      fs.writeFileSync(f, "x");
-    }
-    fs.writeFileSync(path.join(pluginRoot, "config.jsonc"), cfg("redacted"));
-    await updateCache(pluginRoot, claudeRoot);
-    for (const f of seeded) assert.equal(fs.existsSync(f), false, f);
-  } finally {
-    if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome;
-    rmTemp(base);
-  }
-});
-
-test("secret-looking command tokens store no extension; common extensions still work", () => {
-  const run = (command) => filterTranscriptEvent({ role: "assistant", content: [{ type: "tool_use", name: "Bash", input: { command } }] }, "s", "redacted", [], "/tmp/none")[0].fileExtensions;
-  assert.deepEqual(run("echo " + "ghp" + "_abcdEFGH.ABCDEFGHIJ"), []);
-  assert.deepEqual(run("echo secretpass.Q9z8"), []);
-  assert.deepEqual(run("cat a.ts b.json c.mjs d.md e.py f.gz g.yml h.php").sort(), [".gz", ".json", ".md", ".mjs", ".php", ".py", ".ts", ".yml"]);
 });
