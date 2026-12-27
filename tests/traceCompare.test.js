@@ -284,7 +284,8 @@ test("the second session's log deleted: 403", () => inWorld((box) =>
     lost(box, () => fs.rmSync(box.b.main), "b", 403, "There is no session log that can be read.")));
 
 test("the same log twice, a third session and a second one that can't be opened stop the start", () => inWorld(async (box) => {
-    const start = (...args) => runTrace(args, box.roots);
+    // Not the default port: another test file may hold it.
+    const start = async (...args) => runTrace([...args, "--port", String(await freePort())], box.roots);
     const before = process.env.HOME;
     process.env.HOME = box.env.HOME;
     try {
