@@ -2,7 +2,7 @@
 
 See where your Claude Code agents spent their time and tokens, and what failed.
 
-![The page: agents, one agent, the flame graph by time and by tokens, the timeline playing, and the steps](docs/images/demo.gif)
+![The page: agents, one agent, the flame graph by time and by tokens, the timeline playing, and the steps](docs/images/demo.webp)
 
 *A made-up session, the one of `/metamorph demo`.*
 
@@ -15,7 +15,7 @@ See where your Claude Code agents spent their time and tokens, and what failed.
 - **Made for long sessions** with many subagents: while the web page or the terminal follows one, logs of finished agents are not read again.
 - **Compare** two sessions side by side on the web page.
 
-It replaces version 1. Reports, scores, new suggestions, and Cursor and Codex support are gone: read [what changed](CHANGELOG.md#200) before you update.
+It replaces version 1. Reports, scores, suggestions, and Cursor and Codex support are gone: read [what changed](CHANGELOG.md#200) before you update.
 
 You need Node.js 18.2 or newer. There are no dependencies to install and nothing to build. macOS and Linux are supported; Windows is not. It reads Claude Code sessions only. The `/metamorph` pane needs Claude Code 2.1.337 or newer.
 
@@ -107,13 +107,12 @@ Version 1's slash commands and session hooks are removed.
 
 Your settings and backups in the data folder (`~/.claude/plugins/data/metamorph-metamorph`) are still read. Older builds of version 1 could keep them elsewhere. If yours did, [bring them over](docs/plugin-runtime.md#data-left-in-an-older-versions-folder) **before you run any command below**, or your deny rules will not apply.
 
-You can restore a file version 1 edited, or finish a suggestion it left behind, from a terminal:
+You can restore a file version 1 edited, from a terminal:
 
 ```bash
 cd <your project>
 CLAUDE_PLUGIN_DATA=~/.claude/plugins/data/metamorph-metamorph node <metamorph folder>/dist/index.js rollback-list
 CLAUDE_PLUGIN_DATA=~/.claude/plugins/data/metamorph-metamorph node <metamorph folder>/dist/index.js rollback-file <path>
-CLAUDE_PLUGIN_DATA=~/.claude/plugins/data/metamorph-metamorph node <metamorph folder>/dist/index.js improve-list
 ```
 
 Run them from your project folder: that is how metamorph knows which project you mean. `<metamorph folder>` is your clone or the installed plugin folder. Keep `CLAUDE_PLUGIN_DATA=…` in front: without it a clone looks for backups in its own folder.
@@ -124,7 +123,7 @@ Run them from your project folder: that is how metamorph knows which project you
 
 - **Local scripts.** Everything runs on your machine, with no telemetry and no network calls of its own. No model is called.
 - **Facts only.** No log text reaches the page, the pane or the terminal ([what does](docs/privacy-model.md#what-leaves-the-process)).
-- **Nothing is edited without your approval.**
+- **It makes no edits of its own.** Only undo changes your agent, skill or `CLAUDE.md` files, and only when you run it.
 
 Details: [privacy model](docs/privacy-model.md), [security review and known limits](docs/security-review.md), [reporting a vulnerability](SECURITY.md).
 
@@ -158,7 +157,6 @@ The plugin module (`hooks/register.tsx`) is checked by hand with `claude plugin 
 - [Privacy model](docs/privacy-model.md): what is shown and what is never shown
 - [Plugin runtime](docs/plugin-runtime.md): packaging and data persistence
 - [Security review](docs/security-review.md): threat model and controls
-- [Proposal contract](docs/proposal-contract.md): the patch format
 
 ## License
 
