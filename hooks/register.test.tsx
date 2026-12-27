@@ -32,7 +32,7 @@ type Facts = {
   reason?: string; stdout?: string; exitCode?: number; truncated?: boolean | "with --keep"; rejects?: boolean;
   title?: string; transcript?: string; gate?: Promise<void>; revision?: number; running?: boolean; ticking?: boolean; same?: boolean;
   // `once`: only the first run gives the reason. `counting`: every run is a new revision.
-  once?: boolean; counting?: boolean; isLit?: boolean; noInfo?: boolean; looks?: number; flaps?: boolean; started?: boolean; unplaced?: boolean; settings?: number; noHeld?: boolean; hasFailed?: boolean; noNotices?: boolean; labels?: string[];
+  once?: boolean; counting?: boolean; isLit?: boolean; noInfo?: boolean; looks?: number; flaps?: boolean; started?: boolean; unplaced?: boolean; settings?: number; noHeld?: boolean; hasFailed?: boolean; noNotices?: boolean; labels?: string[]; refuses?: boolean;
 };
 type Run = { argv: string[]; stdin?: string };
 
@@ -73,12 +73,12 @@ function answerOf(argv: string[], facts: Facts) {
   };
 }
 
-type Seen = { runs: Run[]; opened: number; closed: number; toasts: string[]; copies: string[] };
+type Seen = { runs: Run[]; opened: number; focused: number; closed: number; toasts: string[]; copies: string[] };
 
 // Stands for the engine and the fixed program beneath the mod.
 function world(on: any, { env = {} as Record<string, string>, platform = "linux", osascript = 0, copied = true, root = ROOT,
   transcript = TRANSCRIPT, facts = {} as Facts, hookEnv = {} as Record<string, string>, store = {} as Record<string, unknown> } = {}) {
-  const seen: Seen = { runs: [], opened: 0, closed: 0, toasts: [], copies: [] };
+  const seen: Seen = { runs: [], opened: 0, focused: 0, closed: 0, toasts: [], copies: [] };
   const clock = mock.clock(on);
   on("env.get", (_: unknown, e: { name: string }) => ({ value: env[e.name] }));
   on("ui.copy", (_: unknown, e: { text: string }) => {
@@ -94,8 +94,10 @@ function world(on: any, { env = {} as Record<string, string>, platform = "linux"
     return { value: { platform, transcriptPath: facts.transcript ?? transcript } };
   });
   on("session.end", (_: unknown, e: { sessionId: string }) => ({ sessionId: e.sessionId }));
-  on("ui.open", () => {
+  on("ui.open", (_: unknown, e: { focus?: boolean }) => {
     seen.opened++;
+    if (e.focus) seen.focused++;
+    if (facts.refuses) throw new Error("SECRET open");
     return { value: facts.unplaced ? { isPlaced: false, reason: "SECRET reason" } : { isPlaced: true } };
   });
   on("ui.close", () => {
@@ -1531,3 +1533,151 @@ for (const [bodyColumns, isUnder] of [[36, true], [52, true], [72, false]] as co
     await ui.unmount();
   });
 }
+
+// Claude Code moves the pane when the window gets wide or narrow, and the pane loses the keys with it.
+const seat = (placement: string, isFocused: boolean) => ({ ...PANE.props, placement, isFocused });
+
+test("a pane that had the keys asks for them again after it was moved, once", async ($, on) => {
+  const { seen, clock } = world(on);
+  await run($);
+  const ui = await mounted($, clock, seat("inline", true));
+  expect(seen.focused).toBe(1);
+
+  // To the side of the chat, the keys are gone in the drawing that moves it.
+  await ui.redraw(seat("dock", false));
+  await clock.advance(200);
+  expect(seen.focused).toBe(2);
+
+  await ui.redraw(seat("dock", false));
+  await clock.advance(200);
+  expect(seen.focused).toBe(2);
+
+  // Back under it, they go one drawing later.
+  await ui.redraw(seat("dock", true));
+  await ui.redraw(seat("inline", true));
+  await clock.advance(10);
+  await ui.redraw(seat("inline", false));
+  await clock.advance(200);
+  expect(seen.focused).toBe(3);
+  await ui.unmount();
+});
+
+test("a pane the person left, or that kept the keys, doesn't ask for them", async ($, on) => {
+  const { seen, clock } = world(on);
+  await run($);
+  const ui = await mounted($, clock, seat("inline", true));
+
+  await ui.redraw(seat("dock", true));
+  await clock.advance(200);
+  await ui.redraw(seat("dock", false));
+  await clock.advance(200);
+  await ui.redraw(seat("inline", false));
+  await clock.advance(200);
+
+  expect(seen.focused).toBe(1);
+  await ui.unmount();
+});
+
+test("a pane closed right after it was moved stays closed", async ($, on) => {
+  const { seen, clock } = world(on);
+  await run($);
+  const ui = await mounted($, clock, seat("inline", true));
+
+  await ui.redraw(seat("dock", false));
+  await ui.press({ key: "close" });
+  await clock.advance(200);
+
+  expect(seen.opened).toBe(1);
+  await ui.unmount();
+});
+
+test("a pane moved there and back within a moment still gets its keys, once", async ($, on) => {
+  const { seen, clock } = world(on);
+  await run($);
+  const ui = await mounted($, clock, seat("inline", true));
+
+  await ui.redraw(seat("dock", false));
+  await clock.advance(95);
+  await ui.redraw(seat("inline", true));
+  await clock.advance(7);
+  await ui.redraw(seat("inline", false));
+  await clock.advance(300);
+
+  expect(seen.focused).toBe(2);
+  await ui.unmount();
+});
+
+// The test kit cannot raise ui.key, so this calls the hooks one register() gives.
+for (const [name, key, asked] of [["Escape", "escape", 0], ["another key", "down", 1]] as const) {
+  test(`${name} right after the pane was moved: the keys are asked for ${asked} times`, async () => {
+    let press: any;
+    let draw: any;
+    register(((event: string, _: any, hook: any) => {
+      if (event === "ui.key") press = hook;
+      if (event === "ui.render") draw = hook;
+    }) as any, {} as any);
+    let later: Array<() => unknown> = [];
+    let opened = 0;
+    const $ = {
+      clock: { after: (_: number, fn: () => unknown) => {
+        later = [...later, fn];
+        return { cancel: () => void (later = later.filter(f => f !== fn)) };
+      } },
+      ui: { resolve: () => ({}), open: async () => ({ isPlaced: Boolean(++opened) }) },
+      // The place is noted before anything is read, so the drawing may end here.
+      state: { get: async () => { throw new Error("no state"); } },
+    };
+    const drawn = (placement: string, isFocused: boolean) =>
+      draw($, { surface: "terminal", props: seat(placement, isFocused) }).catch(() => {});
+
+    await drawn("dock", true);
+    await drawn("inline", true);
+    await press($, { key }, async () => ({}));
+    await drawn("inline", false);
+    for (const fn of later) await fn();
+
+    expect(opened).toBe(asked);
+  });
+}
+
+test("a refused request for the keys breaks nothing", async ($, on) => {
+  const facts: Facts = {};
+  const { seen, clock } = world(on, { facts });
+  await run($);
+  const ui = await mounted($, clock, seat("inline", true));
+
+  facts.refuses = true;
+  await ui.redraw(seat("dock", false));
+  await clock.advance(200);
+
+  expect(seen.focused).toBe(2);
+  expect(await texts(ui)).toContain(FACTS);
+  await ui.unmount();
+});
+
+test("the pane on another screen is no move of the one in the terminal", async ($, on) => {
+  const { seen, clock } = world(on);
+  await run($);
+  const ui = await mounted($, clock, seat("inline", true));
+  const desktop = await mounted($, clock, { surface: "desktop", ...seat("dock", false) });
+  await clock.advance(200);
+
+  expect(seen.focused).toBe(1);
+  await desktop.unmount();
+  await ui.unmount();
+});
+
+test("a pane opened again starts without the place of the last one", async ($, on) => {
+  const { seen, clock } = world(on);
+  await run($);
+  const first = await mounted($, clock, seat("inline", true));
+  await first.press({ key: "close" });
+  await first.unmount();
+
+  await run($);
+  const ui = await mounted($, clock, seat("dock", false));
+  await clock.advance(200);
+
+  expect(seen.focused).toBe(2);
+  await ui.unmount();
+});

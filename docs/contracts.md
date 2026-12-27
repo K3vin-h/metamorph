@@ -1070,6 +1070,8 @@ buildSnapshot(file, projects, { ..., live, held, have }) -> Snapshot | { revisio
   forgets the wish; a late answer is thrown away, and so is a key pressed before.
 - **After closing** nothing is read until `/metamorph` opens the pane again: a wish that was waiting starts no read and no timer, and a last drawing of
   the closing pane asks for nothing. Another plugin's hook can refuse a close: a control pressed in the pane that is still there reads again.
+- **When Claude Code moves the pane** beside or under the chat, because the window got wide or narrow, the pane loses the keyboard. If it had it, it asks
+  for it again, once. If the person had left the pane, it doesn't ask.
 - **After a change of session** (`/clear`, `/resume`): before each read the pane asks for the log's path. When it is not the path of the wish, or of the
   last read, the `Held` and every kept answer are dropped and the drawing is cleared. The drawing that follows asks for all agents of the new session, at
   the size of Agents, so it is read once.
