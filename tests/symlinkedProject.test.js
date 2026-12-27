@@ -6,7 +6,6 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
 const path = require("path");
-const improver = require("../dist/improve/improver.js");
 const { writeWithBackup } = require("../dist/rollback/writer.js");
 const { rollbackFile, rollbackList, rollbackRun } = require("../dist/rollback/rollback.js");
 const { resolveProjectRoot, isReadDenied, checkReadPermission } = require("../dist/permissions.js");
@@ -77,25 +76,13 @@ const localKey = (fx) => path.join(`project-${sha(fx.real.project).slice(0, 12)}
 const v1Local = (fx) => v1Change(fx, fx.local, localKey(fx));
 const v1Global = (fx) => v1Change(fx, fx.global, "CLAUDE.md");
 
-// The record version 1's prepare step wrote for a skill, and the patch the model wrote for it.
 const SKILL = path.join("skills", "demo", "SKILL.md");
-async function prepareAndReview(fx) {
+async function writeSkill(fx) {
   const target = path.join(fx.claudeRoot, SKILL);
   put(target, BEFORE);
-  put(path.join(fx.pluginRoot, "data", "analysis.json"), JSON.stringify({
-    agents: [], feedback: [], totals: {}, sessionCount: 1,
-    skills: [{ id: "demo", kind: "skill", path: SKILL, absPath: target, host: "claude", flags: [], declaredTools: [], usedTools: [] }],
-  }));
-  const id = "run-1-b-demo";
-  put(path.join(fx.pluginRoot, "suggestions", `${id}.record.json`), JSON.stringify({
-    suggestionId: id, target: "demo", host: "claude", targetPath: fs.realpathSync(target),
-    baseHash: sha(BEFORE), createdAt: new Date().toISOString(), runId: "run-1-b",
-  }));
-  put(path.join(fx.pluginRoot, "data", `patch-${id}.json`), JSON.stringify({
-    suggestionId: id, target: "demo", rationale: "test", edits: [{ old: "body", new: "new body" }],
-  }));
-  const { diff } = await improver.reviewImprovement(fx.pluginRoot, fx.claudeRoot, id);
-  return { id, target, diff };
+  const res = await write(fx, target);
+  assert.equal(res.ok, true, res.error);
+  return target;
 }
 
 const LAYOUTS = [
@@ -122,10 +109,9 @@ for (const [name, layout] of LAYOUTS) {
     }
   }));
 
-  test(`${name}: a skill is reviewed, approved and rolled back`, () => sandbox(layout, async (fx) => {
-    const { id, target } = await prepareAndReview(fx);
-    await improver.approveImprovement(fx.pluginRoot, fx.claudeRoot, id);
-    assert.equal(read(target), "# Notes\n\nnew body\n");
+  test(`${name}: a skill is written and rolled back`, () => sandbox(layout, async (fx) => {
+    const target = await writeSkill(fx);
+    assert.equal(read(target), AFTER);
     const res = await rollbackFile(fx.pluginRoot, target);
     assert.equal(res.ok, true, res.error);
     assert.equal(read(target), BEFORE);
@@ -194,11 +180,9 @@ test("a backup written before the home became a link still rolls back by short n
     await restoresByShortName(fx, AGENT, agent);
   }));
 
-test("linked home: the review diff and rollback list show the short name", () =>
+test("linked home: rollback list shows the short name", () =>
   sandbox({ linkHome: true }, async (fx) => {
-    const { id, diff } = await prepareAndReview(fx);
-    assert.match(diff, /^\+\+\+ b\/skills\/demo\/SKILL\.md$/m);
-    await improver.approveImprovement(fx.pluginRoot, fx.claudeRoot, id);
+    await writeSkill(fx);
     assert.match(rollbackList(fx.pluginRoot), /^ {2}skills\/demo\/SKILL\.md$/m);
   }));
 
@@ -258,30 +242,16 @@ test("a project folder that does not exist is refused", () => sandbox({ linkProj
   await refused(fx, target);
 }));
 
-// Version 1's prepare step is gone, so the link that can move between review and approve is the home's.
-test("home link repointed after review: approve is refused, neither home changes", () =>
-  sandbox({ linkHome: true }, async (fx) => {
-    const { id, target } = await prepareAndReview(fx);
-    const other = path.join(fx.real.outside, ".claude", SKILL);
-    put(other, BEFORE);
-    fs.unlinkSync(fx.home);
-    fs.symlinkSync(fx.real.outside, fx.home);
-    await assert.rejects(() => improver.approveImprovement(fx.pluginRoot, fx.claudeRoot, id), /does not match/);
-    assert.equal(read(other), BEFORE);
-    assert.equal(read(path.join(fx.real.home, path.relative(fx.home, target))), BEFORE);
-  }));
-
 for (const swapped of ["file", "folder"]) {
-  test(`linked home: ${swapped} swapped for an outside link refuses approve and rollback`, () =>
+  test(`linked home: ${swapped} swapped for an outside link refuses a write and rollback`, () =>
     sandbox({ linkHome: true }, async (fx) => {
-      const { id, target } = await prepareAndReview(fx);
-      assert.equal((await write(fx, target)).ok, true);
+      const target = await writeSkill(fx);
       const victim = path.join(fx.real.outside, "SKILL.md");
       put(victim, AFTER);
       const link = swapped === "file" ? target : path.dirname(target);
       fs.rmSync(link, { recursive: true });
       fs.symlinkSync(swapped === "file" ? victim : fx.real.outside, link);
-      await assert.rejects(() => improver.approveImprovement(fx.pluginRoot, fx.claudeRoot, id));
+      assert.equal((await write(fx, target)).ok, false);
       assert.equal((await rollbackFile(fx.pluginRoot, target)).ok, false);
       assert.match(await rollbackRun(fx.pluginRoot, "run-1-a"), /FAIL|SKIP/);
       assert.equal(read(victim), AFTER);

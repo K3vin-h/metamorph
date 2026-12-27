@@ -16,6 +16,7 @@ const GONE = [
   "dist/capture/historyParser.js", "dist/capture/incrementalCache.js", "dist/capture/mistakeParser.js",
   "dist/capture/sessionCounter.js", "dist/capture/transcriptLine.js", "dist/capture/transcriptParser.js",
   "dist/improve/actionableTargets.js", "dist/improve/flagsShort.js", "dist/improve/improveCli.js",
+  "dist/improve/improver.js",
   "docs/scoring-model.md",
 ];
 
@@ -24,10 +25,10 @@ const GONE_NAMES = [
   /\/metamorph-(?:config|feedback|improve|report|rollback|setup)(?![\w-])/,
   /\b(?:scorer|analyzer|mistakeAggregator|mistakeCompact|reportMd|targetTable|historyParser|incrementalCache)\b/,
   /\b(?:mistakeParser|sessionCounter|transcriptLine|transcriptParser|mistakeFeedback|actionableTargets)\b/,
-  /\b(?:flagsShort|improveCli|setupCodex|setupCursor|symlinkPlugin|skillPath)\b/,
+  /\b(?:flagsShort|improveCli|setupCodex|setupCursor|symlinkPlugin|skillPath|improver)\b/,
   /\b(?:style|feedback|sessionId|sessionStart|sessionEnd)\.js\b|dist\/privacy\.js/,
   /dist\/(?:score|analyze|report|setup|hooks)\//,
-  /\b(?:session-(?:start|end)|feedback-(?:add|list|clear)|prepare-improve|improve-(?:stats|targets|status))\b/,
+  /\b(?:session-(?:start|end)|feedback-(?:add|list|clear)|prepare-improve|improve-(?:stats|targets|status|list|review|approve|reject))\b/,
   /\b(?:report-(?:refresh|print)|setup-(?:cursor|codex))\b/,
   /metamorph-diff|codex-skills|cursor-hooks|scoring-model/,
 ];

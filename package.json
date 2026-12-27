@@ -1,6 +1,6 @@
 {
   "name": "metamorph",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "description": "See where your Claude Code agents spent their time and tokens, and what failed",
   "main": "dist/index.js",
   "engines": {

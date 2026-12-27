@@ -5,7 +5,7 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const { spawnSync } = require("child_process");
-const { mergeWithDefaults, loadConfig, setConfigValue, assertValidPayload, DEFAULTS } = require("../dist/config.js");
+const { mergeWithDefaults, loadConfig, setConfigValue, assertValidPayload, readConfigForUpdate, DEFAULTS } = require("../dist/config.js");
 const { mkTemp, rmTemp } = require("./_setup.js");
 
 test("mergeWithDefaults returns defaults for non-object input", () => {
@@ -182,6 +182,28 @@ for (const [label, content, message] of [
     });
   });
 }
+
+// An undo reads the settings with this: a broken file must not swap the user's rules for the defaults.
+for (const [label, content] of [
+  ["a trailing comma", '{"write":{"targets":{"skills":false}},}'],
+  ["a wrong type", '{"write":{"targets":{"skills":"false"}}}'],
+]) {
+  test(`readConfigForUpdate refuses a config.jsonc with ${label}`, () => {
+    withCustomConfig((root, file) => {
+      fs.writeFileSync(file, content, "utf8");
+      assert.throws(() => readConfigForUpdate(root, root, false), /config\.jsonc.*fix the file and try again/);
+    });
+  });
+}
+
+test("readConfigForUpdate reads a linked config.jsonc when nothing is being saved", { skip: process.platform === "win32" }, () => {
+  withCustomConfig((root, file) => {
+    fs.writeFileSync(file, '{"write":{"targets":{"skills":false}}}', "utf8");
+    fs.renameSync(file, `${file}.real`);
+    fs.symlinkSync(`${file}.real`, file);
+    assert.equal(readConfigForUpdate(root, root, false).write.targets.skills, false);
+  });
+});
 
 // A directory in place of the file is unreadable for every user, root included.
 test("setConfigValue refuses a config.jsonc that cannot be read", () => {
@@ -396,7 +418,7 @@ test("migration does not copy settings through a dangling config.jsonc link", ()
       fs.rmSync(target);
       fs.writeFileSync(path.join(plugin, "config.jsonc"), CUSTOM_LISTS, "utf8");
       fs.cpSync(path.join(__dirname, "..", "dist"), path.join(plugin, "dist"), { recursive: true });
-      const r = spawnSync(process.execPath, [path.join(plugin, "dist", "index.js"), "improve-list"], {
+      const r = spawnSync(process.execPath, [path.join(plugin, "dist", "index.js"), "rollback-list"], {
         env: { ...process.env, CLAUDE_PLUGIN_ROOT: plugin, CLAUDE_PLUGIN_DATA: data, HOME: data },
         encoding: "utf8",
       });

@@ -206,7 +206,7 @@ function runWithoutCwd(box, env, command) {
 
 test("a deleted working directory does not break the hooks or paths", (t) => {
   const box = sandbox(t);
-  for (const command of ["improve-list", "paths"]) {
+  for (const command of ["rollback-list", "paths"]) {
     const result = runWithoutCwd(box, { CLAUDE_PLUGIN_ROOT: box.plugin, CLAUDE_PLUGIN_DATA: box.data }, command);
     assert.equal(result.status, 0, result.stderr);
     assert.doesNotMatch(result.stderr, /uv_cwd/);
@@ -500,7 +500,7 @@ test("a link in the project to the plugin, as plugin root or data folder, leaves
 });
 
 
-const READ_COMMANDS = ["paths", "rollback-list", "improve-list", "trace"];
+const READ_COMMANDS = ["paths", "rollback-list", "trace"];
 const NO_SETTINGS = /^metamorph: no config\.jsonc in "[^\n]*" \(CLAUDE_PLUGIN_DATA\)[^\n]*defaults apply$/m;
 
 test("a named data folder without settings is said on stderr by the commands that only read", (t) => {

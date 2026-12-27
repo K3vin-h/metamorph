@@ -6,12 +6,10 @@ const assert = require("node:assert");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
-const { spawnSync } = require("child_process");
 const { mkTemp, rmTemp, mkPluginRoot, CLAUDEMD_CFG } = require("./_setup.js");
 const { writeWithBackup, readManifest } = require("../dist/rollback/writer.js");
 const { rollbackFile, rollbackList, rollbackRun } = require("../dist/rollback/rollback.js");
 
-const ENTRY = path.join(__dirname, "..", "dist", "index.js");
 const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
 const doc = (body) => `---\nname: rev\ndescription: d\n---\n${body}\n`;
 // CRLF and non-ASCII: a restore must give these bytes back exactly
@@ -164,49 +162,16 @@ test("a new write may not reach ~/.claude while the config folder is elsewhere",
   assert.equal(fs.readFileSync(mine, "utf8"), doc("mine v0"));
 }));
 
-// What a v1 prepare left: analysis.json, a record and the model's patch.
-function pending(box, targetId, target, profile) {
-  const id = `run-1-2-${targetId}`;
-  write(path.join(box.pluginRoot, "data", "analysis.json"),
-    JSON.stringify({ agents: profile ? [profile] : [], skills: [], feedback: [] }));
-  write(path.join(box.pluginRoot, "suggestions", `${id}.record.json`), JSON.stringify({
-    suggestionId: id, target: targetId, targetPath: target, baseHash: sha(fs.readFileSync(target)),
-  }));
-  write(path.join(box.pluginRoot, "data", `patch-${id}.json`), JSON.stringify({
-    suggestionId: id, target: targetId, rationale: "r", edits: [{ old: "v0", new: "v1" }],
-  }));
-  return id;
-}
-
-function cli(box, args) {
-  return spawnSync(process.execPath, [ENTRY, ...args], {
-    env: { ...process.env, HOME: box.home, CLAUDE_PLUGIN_ROOT: box.pluginRoot, CLAUDE_PLUGIN_DATA: box.pluginRoot },
-    encoding: "utf8",
-    timeout: 20000,
-  });
-}
-
-test("a v1 suggestion for an agent is reviewed and approved while the config folder is elsewhere", () => sandbox(async (box) => {
+test("a v1 file is written under ~/.claude while the config folder is elsewhere", () => sandbox(async (box) => {
   const rel = "agents/rev.md";
   const target = write(path.join(box.oldRoot, rel), doc("v0"));
   const twin = write(path.join(box.newRoot, rel), doc("v0"));
-  const id = pending(box, "rev", target, { id: "rev", path: rel, absPath: target });
   box.move(true);
-  const review = cli(box, ["improve-review", id]);
-  assert.equal(review.status, 0, review.stderr);
-  assert.match(review.stdout, /^\+v1$/m);
-  assert.ok(review.stdout.includes(`# target: ${target}\n`), review.stdout);
-  const approve = cli(box, ["improve-approve", id]);
-  assert.equal(approve.status, 0, approve.stderr);
+  const res = await writeWithBackup(target, doc("v1"), "r", CLAUDEMD_CFG, box.pluginRoot, { v1Root: true });
+  assert.ok(res.ok, res.error);
   assert.equal(fs.readFileSync(target, "utf8"), doc("v1"));
   assert.equal(fs.readFileSync(twin, "utf8"), doc("v0"));
   assert.deepEqual(Object.keys(readManifest(box.pluginRoot).entries), [rel]);
-}));
-
-test("a failing improve-review says why", () => sandbox(async (box) => {
-  const res = cli(box, ["improve-review", "run-1-2-gone"]);
-  assert.equal(res.status, 1);
-  assert.match(res.stderr, /Suggestion record missing or unreadable/);
 }));
 
 test("a file that became a link is not restored through it", () => sandbox(async (box) => {

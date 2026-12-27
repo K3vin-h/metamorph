@@ -4,11 +4,9 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
 const path = require("path");
-const crypto = require("crypto");
 const { frontmatterRefusal } = require("../dist/frontmatterGuard.js");
 const { writeWithBackup } = require("../dist/rollback/writer.js");
 const { rollbackFile } = require("../dist/rollback/rollback.js");
-const improver = require("../dist/improve/improver.js");
 const { DEFAULTS } = require("../dist/config.js");
 const { rmTemp, setupAgent, seedV1, mkPluginRoot } = require("./_setup.js");
 
@@ -132,25 +130,6 @@ test("the writer refuses the change and leaves the file, also for a new file", a
         const fresh = path.join(path.dirname(target), "new.md");
         assert.match((await writeWithBackup(fresh, BASE, "r", DEFAULTS, pluginRoot)).error, NEVER);
         assert.ok(!fs.existsSync(fresh));
-    });
-});
-
-test("review says so too, so nothing refused can be approved", async () => {
-    await withAgent(BASE, async ({ target }, pluginRoot) => {
-        const id = "run-1-2-a";
-        const sha = crypto.createHash("sha256").update(BASE).digest("hex");
-        const put = (rel, data) => {
-            const file = path.join(pluginRoot, rel);
-            fs.mkdirSync(path.dirname(file), { recursive: true });
-            fs.writeFileSync(file, JSON.stringify(data));
-        };
-        put("data/analysis.json", { agents: [{ id: "a", path: "agents/a.md", absPath: target }], skills: [], feedback: [] });
-        put(`suggestions/${id}.record.json`, { suggestionId: id, target: "a", targetPath: target, baseHash: sha });
-        put(`data/patch-${id}.json`, { suggestionId: id, target: "a", rationale: "r", edits: [{ old: "Read, Grep", new: "Read, Bash" }] });
-        const claudeRoot = path.dirname(path.dirname(target));
-        await assert.rejects(() => improver.reviewImprovement(pluginRoot, claudeRoot, id), NEVER);
-        await assert.rejects(() => improver.approveImprovement(pluginRoot, claudeRoot, id), NEVER);
-        assert.equal(fs.readFileSync(target, "utf8"), BASE);
     });
 });
 

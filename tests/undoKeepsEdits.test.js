@@ -649,9 +649,9 @@ test("write: a backup checksum of the wrong type does not set the history aside"
   assert.equal(Object.keys(home.entries()).length, 2);
 });
 
-test("improve-approve says why it failed", (t) => {
+test("rollback-file says why it failed", (t) => {
   const home = setup(t);
-  const r = home.run("improve-approve", "nosuchid");
+  const r = home.run("rollback-file", "nosuchid");
   assert.equal(r.status, 1);
   assert.notEqual(r.stderr.trim(), "", r.stdout);
 });

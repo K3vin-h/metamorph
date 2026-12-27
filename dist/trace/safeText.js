@@ -108,7 +108,7 @@ const output = (tree) => JSON.stringify(plain(tree, 0, new Set()));
 
 // Terminal escape sequences, whole: OSC and the other string types, CSI, and the short forms.
 const SEQUENCE = /(?:\x1b\]|\x9d)[^\x07\x1b\x9c\n]*(?:\x07|\x1b\\|\x9c)?|(?:\x1b[P_^X]|[\x90\x98\x9e\x9f])[^\x1b\x9c\n]*(?:\x1b\\|\x9c)?|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]/g;
-// Everything that can hide or reorder text (the class in improve/improver.js), but for newline and tab.
+// Everything that can hide or reorder text (control, format, line and paragraph separators and more), but for newline and tab.
 const INVISIBLE = /(?![\n\t])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Variation_Selector}\p{Default_Ignorable_Code_Point}]/gu;
 
 // A copy in other letter case or wrapped at another place reads the same.

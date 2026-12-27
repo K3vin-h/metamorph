@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented here, following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.1.0]
+
+### Removed
+
+- `improve-list`, `improve-review`, `improve-approve` and `improve-reject`. They only finished suggestions that version 1 left. If you still have one to apply, do it with 2.0.1 before you update.
+- `suggestionsDir` in the output of `paths`.
+
+Nothing is deleted from your data folder. metamorph no longer reads `data/analysis.json`, `data/patch-*.json` and `suggestions/`; you can delete them by hand. Undo works as before.
+
 ## [2.0.1]
 
 ### Fixed
