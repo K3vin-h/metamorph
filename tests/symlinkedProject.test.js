@@ -327,6 +327,50 @@ test("a bare CLAUDE.md deny rule still means the global file only", () => sandbo
   assert.match((await rollbackFile(fx.pluginRoot, fx.global)).error, /deny-glob/);
 }));
 
+// One CLAUDE.md that is both the global and the project's file, through a link: a rule for either name covers it
+const link = (from, to) => { fs.mkdirSync(path.dirname(from), { recursive: true }); fs.symlinkSync(to, from); };
+const SHARED = [
+  ["~/.claude is a link into the project", "local", (fx) => link(fx.claudeRoot, path.dirname(fx.local))],
+  ["the project's .claude is a link to ~/.claude", "global", (fx) => link(path.dirname(fx.local), fx.claudeRoot)],
+  ["the global CLAUDE.md is a link to the project's", "local", (fx) => link(fx.global, fx.local)],
+  ["the project's CLAUDE.md is a link to the global one", "global", (fx) => link(fx.local, fx.global)],
+];
+for (const [name, owner, join] of SHARED) {
+  for (const deny of [["CLAUDE.md"], [".claude/CLAUDE.md"], []]) {
+    test(`${name}: undo with deny [${deny}]`, () => sandbox({}, async (fx) => {
+      (owner === "local" ? v1Local : v1Global)(fx);
+      join(fx);
+      saveDeny(fx, deny);
+      const restore = await rollbackFile(fx.pluginRoot, fx[owner]);
+      assert.equal(restore.ok, deny.length === 0);
+      if (deny.length) assert.match(restore.error, /deny-glob/);
+      assert.equal(read(fx[owner]), deny.length ? AFTER : BEFORE);
+    }));
+  }
+}
+
+test("home used as the project: a rule for the project's name covers the global file", () => sandbox({}, async (fx) => {
+  process.env.CLAUDE_PROJECT_DIR = fx.home;
+  v1Global(fx);
+  saveDeny(fx, [".claude/CLAUDE.md"]);
+  assert.match((await rollbackFile(fx.pluginRoot, fx.global)).error, /deny-glob/);
+  assert.equal(read(fx.global), AFTER);
+}));
+
+test("with CLAUDE_CONFIG_DIR set, a CLAUDE.md rule covers the project file that ~/.claude/CLAUDE.md links to", () => sandbox({}, async (fx) => {
+  const before = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = path.join(fx.base, "config");
+  try {
+    v1Local(fx);
+    link(fx.global, fx.local);
+    saveDeny(fx, ["CLAUDE.md"]);
+    assert.match(String((await rollbackFile(fx.pluginRoot, fx.local)).error), /deny-glob/);
+    assert.equal(read(fx.local), AFTER);
+  } finally {
+    if (before === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = before;
+  }
+}));
+
 test("an agent file linked to another agent file stays editable", () => sandbox({ linkHome: true }, async (fx) => {
   const dest = path.join(fx.claudeRoot, "agents", "demo.md");
   put(dest, BEFORE);
