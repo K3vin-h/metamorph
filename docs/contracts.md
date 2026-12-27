@@ -1240,6 +1240,7 @@ than is known:** what may still change says `yet` or `so far`, and what is unkno
 
 `amount` for all totals. In numbers, row ends and sentences, "failed" counts failed tool calls. An API error has no tool: it is no call, and is named on its own (`1 API error`,
 in the numbers only when above 0). A row or box with either is `bad`, and the filter `only: "failed"` of Steps keeps both.
+The labels of numbers below are for more than one: a 1 takes the singular (`1 tool call`, `1 reply`, `1 request`).
 
 | State | Title and sentence | Numbers | Rows (key; text; end; opens) |
 |---|---|---|---|
