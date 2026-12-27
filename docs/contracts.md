@@ -1512,6 +1512,13 @@ line below was tried on the code with made-up values.
 - A string that reads as a key inside a lookup call (`get("app.name")`, `getSecret("prod/db/main")`) and a file name in
   `open()`.
 
+**A file that only your own deny rule covers is missed in a shell command:**
+
+- A name with parentheses that is not quoted (a line of a heredoc or a patch), is escaped or partly quoted inside nested
+  quotes or after an unpaired apostrophe, or has more text after it in the same word
+  (`f=@app/(auth)/page.tsx;type=text/plain`).
+- A name below a folder with `[` in it that is given to `cd`, `pushd` or `-C` (`cd 'app/[id]' && cat page.tsx`).
+
 **Hidden where it is marked, shown elsewhere:**
 
 - Pieces of 7 characters or fewer, one or two words of a passphrase, a piece from the middle of a password made of words

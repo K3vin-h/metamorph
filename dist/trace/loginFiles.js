@@ -34,7 +34,7 @@ const LOGIN_GLOBS = [
 // "feat/kubeconfig"; a sealed or external secret, a workflow and a translation hold no secret value.
 const LOGIN_HINT = new RegExp(["\\.docker|npmrc|yarnrc|pnpm\\/|bunfig|auth\\.(?:json|toml)|pypirc|\\.m2\\/|settings-security|nuget|talos|\\/helm\\/|\\.helm|rancher|k0s",
     "\\.kube|\\.minikube|\\.k3d|lib\\/kubelet\\/|kubernetes\\/[^/]*\\.conf|(?:kubelet|rclone)\\.conf|(?:bootstrap-|\\.)kubeconfig|kubeconfig[^/]*\\.",
-    "(?<!(?:^|[\\/ ])(?:pkg|internal|cmd|src|lib|docs|tests?|feat|feature|fix|hotfix|bugfix|chore|refactor)\\/)kubeconfig$",
+    "(?<!(?:^|[\\/ :=])(?:pkg|internal|cmd|src|lib|docs|tests?|feat|feature|fix|hotfix|bugfix|chore|refactor)\\/)kubeconfig$",
     "(?<!(?:sealed|external)[-_.]?|(?:workflows|locales?|i18n)\\/(?:[\\w-]{1,20}\\/)?[\\w-]{0,40})secret\\."].join("|"), "i");
 
 // What a shell glob is tried against: names, names only for a glob that starts with a letter, and whole path ends.
