@@ -10,7 +10,7 @@
       "name": "metamorph",
       "source": "./",
       "description": "Shows what your Claude Code agents did, as facts only: a pane in Claude Code and a page in your browser.",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "author": {
         "name": "Kevin Huang",
         "email": "yyc.kevinh@gmail.com"

@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here, following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.1]
+
+### Fixed
+
+- Undo no longer restores a `CLAUDE.md` that a `write.deny` rule covers when a link makes the global and the project's `CLAUDE.md` the same file, for example when `~/.claude` is a link into the project. A rule for either name now counts, also when the home folder itself is the project.
+
 ## [2.0.0]
 
 Version 2. Its one feature so far is the session trace, and it keeps enough of version 1 to restore or finish what it left behind. The SessionStart and SessionEnd hooks of version 1 are gone; the pane only notices when a session ends, to show the next one. The only slash command is `/metamorph`, from the plugin module (`hooks/register.tsx`).

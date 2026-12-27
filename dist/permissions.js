@@ -341,14 +341,17 @@ function checkWritePermission(resolvedPath, config, claudeRoot, projectRoot = re
         return { allowed: false, reason: "path-traversal" };
     }
     const rel = path.relative(claudeRoot, resolvedPath);
-    const oldClaudeMd = restore && [path.join(claudeRoot, "CLAUDE.md"), ...(projectRoot ? [localClaudeMdPath(projectRoot)] : [])]
-        .some((p) => path.resolve(p) === path.resolve(resolvedPath));
-    if (oldClaudeMd) {
-        // Deny rules also name the project's file by its path in the project; it is usually outside ~/.claude
-        const isLocal = projectRoot && path.resolve(resolvedPath) === path.resolve(localClaudeMdPath(projectRoot))
-            && path.resolve(resolvedPath) !== path.join(claudeRoot, "CLAUDE.md");
-        if (config.write.deny.some((denyGlob) => (!rel.startsWith("..") && matchGlob(denyGlob, rel))
-            || (isLocal && matchGlob(denyGlob, ".claude/CLAUDE.md")))) {
+    const oldClaudeMds = [[path.join(claudeRoot, "CLAUDE.md"), "CLAUDE.md"],
+        ...(projectRoot ? [[localClaudeMdPath(projectRoot), ".claude/CLAUDE.md"]] : [])];
+    if (restore && oldClaudeMds.some(([p]) => path.resolve(p) === path.resolve(resolvedPath))) {
+        // A link can make both the same file, so a deny rule for either name counts. claudeRoot may be
+        // CLAUDE_CONFIG_DIR, so ~/.claude is asked too
+        const names = [...oldClaudeMds, [path.join(os.homedir(), ".claude", "CLAUDE.md"), "CLAUDE.md"]]
+            .filter(([p]) => [path.resolve(p), realParent(p)].includes(path.resolve(resolvedPath)) || sameAs(p, resolvedPath))
+            .map(([, name]) => name);
+        if (!rel.startsWith(".."))
+            names.push(rel);
+        if (config.write.deny.some((denyGlob) => names.some((name) => matchGlob(denyGlob, name)))) {
             return { allowed: false, reason: "deny-glob" };
         }
         return { allowed: true, reason: "ok" };
