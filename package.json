@@ -17,6 +17,7 @@
   "files": [
     "dist",
     "docs",
+    "!docs/images",
     "hooks",
     "!hooks/*.test.tsx",
     "types",

@@ -2,7 +2,20 @@
 
 See where your Claude Code agents spent their time and tokens, and what failed.
 
-Version 2.0.0. It replaces version 1: read [what changed and what is gone](CHANGELOG.md#200) before you update.
+![The page: agents, one agent, the flame graph by time and by tokens, the timeline playing, and the steps](docs/images/demo.gif)
+
+*A made-up session, the one of `/metamorph demo`.*
+
+## New in version 2
+
+- **Four new views** of a session: agents, flame graph, timeline and steps.
+- **In Claude Code itself:** `/metamorph` opens a pane that follows the running session. The same views are on a web page and in a terminal.
+- **Facts only.** No prompt, reply, command, path or result is shown, and there is no setting that changes that.
+- **You decide what is read:** exclude projects, sessions or agents. Your Claude Code deny rules are followed.
+- **Made for long sessions** with many subagents: while the web page or the terminal follows one, logs of finished agents are not read again.
+- **Compare** two sessions side by side on the web page.
+
+It replaces version 1. Reports, scores, new suggestions, and Cursor and Codex support are gone: read [what changed](CHANGELOG.md#200) before you update.
 
 You need Node.js 18.2 or newer. There are no dependencies to install and nothing to build. macOS and Linux are supported; Windows is not. It reads Claude Code sessions only. The `/metamorph` pane needs Claude Code 2.1.337 or newer.
 
@@ -15,16 +28,29 @@ In Claude Code:
 /plugin install metamorph
 ```
 
-To update, also from version 1, run `/plugin marketplace update` and `/plugin update metamorph`, then restart Claude Code. Your settings and backups are kept.
+To update, also from version 1, run `/plugin marketplace update` and `/plugin update metamorph`, then restart Claude Code. Your settings and backups are kept. If an older 1.x build left them in its own version folder, [bring them over](docs/plugin-runtime.md#data-left-in-an-older-versions-folder) before you open `/metamorph`, or your deny rules will not apply.
 
 ## See what happened in a session
 
 metamorph shows one session, finished or running, in four views:
 
-- **Agents:** a chip with one block for each agent, sized by its work time. Open one to see its tools, context, files, skills, errors and checks.
-- **Flame graph:** where the time or the tokens went. Wider means more.
-- **Timeline:** what happened when, and what ran at the same time.
-- **Steps:** what one agent did, in order, in plain words.
+**Agents:** a chip with one block for each agent, sized by its work time. Open one to see its tools, context, files, skills, errors and checks.
+
+| All agents | One agent |
+|---|---|
+| ![Eight agents as blocks on a chip, with a list of their work times](docs/images/agents.png) | ![The agent "tester": tools, context, files, skills, errors and checks](docs/images/agent.png) |
+
+**Flame graph:** where the time or the tokens went. Wider means more.
+
+![The flame graph: all agents on top, then each agent, then model and tools](docs/images/flame.png)
+
+**Timeline:** what happened when, and what ran at the same time. **Play** runs through it.
+
+![The timeline: seven agents at work at once, a wait for you, and two failed calls](docs/images/timeline.png)
+
+**Steps:** what one agent did, in order, in plain words.
+
+![The steps of "tester", such as "Edited file 13" and "Ran the tests, failed"](docs/images/steps.png)
 
 When more than one agent edited the same file, a link under the list of agents shows which ones, as "file 12". Edits made by shell commands aren't seen.
 
