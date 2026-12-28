@@ -6,8 +6,8 @@ See where your Claude Code agents spent their time and tokens, and what failed.
 
 *A made-up session, the one of `/metamorph demo`.*
 
-- **Follows the running session** in a pane inside Claude Code, on a web page or in a terminal.
-- **Facts only:** no prompts, replies, commands, paths or results are shown. The names of your own agents and skills are, unless you turn them off.
+- **Follows the running session** in a pane inside Claude Code, on a web page or in a separate terminal (press `n` in the pane).
+- **Facts only:** no prompts, replies, command lines, paths or results are shown, at most a program name such as `git`. The names of your own agents and skills are shown unless you turn them off.
 - **Local:** no telemetry, no network calls of its own, no model calls, nothing to build.
 - **You decide what is read:** exclude projects, sessions or agents. Your Claude Code deny rules are followed.
 
@@ -28,12 +28,12 @@ To update, run `/plugin marketplace update` and `/plugin update metamorph`, then
 
 Type `/metamorph` in Claude Code to open the running session, or `/metamorph demo` for a made-up one.
 
-For the web page, run `trace` from a clone:
+For the web page, run `trace` from a clone. The `export` line makes it use your saved settings and deny rules. `ls` lists your newest sessions: the ID is the file name without `.jsonl`.
 
 ```bash
 git clone https://github.com/K3vin-h/metamorph.git && cd metamorph
-export CLAUDE_PLUGIN_DATA=~/.claude/plugins/data/metamorph-metamorph   # your saved settings and deny rules
-ls -t ~/.claude/projects/*/*.jsonl | head -5                           # newest sessions; the file name is the ID
+export CLAUDE_PLUGIN_DATA=~/.claude/plugins/data/metamorph-metamorph
+ls -t ~/.claude/projects/*/*.jsonl | head -5
 node dist/index.js trace <session-id>
 ```
 
@@ -63,7 +63,7 @@ Give two session IDs to **compare** them side by side.
 
 ## Settings
 
-Settings are in `config.jsonc` in the data folder. To hide projects, sessions or agents, list them under `trace.exclude`. To turn names off, set `trace.names` to `false`. All settings and commands: [configuration](docs/configuration.md).
+Settings are in `~/.claude/plugins/data/metamorph-metamorph/config.jsonc`; create the file if it isn't there. To hide projects, sessions or agents, list them under `trace.exclude`. To turn names off, set `trace.names` to `false`. The rest: [configuration](docs/configuration.md).
 
 ## Documentation
 
