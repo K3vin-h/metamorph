@@ -2,7 +2,11 @@
 
 All notable changes to this project are documented here, following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [2.1.2]
+
+### Changed
+
+- A shorter README about the current version only. The undo steps moved to `docs/configuration.md`.
 
 ### Fixed
 
