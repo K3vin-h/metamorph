@@ -132,6 +132,7 @@ These are deliberate or accepted gaps. Do not rely on metamorph beyond them.
 - A forged backup record with a correct checksum is believed.
 - A hidden agent still shows as a number, as the step in its parent that started it, and as the parent's wait ([privacy-model.md](privacy-model.md#hidden-agents)).
 - The info file of an excluded agent (`agent-<id>.meta.json`) is read for its type and place; a `Read` rule on it stops that ([privacy-model.md](privacy-model.md#hidden-agents)).
+- The journal of a workflow run (`journal.jsonl`) also holds what hidden agents answered, and is read for which agents ended; a `Read` rule on it stops that.
 - A log that only a project's own rule denies is read to its end for the session's folders, which is where that rule is found.
 - `hook-errors.log` rotation is best-effort; concurrent runs can interleave or lose a trim.
 - The trace shows numbers and times as they are, so a log written to hide something in its token counts or times could do so.

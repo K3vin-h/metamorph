@@ -38,6 +38,10 @@ Sections: 1 snapshot, 2 time, 3 commands, 4 names, 5 flame.js, 6 layout.js and p
 agent is an ordinary agent with main as parent, unless its log or info file says otherwise. Other folders inside `subagents` are not
 read; a notice says so when one holds a log. Links and irregular files are skipped and counted.
 
+**The journal of a run.** `<session>/subagents/workflows/<run>/journal.jsonl` is read once per build when the run has an agent log, only to learn which agents ended (2, "Status").
+Its rows hold what the agents answered: only their `type` and `agentId` are used, and nothing else of them is kept, shown or put in an error. A journal that is missing, a link, not a
+regular file, over 10 MB or that the rules don't allow says nothing, and so does a damaged row; with more than 1,000 damaged rows the whole journal says nothing. None of these gives a notice.
+
 ```js
 // dist/trace/facts.js
 buildSnapshot(mainFile, projectsRoot, options = {}) -> Promise<Snapshot>   // rejects only with FactsError
@@ -62,7 +66,7 @@ asking again. Rules of a project are known only after it, so a log that only suc
 **Which sessions are excluded.** Every folder of the session is asked about, in the build and in `stillAllowed`, and an unknown first folder (`undefined`, also when there is none at all) counts as one.
 The ID is asked about under every name of the log (below).
 
-**Every name.** A log or info file is opened only when the rules allow these names (`mayOpenByEveryName` in `findSession.js`): its real path; the path as named below the
+**Every name.** A log, info file or journal is opened only when the rules allow these names (`mayOpenByEveryName` in `findSession.js`): its real path; the path as named below the
 config folder, which is `projectsRoot` as written and may lie behind a link; every name that a link directly in `projects/`, or directly in a folder there (linked folders too), gives it or its
 session's main log; and the path it was given by, to `findSession`, for it or for its session's main log. A link to `projects/` or to a folder above it names what it leads to but is not listed. Not looked for: deeper
 links, names below a link to `projects/` or above it, links outside `projects/`, and hard links. The links are not looked at when no session ID is excluded, no deny or ask rule about reading is in force and every rule
@@ -351,8 +355,10 @@ sweep gives it becomes "waiting for agents" with `tool` and `n` null.
 ### Status
 
 Recent: the log changed less than `RUNNING_MS` ago. The meta file's `stoppedByUser` and `finished` count only when the agent has no moment later than
-2 seconds after the meta file's change time. Then: stopped, finished. Then, when the call that started the agent has a result and the agent has
-no moment more than 2 seconds after it: `finished` for `status` "completed", `unknown` for an error or a foreground result without a status; a
+2 seconds after the meta file's change time. Then: stopped, finished. Then `finished` for a workflow agent whose latest row in its run's journal is a
+`result`, when the agent has no moment later than 2 seconds after the journal's change time; a later row, such as `started` when a run is resumed,
+takes that back. Rows have no time of their own, and how a failed or skipped agent is recorded is not known, so nothing else is read
+from them. Then, when the call that started the agent has a result and the agent has no moment more than 2 seconds after it: `finished` for `status` "completed", `unknown` for an error or a foreground result without a status; a
 background launch says nothing. Else recent is `running`. main has no meta file. An agent that
 is started again keeps its number.
 
@@ -926,7 +932,7 @@ tried again.
 
 **`stillAllowed`** makes new limits and compares `policy`, a string made when the snapshot was built. It can be made without reading a log: whether the session is
 excluded and the main log may be opened; for each agent file found, shown or hidden, what `excludesAgent` and `mayOpenLog` say about that agent itself (what follows from its parent
-follows from these);
+follows from these); for each run with an agent log, whether its journal may be opened;
 `limits.contents`; `limits.notices`; `limits.names`; the sorted name list. It asks about the files, folders and types the snapshot knows: a new
 subagent log is a reason to rebuild, not a change of limits. A change of settings that changes none of these is "same".
 
@@ -940,7 +946,7 @@ subagent log is a reason to rebuild, not a change of limits. A change of setting
 with them. In every build each log's limits are asked first, as if it were opened. What is kept then stands in for the read only when the file has the same
 device, inode, size, change time and modification time, and is read the same way (main or not, recent or not, the same names). Not kept: a log that changed in
 the 3 seconds before it was read or while it was read, one that can't be read, and one whose last line is damaged. After each build only the logs of that
-build stay. The main log is still read for its folders each time.
+build stay. The main log is still read for its folders each time; info files and journals are read again in every build.
 
 **The page never mixes two revisions, and never shows an answer nobody asked for.**
 

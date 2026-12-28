@@ -20,7 +20,11 @@ const { checkFacts, FactsError, modelLabel, skippedNotice, brokenNotice, AGENT_T
 const AGENT_FILE = /^agent-([A-Za-z0-9_-]+)\.jsonl$/;
 const LOG_LIKE = /^agent-.*\.jsonl$/;
 const MAX_META = 1e6;
-// A meta file and its log are never written at the same instant.
+// A journal holds what every agent of a run answered.
+const MAX_JOURNAL = 10e6;
+// A line that can't be parsed takes far longer than a good one.
+const MAX_BAD_ROWS = 1000;
+// A meta file or a journal and its log are never written at the same instant.
 const META_SLACK_MS = 2000;
 // How old the rules may be when the next agent's files are opened. Before an answer they are always read again.
 const FRESH_MS = 20;
@@ -47,7 +51,7 @@ async function open(mainFile, projectsRoot, options) {
     const limitsNow = (links = scan ?? linkScan(projectsRoot)) => {
         try {
             const limits = loadLimits({ ...given, folders, sessionId: id });
-            // Every question about a log or an info file is asked about every name of it.
+            // Every question about a log, an info file or a journal is asked about every name of it.
             // With no rule and no excluded ID to refuse another name, the links are not looked at. Before the session's
             // folders are read only the user's and the organization's rules can be known; after that, all of them must be.
             const look = limits.noReadRules && !limits.excludesSession({ id: "", folder: top })
@@ -199,15 +203,13 @@ function agentFiles(mainFile) {
 
 // The files under <session>/subagents, by name only: a followed session is rebuilt when one changes.
 
-async function readMeta(file) {
+// What parse makes of a small file's text, with the file's change time; {} when it can't be read.
+async function readSmall(file, max, parse) {
     try {
         const handle = await openSession(file);
         try {
             const stat = await handle.stat();
-            if (stat.size > MAX_META)
-                return {};
-            const meta = JSON.parse(await handle.readFile("utf8"));
-            return isObject(meta) ? { ...meta, at: stat.mtimeMs } : {};
+            return stat.size > max ? {} : { ...parse(await handle.readFile("utf8")), at: stat.mtimeMs };
         }
         finally {
             await handle.close();
@@ -218,8 +220,41 @@ async function readMeta(file) {
     }
 }
 
+const readMeta = (file) => readSmall(file, MAX_META, (text) => {
+    const meta = JSON.parse(text);
+    return isObject(meta) ? meta : {};
+});
+
+// Whose latest row in a workflow run's journal is a result: only their IDs, never what they answered.
+const readJournal = (file) => readSmall(file, MAX_JOURNAL, (text) => {
+    const done = new Set();
+    let bad = 0;
+    for (const line of text.split("\n")) {
+        if (!line)
+            continue;
+        let row = null;
+        try {
+            row = JSON.parse(line);
+        }
+        catch {
+            // Damaged or half-written: says nothing, and with too many of them neither does the rest.
+            bad += 1;
+            if (bad > MAX_BAD_ROWS)
+                return {};
+        }
+        if (typeof row?.agentId !== "string")
+            continue;
+        if (row.type === "result")
+            done.add(row.agentId);
+        else
+            done.delete(row.agentId);
+    }
+    return { done };
+});
+
 const textOrNull = (v) => typeof v === "string" && v ? v : null;
 const metaFileOf = (log) => log.replace(/\.jsonl$/, ".meta.json");
+const journalOf = (log) => path.join(path.dirname(log), "journal.jsonl");
 
 // What an info file says about where an agent belongs: the part of it that decides what may be shown.
 const placeOf = (meta) => ({ type: textOrNull(meta.agentType), toolUseId: keyOf(meta.toolUseId),
@@ -232,15 +267,21 @@ function stampOf(file) {
     return stat ? `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}` : "";
 }
 
-// What each agent's info file says. Its texts stay here: the type is shown only when it is a name metamorph knows.
+// What each agent's info file says, and its run's journal. Their texts stay here: the type is shown only when it is a
+// name metamorph knows.
 async function describe(session, found) {
+    const journals = new Map();
     for (const agent of found) {
+        const journalFile = journalOf(agent.file);
+        if (agent.run && !journals.has(journalFile))
+            journals.set(journalFile, session.limitsSoon().mayOpenLog(journalFile) ? await readJournal(journalFile) : {});
+        const journal = journals.get(journalFile);
         const metaFile = metaFileOf(agent.file);
         const stamp = stampOf(metaFile);
         const meta = session.limitsSoon().mayOpenLog(metaFile) ? await readMeta(metaFile) : {};
         Object.assign(agent, { key: keyOf(agent.raw), ...placeOf(meta), stamp, stopped: meta.stoppedByUser === true,
-            finished: meta.finished === true, metaAt: meta.at, model: modelLabel(meta.model), parent: null, call: null,
-            log: null, access: null });
+            finished: meta.finished === true, metaAt: meta.at, resultAt: journal?.done?.has(agent.raw) ? journal.at : null,
+            model: modelLabel(meta.model), parent: null, call: null, log: null, access: null });
     }
     return found;
 }
@@ -277,6 +318,7 @@ function policyOf(limits, file, agents, names) {
         agents.map((a) => [a.key, a.run, keyOf(a.type), a.toolUseId, a.metaParent, a.isDeep,
             limits.excludesAgent({ id: a.raw, type: a.type }),
             limits.mayOpenLog(a.file), limits.mayOpenLog(metaFileOf(a.file))]),
+        [...new Set(agents.filter((a) => a.run).map((a) => journalOf(a.file)))].map((journal) => limits.mayOpenLog(journal)),
         limits.contents, limits.notices, limits.names, [...names.agents].sort(), [...names.skills].sort()]);
 }
 
@@ -489,15 +531,18 @@ const whole = (log) => log && !log.broken && !log.isOver ? log : null;
 
 // isBelowRunning: an agent that this one started, directly or not, is running.
 function statusOf(agent, session, isBelowRunning) {
-    // What an info file says holds only until the agent goes on.
-    const isOver = !(agent.log?.moments ?? []).some((m) => m.at > agent.metaAt + META_SLACK_MS);
+    // What an info file or a journal says holds only until the agent goes on.
+    const goesOnAfter = (at) => (agent.log?.moments ?? []).some((m) => m.at > at + META_SLACK_MS);
+    const isOver = !goesOnAfter(agent.metaAt);
     if (isOver && agent.stopped)
         return "stopped";
     if (isOver && agent.finished)
         return "finished";
+    if (agent.resultAt && !goesOnAfter(agent.resultAt))
+        return "finished";
     // The result of the call that started it, when nothing of the agent is later.
     const { ended, result } = agent.call ?? {};
-    if (ended && result && !(agent.log?.moments ?? []).some((m) => m.at > result.at + META_SLACK_MS))
+    if (ended && result && !goesOnAfter(result.at))
         return ended;
     if (session.isRecent(agent.file))
         return "running";
@@ -822,12 +867,15 @@ async function snapshot(mainFile, projectsRoot, options) {
     const namesOf = (limits) => loadNames({ configRoot: session.root, projects: projectsOf(session.folders[0]), limits });
     const names = namesOf(session.limits);
     const list = agentFiles(session.file);
+    const watch = watchList(session, list, options);
+    const { held, have } = options;
+    // Taken before anything of an agent is read, so that a change during the read shows in the next revision.
+    const stamps = held !== undefined || have !== undefined ? stampsOf(session, list, watch) : null;
     const agents = await describe(session, list.found);
     // What stillAllowed needs of an agent, taken now: the agents get their logs later, and those are not kept.
     const known = agents.map(({ key, raw, file, run, type, toolUseId, metaParent, isDeep, stamp }) => (
         { key, raw, file, run, type, toolUseId, metaParent, isDeep, stamp }));
     const policy = policyOf(session.limits, session.file, known, names);
-    const watch = watchList(session, list, options);
     // Asked again before an answer: the same limits, folders, types and names as when this was built.
     const again = () => {
         if (isDeleted(session.file))
@@ -846,9 +894,6 @@ async function snapshot(mainFile, projectsRoot, options) {
         KEPT.set(kept, again);
         return kept;
     };
-    const { held, have } = options;
-    // Taken before the logs are read, so that a change during the read shows in the next revision.
-    const stamps = held !== undefined || have !== undefined ? stampsOf(session, list, watch) : null;
     if (have !== undefined && have === revisionOf(stamps, policy, null)) {
         const same = { revision: have, same: true };
         KEPT.set(same, again);
