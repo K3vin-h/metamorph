@@ -11,6 +11,10 @@ node dist/index.js config-set read.transcripts off
 node dist/index.js config-set write.targets.skills false
 ```
 
+From a clone, first run `export CLAUDE_PLUGIN_DATA=~/.claude/plugins/data/metamorph-metamorph`, or the clone's own settings are changed instead.
+
+Your settings don't apply after an update? See [data left in an older version's folder](plugin-runtime.md#data-left-in-an-older-versions-folder) before you open `/metamorph`.
+
 - For a list (`read.denyGlobs`, `write.allow`, `write.deny`, `trace.exclude.*`), edit `config.jsonc`. The runtime command `config-set` refuses lists and groups (such as `read` or `write.targets`) and leaves the file unchanged. It also refuses, and changes nothing, when `config.jsonc` exists but cannot be read, is not valid JSON (comments are allowed, trailing commas are not) or is not a JSON object, or when `read`, `write` or `write.targets` is not an object, a rule list is not a list of at most 100 strings of 1 to 256 characters, `trace` holds anything but `names` (`true` or `false`) and `exclude` with the lists `agents`, `projects` and `sessions`, one of those lists has more than 200 entries or an entry that could never match (`agents`: any non-blank name or ID; `projects`: a full folder path starting with `/` or `~/`, without `*`; `sessions`: a session ID or its first 8 or more characters, hex digits and hyphens only), one of the `true`/`false` settings under `read` or `write.targets` is something else, or `read.transcripts` is not `full`, `redacted` or `off`; fix the file first. Rollback still works with such a file, within the built-in limits. `config-set` also refuses a key that is not a setting and a value it would otherwise replace, such as `warmupSessions=999` or `read.transcripts=Off`. Both commands rewrite the whole file: comments go, and so do keys metamorph cannot keep, which are named in a warning, as are known keys whose unusable value goes back to the default. Two saves at the same moment are not coordinated: the later one can undo the earlier.
 - `config-write <json>` replaces the whole file. It keeps the exclusion lists and `trace.names` that the payload leaves out, from the data folder's config or else the plugin's. If that config can't be read, it refuses unless the payload has all three lists; without `trace.names` in the payload, names then stay off. Without a config in the data folder, `config-set` starts from the plugin's. `config-write` also refuses, and writes nothing, when the payload is not a JSON object, or a group, rule list, exclusion list, `true`/`false` setting under `read` or `write.targets`, or `read.transcripts` is malformed in it. Other invalid values, such as `warmupSessions: 999`, are still clamped or replaced by the default.
 
@@ -67,6 +71,18 @@ The `/metamorph` pane is the only slash command and calls none of these. Run the
 | `rollback-list` / `rollback-file <path>` / `rollback-run <runId>` | Backup restore |
 
 ### Undo
+
+Run undo from your project folder. `<metamorph folder>` is your clone or the installed plugin folder; without `CLAUDE_PLUGIN_DATA`, a clone looks for backups in its own folder.
+
+If an older build kept its data in its own version folder, [bring it over](plugin-runtime.md#data-left-in-an-older-versions-folder) **before you run these commands**, or your deny rules will not apply.
+
+```bash
+export CLAUDE_PLUGIN_DATA=~/.claude/plugins/data/metamorph-metamorph
+node <metamorph folder>/dist/index.js rollback-list
+node <metamorph folder>/dist/index.js rollback-file <path>
+```
+
+Rollback does not overwrite a file that changed since metamorph wrote it: it refuses and names the backup, so you can copy what you want by hand (a save made in the very instant of replacing the file can still be lost). `rollback-list` marks such files `DIVERGED`.
 
 Undo goes one step back per file. metamorph keeps one record and one backup for each file: its next write to that file replaces both and deletes the older backup, so only the version from just before the last write can be restored, and the earlier run ID no longer covers that file. A restore removes the record and the backup.
 
