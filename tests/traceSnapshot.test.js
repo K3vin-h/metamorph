@@ -787,6 +787,168 @@ test("a hidden session has no folder of names listed", () => world(async (w) => 
     assert.ok(!listed.some((dir) => /\.claude\/(agents|skills)/.test(dir)), listed.join());
 }));
 
+// ---------------------------------------------------------------- the journal of a workflow run
+
+const journalOf = (w, run = "wf_1") => path.join(path.dirname(w.flow(run, "x")), "journal.jsonl");
+const started = (agentId) => ({ type: "started", agentId, label: "PLANTED-label", phase: "PLANTED-phase" });
+const resulted = (agentId) => ({ type: "result", agentId, result: { summary: "PLANTED-result" } });
+
+// Workflow agents whose logs changed just now and end in a tool result, so a running one is thinking.
+function flowing(w, journal, ids = ["www"]) {
+    const s = rows(w, { isSidechain: true });
+    w.log(w.main, [rows(w).prompt(0)]);
+    for (const id of ids)
+        w.log(w.flow("wf_1", id), [s.prompt(0), s.use(1000, `q-${id}`, [`c-${id}`, "Read", {}]), s.result(2000, `c-${id}`)]);
+    if (journal)
+        w.log(journalOf(w), [{ type: "launched", inputSha256: "PLANTED-hash" }, ...journal]);
+}
+const flowStatus = async (w) => checked(await w.snapshot()).overview.agents.slice(1).map((a) => a.status);
+
+test("a workflow agent with a result in its run's journal is finished, and its work time stands still", () => world(async (w) => {
+    flowing(w, [started("www"), started("two"), resulted("www")], ["two", "www"]);
+    assert.deepStrictEqual((await flowStatus(w)).sort(), ["finished", "running"]);
+    w.log(journalOf(w), [started("www"), started("two"), resulted("www"), resulted("two")]);
+    // Main is old, so that only the agents could be running.
+    fs.utimesSync(w.main, T / 1000, T / 1000);
+    const now = Date.now();
+    const at = async (ms) => checked(await w.snapshot({ now: now + ms })).overview;
+    const [first, later] = [await at(0), await at(60000)];
+    assert.deepStrictEqual(first.agents.slice(1).map((a) => [a.status, a.time.work]), [["finished", 2000], ["finished", 2000]]);
+    assert.deepStrictEqual([first, later].map((o) => [o.time.work, o.session.running]), [[4000, false], [4000, false]]);
+}));
+
+test("a workflow agent is running until its latest journal row is a result", () => world(async (w) => {
+    flowing(w, [started("www")]);
+    assert.deepStrictEqual(await flowStatus(w), ["running"]);
+    w.log(journalOf(w), [started("www"), resulted("www"), started("www")]);
+    assert.deepStrictEqual(await flowStatus(w), ["running"]);
+    w.log(journalOf(w), [started("www"), started("www"), resulted("www")]);
+    assert.deepStrictEqual(await flowStatus(w), ["finished"]);
+    // A row of a kind nobody has seen yet says nothing about how it ended.
+    w.log(journalOf(w), [resulted("www"), { type: "other", agentId: "www" }]);
+    assert.deepStrictEqual(await flowStatus(w), ["running"]);
+}));
+
+test("a journal's result counts only until the agent goes on, and after what the info file says", () => world(async (w) => {
+    flowing(w, [resulted("www")]);
+    const written = (ms) => fs.utimesSync(journalOf(w), (T + ms) / 1000, (T + ms) / 1000);
+    // The agent's last moment is at 2000.
+    written(0);
+    assert.deepStrictEqual(await flowStatus(w), ["finished"]);
+    written(-1000);
+    assert.deepStrictEqual(await flowStatus(w), ["running"]);
+    written(0);
+    w.write(w.flow("wf_1", "www", "meta.json"), metaOf({ stoppedByUser: true }));
+    assert.deepStrictEqual(await flowStatus(w), ["stopped"]);
+}));
+
+test("a journal that is missing, denied, linked, no file, too large or damaged says nothing", () => world(async (w) => {
+    flowing(w, null);
+    const file = journalOf(w);
+    const says = async (status, why) => assert.deepStrictEqual(await flowStatus(w), [status], why);
+    await says("running", "missing");
+    w.log(file, [resulted("www")]);
+    w.settings({ permissions: { deny: [`Read(/${file})`] } });
+    await says("running", "denied");
+    w.settings({});
+    await says("finished", "allowed");
+    fs.truncateSync(file, 10e6);
+    await says("finished", "as large as it may be");
+    fs.truncateSync(file, 10e6 + 1);
+    await says("running", "too large");
+    fs.rmSync(file);
+    fs.symlinkSync(w.log(w.at("elsewhere/journal.jsonl"), [resulted("www")]), file);
+    await says("running", "linked");
+    fs.rmSync(file);
+    fs.mkdirSync(file);
+    await says("running", "a folder");
+    fs.rmdirSync(file);
+    const damaged = ["{", "null", "7", "[]", "", { type: "result" }, { type: "result", agentId: 7 }, '{"type":"result","agentId":"www"'];
+    w.log(file, damaged);
+    await says("running", "damaged");
+    w.log(file, [...damaged, resulted("www"), ...damaged]);
+    await says("finished", "a good row among damaged ones");
+}));
+
+test("a journal of damaged or empty lines only holds nothing up", () => world(async (w) => {
+    flowing(w, []);
+    for (const line of ["\n", "x\n", '{"agentId"\n']) {
+        w.write(journalOf(w), line.repeat(1e6));
+        assert.deepStrictEqual(await quickly(1500, () => flowStatus(w)), ["running"]);
+    }
+}));
+
+test("each run has its own journal and its own rule", () => world(async (w) => {
+    flowing(w, [resulted("www")]);
+    const s = rows(w, { isSidechain: true });
+    w.log(w.flow("wf_2", "two"), [s.prompt(0), s.use(1000, "q", ["c", "Read", {}]), s.result(2000, "c")]);
+    w.log(journalOf(w, "wf_2"), [started("two")]);
+    assert.deepStrictEqual((await flowStatus(w)).sort(), ["finished", "running"]);
+    const made = await w.snapshot();
+    w.settings({ permissions: { deny: [`Read(/${journalOf(w)})`] } });
+    assert.strictEqual(stillAllowed(made), "changed");
+}));
+
+test("a journal that grows after it was read shows in the next revision", () => world(async (w) => {
+    flowing(w, [started("www")]);
+    const real = fs.promises.open;
+    fs.promises.open = async (file, ...rest) => {
+        const handle = await real(file, ...rest);
+        if (String(file) === journalOf(w)) {
+            const close = handle.close.bind(handle);
+            handle.close = async () => {
+                await close();
+                fs.appendFileSync(file, `${JSON.stringify(resulted("www"))}\n`);
+            };
+        }
+        return handle;
+    };
+    let first;
+    try {
+        first = await w.snapshot({ held: null, now: LATER() });
+    }
+    finally {
+        fs.promises.open = real;
+    }
+    assert.strictEqual(first.overview.agents[1].status, "unknown");
+    const next = await w.snapshot({ have: first.revision, now: LATER() });
+    assert.strictEqual(next.overview?.agents[1].status, "finished");
+}));
+
+test("nothing a journal says is in the snapshot", () => world(async (w) => {
+    flowing(w, [started("www"), resulted("www"), '{"type":"result","result":"PLANTED-damaged']);
+    const s = checked(await w.snapshot());
+    assert.strictEqual(s.overview.agents[1].status, "finished");
+    assert.doesNotMatch(JSON.stringify({ ...s, names: [...s.names.agents, ...s.names.skills] }), /PLANTED/);
+}));
+
+test("a run's journal is opened once, is watched, and its rule counts for what is on show", () => world(async (w) => {
+    flowing(w, [started("www"), started("two")], ["two", "www"]);
+    const real = fs.promises.open;
+    let opened = 0;
+    fs.promises.open = (file, ...rest) => {
+        opened += path.basename(file) === "journal.jsonl" ? 1 : 0;
+        return real(file, ...rest);
+    };
+    let first;
+    // LATER: no log is recent, so only the journal can change the revision.
+    try {
+        first = await w.snapshot({ held: null, now: LATER() });
+    }
+    finally {
+        fs.promises.open = real;
+    }
+    assert.strictEqual(opened, 1);
+    assert.ok(first.watch.includes(journalOf(w)));
+    assert.strictEqual((await w.snapshot({ have: first.revision, now: LATER() })).same, true);
+    fs.appendFileSync(journalOf(w), `${JSON.stringify(resulted("www"))}\n`);
+    const next = await w.snapshot({ have: first.revision, now: LATER() });
+    assert.deepStrictEqual(next.overview.agents.slice(1).map((a) => a.status).sort(), ["finished", "unknown"]);
+    assert.strictEqual(stillAllowed(next), "same");
+    w.settings({ permissions: { deny: [`Read(/${journalOf(w)})`] } });
+    assert.strictEqual(stillAllowed(next), "changed");
+}));
+
 // ---------------------------------------------------------------- still allowed
 
 test("stillAllowed sees what changes what may be shown, and only that", () => world(async (w) => {

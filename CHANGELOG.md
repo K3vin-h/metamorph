@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here, following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- A workflow agent is shown as finished as soon as its run's journal says so. Before, it could be shown as running for up to 5 minutes after it ended, with its work time still growing. The journal is opened only when your read rules allow it, and nothing the agents answered is shown.
+
 ## [2.1.1]
 
 ### Fixed

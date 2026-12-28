@@ -27,7 +27,7 @@ Without a name an agent is "custom agent" and a skill "name not shown". This hap
 
 ### Hidden agents
 
-An agent is hidden when `trace.exclude` covers it (**excluded**) or your permission rules deny its log (**denied**). Its log is not opened and it has no row, block, name, time or number. Its info file (`agent-<id>.meta.json`), which can hold a task description, is still read, for its type and place only: they decide what else is hidden. A `Read` rule on `agent-<id>.*` stops that too. While any agent is excluded, agents of an unknown type, agents whose parent can't be found, and agents an excluded agent started are excluded too.
+An agent is hidden when `trace.exclude` covers it (**excluded**) or your permission rules deny its log (**denied**). Its log is not opened and it has no row, block, name, time or number. Its info file (`agent-<id>.meta.json`), which can hold a task description, is still read, for its type and place only: they decide what else is hidden. A `Read` rule on `agent-<id>.*` stops that too. The journal of a workflow run (`journal.jsonl`), which holds what all its agents answered, hidden ones too, is read as well, only to learn which agents ended; no answer is kept or shown, and a `Read` rule on the journal stops that. While any agent is excluded, agents of an unknown type, agents whose parent can't be found, and agents an excluded agent started are excluded too.
 
 What a hidden agent still tells:
 
