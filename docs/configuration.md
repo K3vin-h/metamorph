@@ -68,6 +68,18 @@ The `/metamorph` pane is the only slash command and calls none of these. Run the
 
 ### Undo
 
+Run undo from your project folder. `<metamorph folder>` is your clone or the installed plugin folder; without `CLAUDE_PLUGIN_DATA`, a clone looks for backups in its own folder.
+
+```bash
+export CLAUDE_PLUGIN_DATA=~/.claude/plugins/data/metamorph-metamorph
+node <metamorph folder>/dist/index.js rollback-list
+node <metamorph folder>/dist/index.js rollback-file <path>
+```
+
+If an older build kept its data in its own version folder, [bring it over](plugin-runtime.md#data-left-in-an-older-versions-folder) **before you run these commands**, or your deny rules will not apply.
+
+Rollback does not overwrite a file that changed since metamorph wrote it: it refuses and names the backup, so you can copy what you want by hand (a save made in the very instant of replacing the file can still be lost). `rollback-list` marks such files `DIVERGED`.
+
 Undo goes one step back per file. metamorph keeps one record and one backup for each file: its next write to that file replaces both and deletes the older backup, so only the version from just before the last write can be restored, and the earlier run ID no longer covers that file. A restore removes the record and the backup.
 
 `rollback-list` exits 1 when the list of backups is damaged or can't be read, and 0 when it is empty. It also exits 1 when it has nothing to show and another backup list is damaged.
