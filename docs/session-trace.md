@@ -30,7 +30,7 @@ A git clone reads its own `config.jsonc`, unless `CLAUDE_PLUGIN_DATA` points to 
 
 | View | What it shows |
 |------|---------------|
-| Agents | A chip with one block for each agent, sized by its work time. Opening an agent shows Tools, Context, Files, Skills, Errors and Checks |
+| Agents | A chip with blocks for the agents, sized roughly by work time; a very short one still has a smallest size, and many of one type share a block. Opening an agent shows Tools, Context, Files, Skills, Errors and Checks |
 | Flame graph | Where the time went, added up: all agents, each agent, what it did. Wider means longer; left to right is not time order. `t` switches to tokens (input, cache write and output; cache reads are a number on the left) |
 | Timeline | One line per agent in the order things happened, with red dots for failed calls. Waits of over a minute are squeezed. The web page has **Play** |
 | Steps | One agent's steps in order, in plain words, with how long each took. Opening a step shows one or two sentences worked out from the facts |

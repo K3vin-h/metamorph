@@ -14,6 +14,7 @@ The trace shows **facts only**: the web page, its data, the `/metamorph` pane, t
 - **Times:** when the session started, and times counted from then.
 - **The session ID**, when the log's file name is one.
 - **Fixed words:** tool names from a fixed list (every other tool is "MCP tools" or "other tools"), the built-in agent types, step types, model names rebuilt from family and version, states and outcomes, `test`, `build`, `lint`, words for what a command did ("Ran the tests", "Ran a command"), and metamorph's own notices.
+- **Whether a check passed or failed**, as yes, no or unknown. When the exit status can't say, it is read from the test, lint or build tool's own summary in the command's output; only the answer is kept, and nothing is read this way while file contents are withheld.
 - **Program names from a fixed list** (such as `git`, `npm` or `grep`), for a command that is simple enough to recognise. Arguments, other programs, pipes and chains are never shown.
 - **Names of your own agents and skills** (`plugin:name` for a plugin's).
 

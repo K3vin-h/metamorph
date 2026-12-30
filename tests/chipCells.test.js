@@ -56,7 +56,7 @@ test("every view fits its screen at three sizes, with keys only when asked", () 
 test("the last row of a page is on screen at 60x30", () => {
     const answer = at({ view: "steps" }, chipSize(60, 30));
     const screen = text(screenOf(answer, { columns: 60, rows: 30 })).join("\n");
-    assert.match(screen, new RegExp(`\\n.8 ${answer.rows[7].label} `));
+    assert.match(screen, new RegExp(`\\n.8\\) ${answer.rows[7].label} `));
 });
 
 test("a lit block's art is drawn halfway to white, and nothing else of it changes", () => {

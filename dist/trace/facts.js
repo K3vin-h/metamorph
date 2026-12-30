@@ -442,7 +442,8 @@ async function subagents(session, main, agents, names, anyExcluded, logs) {
             settle(agent, "denied");
             return;
         }
-        agent.log = await readLog(agent.file, { isRecent: session.isRecent(agent.file), names, logs });
+        agent.log = await readLog(agent.file, { isRecent: session.isRecent(agent.file),
+            contents: session.limits.contents && session.limitsSoon().contents, names, logs });
         note(agent);
         settle(agent, "open");
     };
@@ -786,7 +787,8 @@ function numberFiles(rows, numbers) {
 async function read(session, list, agents, names, revision, numbers, logs) {
     const main = { raw: "main", key: keyOf("main"), file: session.file, access: "open", parent: null, stopped: false,
         finished: false, model: null,
-        log: await readLog(session.file, { isMain: true, isRecent: session.isRecent(session.file), names, logs }) };
+        log: await readLog(session.file, { isMain: true, isRecent: session.isRecent(session.file),
+            contents: session.limits.contents, names, logs }) };
     const byKey = await subagents(session, main, agents, names, isAnyExcluded(session.limits), logs);
     const opened = [main, ...agents.filter((a) => a.access === "open")];
     Object.assign(main, { id: "main", name: "main", agentType: null, shownParent: null, startedBy: null });

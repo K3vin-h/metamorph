@@ -2,6 +2,24 @@
 
 All notable changes to this project are documented here, following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- A test, build or lint run now also says passed or failed when its output went through `tail` or `grep`: the result is read from the tool's own summary, such as `pass 12` and `fail 0`. It stays "unknown" when the summary doesn't prove it or may belong to another run, so let `✖` through too: `npm test | grep -E '^(ℹ (tests|pass|fail)|✖)'`. Only the answer is kept, and nothing is read this way while file contents are withheld.
+
+### Changed
+
+- The line for an agent's checks lists what there is, such as `12 passed, 1 failed, 32 unknown`. Before, it said `0 of 45 passed` when all 45 results were unknown.
+- In a session with many agents, the chip's blocks follow the work time: agents of one type share a block sooner, and those with the most work come first.
+- Rows in the pane and the separate terminal start with the key that opens them as `1)`, so it no longer reads as a second step number.
+
+### Fixed
+
+- Agents started by a workflow, and the built-in web-fetch agent, are shown by their type instead of as "custom agent".
+- Lines in a heredoc whose end marker holds a space are no longer counted as checks.
+- In a narrow terminal, the end of a row is shortened with `..` instead of losing its last character.
+
 ## [2.1.2]
 
 ### Changed

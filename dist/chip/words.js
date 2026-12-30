@@ -398,7 +398,12 @@
         }
         const passed = list.filter((c) => c.ok === true).length;
         const failed = list.filter((c) => c.ok === false).length;
-        return both(`${passed} of ${list.length} passed`, failed ? `${failed} failed` : `${passed} of ${list.length}`);
+        const unknown = list.length - passed - failed;
+        // Only the counts there are: "0 passed" of results that are all unknown would read as all failed.
+        const counts = [[passed, "passed"], [failed, "failed"], [unknown, "unknown"]]
+            .filter(([n]) => n).map(([n, word]) => `${short(n)} ${word}`);
+        return both(passed || failed ? counts.join(", ") : `${many(unknown, "result")} unknown`,
+            failed ? `${short(failed)} failed` : passed ? `${short(passed)} passed` : `${short(unknown)} unknown`);
     }
     const partsOf = (row) => PARTS.map(([key, kind]) => {
         const [value, brief] = partLine(key, row);

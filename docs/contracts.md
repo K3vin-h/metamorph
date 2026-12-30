@@ -19,7 +19,7 @@ one snapshot.
 
 | Part | Files |
 |---|---|
-| Reading and snapshot | `dist/trace/{findSession,readSession,facts,factsLog,factsCheck}.js` |
+| Reading and snapshot | `dist/trace/{findSession,readSession,facts,factsLog,checkPlan,checkResult,factsCheck}.js` |
 | Time, commands, names | `dist/trace/{time,commands,names}.js` |
 | Limits | `dist/trace/{limits,limitSources,rules,excludeConfig}.js` |
 | Server and page | `dist/trace/{cli,server,live}.js`, `dist/trace/public/*` |
@@ -589,10 +589,61 @@ work`, `Tried to send the work`, `Tried to install packages`, `Tried to remove p
 - So are commands that only look: `git stash list` and `git stash show`; `git add` and `git clean` with `--dry-run` or `-n` (also in a group, `-nfd`) before any `--`; and
   `cmake --build` with no word, or an option, where the folder belongs.
 
-**Checks** have their own rules (`checksOf` and `FORMS` in `factsLog.js`). `ok` is `true` only for a known test, build or lint command with known options
-whose success is the whole command's success, `false` only when such a command stands alone and ends with `Exit code` 1 to 123, else null. So `npm test | tail` is a check of kind `test` with `ok` null, and its step
-says "Ran the tests". Both are true. A command whose constructs don't pair up has no checks, and neither has a part after an `exit` that stands on its own in a
-command without constructs.
+**Checks** have their own rules (`checksOf` and `FORMS` in `factsLog.js`). Lines of a heredoc's body are no commands; with a heredoc that
+can't be read (`<<'E F'`), the command has no checks. The exit status comes first: `ok` is `true` for a known test, build or
+lint command with known options whose success is the whole command's success, `false` when such a command stands alone and ends with `Exit
+code` 1 to 123. A command whose constructs don't pair up has no checks, and neither has a part after an `exit` that stands on its own in a
+command without constructs. So `npm test | tail` is a check of kind `test`, and its step says "Ran the tests".
+
+**The runner's own summary** (`dist/trace/checkPlan.js` reads the command, `checkResult.js` the output) is read only for a check the exit
+status leaves at null, and only when `limits.contents` is true, the call ran in the foreground to its end (not denied, interrupted, timed out
+or moved to the background; a failed call needs `Exit code` 1 to 123), and the output is at most 1,000,000 characters and 20,000 lines with
+nothing truncated. Only `true`, `false` or null is kept. ANSI codes are removed, and summary lines are read from column 0 (vitest, playwright and bun
+indent theirs as printed), at most 200 characters each.
+
+**Whose summary it is**, for every kind and runner. The command is at most 10,000 characters with 400 operators, and whatever else it runs:
+
+- **One check** of the kind, on its own, in a group (`( … )`, `{ …; }`) or side by side with others (`&`), but not in a loop, `if` or
+  function. Two `test` checks of node's runner, neither in a group nor beside a `&` or `||`, take two summaries in order. A script for
+  several packages (workspace options) and `--watch` are never read.
+- **Ran:** a check that didn't run leaves no summary to see, so what stands before it doesn't matter. With its output in a file it does, as
+  the file may hold an earlier run: then no group, `&`, `||`, `exit`, `exec`, `return` or `set -e`, and `&&` only after `cd`, `export` or an assignment without `$(…)`. A "cannot overwrite" and the like in the output leaves it unread too.
+- **Shows:** what follows the check, and the groups around it, in the pipe only hands on whole lines and reads no file: `cat`, `tee`,
+  `tail`, `head`, `grep`, `egrep`, `rg`, `sed -n` printing, `sort`, `uniq`, `cut -c1-80` or wider, with no variable in their arguments. Or
+  the check writes a literal file with `>`, `>|` or `&>` that no earlier part names, which a later such filter reads, joined by `;` or
+  newline with no `cd` in between unless the name starts with `/`.
+- **Nothing saved is printed:** no part reads a file that is not source by its extension (`.js .cjs .mjs .jsx .ts .tsx .py .css .json .html`)
+  or the output of a check that surely ran (`cat`, `tail`, `head`, `grep`, `sed`, `awk` and the like, `<`, `$(cat …)`, `find -exec`, `xargs`), searches a
+  whole folder, or shows history or kept output (`git show`, `log`, `blame`, `cat-file`, `reflog`, `gh`, `journalctl`, `docker logs`,
+  `tmux capture-pane`, a reader over `ssh`). `git diff` marks every line, so it may stay.
+- **One summary** of the runner in the output (two for two test checks), no `cd:` error, and for a file read back no "no such file".
+
+**What it says.** A package script or `make` takes any test runner below; `node --test`, `jest`, `vitest`, `pytest`, `unittest` and
+`playwright` take only their own. Two runners' summaries are null.
+
+- **node:** one `pass N` and one `fail N` line, and at most one each of `tests`, `cancelled`, `skipped` and `todo`, in the runner's order.
+  `false` when `fail` or `cancelled` is 1 or more. `true` when `fail` is 0, `pass` is 1 or more and nothing was cancelled: `cancelled 0`
+  shows, or `tests N` shows and equals pass plus the skipped and todo that show. A failed hook of a suite is in no count, only its line
+  tells (`✖`, or `not ok` with `#`), so `true` also needs `suites 0`, or a pipe that would let that line through: with `ℹ`, one that keeps the
+  start, or the end, of the output (`cat`, `tee`, `sort`, `uniq`, `cut` and `head`; `cat`, `tee` and `tail`), or a `grep -E` that also looks
+  for a bare `✖` (`✖` or `^✖` as one of its alternatives, with nothing after it); with `#`, only the first six.
+- **Others:** `false` on a failure count of 1 or more (vitest `Tests` or `Test Files` failed; jest `Tests:` or `Test Suites:` failed; pytest
+  `failed` or `error`; playwright `failed`; unittest `FAILED (failures=N)` or `errors=N`; bun `N fail`). `true` only with no failure and a
+  passed test proven: vitest's `Test Files` and `Tests` lines each adding up, no `Errors` line; jest's `Test Suites:` and `Tests:` lines each adding up;
+  pytest's one summary line; playwright's `Running N tests` with counts adding up to N; unittest's `Ran N tests` and `OK` with fewer than N
+  skipped; bun's `0 fail` and `Ran N tests across` adding up. vitest, playwright and unittest also need the end of the output (no filter, or
+  only `cat`, `tee`, `tail`).
+- **Never a passed test check:** a line that shows a failure beside the summary (`✖`, `not ok`, `test at`, a stack line, an assertion field,
+  `error TS`, eslint errors, `npm error`, `npm ERR!`, `ELIFECYCLE`, `error Command failed`, `error: script`), coverage named in the command
+  or shown in the output (a limit can fail a run whose tests all passed), after the summary of a package script a common tool's failure line (`[warn] `, `Error: `, `does not meet`, `Found 1 error`, `Build failed`
+  and the like) or, when nothing stands after the check, any word for a failure but `0 errors`, or a call that failed at all.
+- **The limit of a test check:** it says what the one visible runner summary says, so a script that also runs a second runner whose output
+  was filtered away is not seen; the same goes for what a silent (`-s`) or filtered script doesn't say.
+- **Lint and build:** `error TS<number>` is `false` (tsc, package lint and build; null for a package script beside another check, whose
+  errors they may be). eslint `✖ N problems (E errors, W warnings)` (eslint, package lint) is `false` when E is 1 or more; `true` when E
+  is 0, only for eslint itself (a script may go on), with no `--max-warnings` and no "too many warnings". vite (package build): `error
+  during build` is `false`; one `✓ built in` is `true` with the end of the output and no line saying error or fail. A build or lint by a package script or `make` that ran silently, or without the end of its output, is never `true`, and neither is one with a package error line. Silence is never a
+  pass. Other tools have no summary that is read.
 
 **`same`:** checks are the same when `kind`, the row's `cwd` and the command, trimmed, are equal. Compare hashes. The numbers
 start at 1 in each agent, in order of first use.
@@ -690,7 +741,7 @@ Part  = { key, label, art, value, share, about, missing }
 `art`: `"rails"` for the model; `"lines"` for Read, Grep, Glob, LS, LSP, NotebookRead, WebFetch, WebSearch, ToolSearch,
 ListMcpResourcesTool, ReadMcpResourceTool; `"frames"` for Edit, MultiEdit, Write, NotebookEdit; `"cells"` for all others.
 
-**Grouping.** `most` is how many blocks fit beside main (`most(space)` in 6). `only` limits it to those ids: an opened group.
+**Grouping.** `most` is how many blocks may stand beside main (`most(space)` in 6). `only` limits it to those ids: an opened group.
 
 1. main is first and always alone. The others follow in row order.
 2. At most `most` others: one block each. Done.
@@ -809,14 +860,21 @@ count is over `total`.
 
 1. One block: it fills the space.
 2. main's width: its share of `w`, at least 30% (rounded down) and at most 60%, and never so much that the others don't fit:
-   `w − ceil(count / floor(h / minH)) × minW`. Its height is `h`. Without a block with the key `main` (an opened group) the others get all of `w`.
-3. The others fill the rest in rows, in their order. `columns = floor(width / minW)`. For each number of rows from
-   `ceil(count / columns)` to `min(count, floor(h / minH))`: fill row by row. A row takes at least what the later rows can't hold,
-   and at least 1; it takes one more while that brings its sum closer to (what is left) / (rows left), and while each later row
-   keeps one. Heights are `spread(row sums, h, minH)`, widths in a row `spread(values, width, minW)`.
-4. Take the number of rows whose worst `max(w / h, h / w)` is smallest; equal: fewer rows. Values null count as 0.
+   `w − ceil(need / floor(h / minH)) × minW`. `need` is the number of others; over 8 it is twice that, at most `slots`, so that
+   their smallest sizes take at most half of their room. Its height is `h`. Without a block with the key `main` (an opened group)
+   the others get all of `w`.
+3. The others fill the rest in rows: in their order, or over 8 of them the most work first (equal: their order). `columns =
+   floor(width / minW)`. For each number of rows from `ceil(count / columns)` to `min(count, floor(h / minH))`: fill row by row.
+   A row takes at least what the later rows can't hold, and at least 1; it takes one more while that brings its sum closer to
+   (what is left) / (rows left), and while each later row keeps one. Heights are `spread(row sums, h, minH)`, widths in a row
+   `spread(values, width, minW)`. Values null count as 0.
+4. Take the number of rows whose worst `max(w / h, h / w)` is smallest; equal: fewer rows. Over 8 others, first the one whose worst
+   `fair / area` is smallest, where 1.5 and less count as equal, so that a running session's rows seldom change;
+   `fair = spread(values, width × h, minW × minH)` is what each should get by its work time.
+5. The places come back main first, then in the order they are placed, which is the order the keyboard walks them.
 
-`most(space) = floor((w − floor(0.3 w)) / minW) × floor(h / minH)`: 32 on the web.
+`most(space) = min(slots, max(8, floor(slots / 2)))`, `slots = floor((w − floor(0.3 w)) / minW) × floor(h / minH)`: 16 on the
+web. Half is left free so that area can follow work time; up to 8 blocks stand beside main wherever they fit.
 
 **`partsChip`** takes the six entries of `partsOf` (9) as they are: `name` is the name, `value` the line below it, `kind` the art, `isEmpty`: no art, `isBad`: tone
 `"bad"`. It is two columns and three rows, `spread([1, 1], w, 1)` and `spread([1, 1, 1], h, 1)`, in the order Tools, Context,
@@ -859,7 +917,8 @@ ASCII and `×` by rule, so no other letters come up. With `isText` it is the num
 **Guarantees, each tested** with 0 to `most(space)` blocks beside main, and with 1, 8 and 60 agents through `agentsOf`; with random values, zeros and nulls, on `WEB` and on 36, 52 and 72 columns:
 
 1. The places fill the space: their areas add up to `w × h`, and none overlap. (`flameOf`: in each level they fill their parent.)
-2. Every block but main is at least `minW × minH`; every flame box at least 12 wide.
+2. Every block but main is at least `minW × minH`; every flame box at least 12 wide. With more than 8 others, their room is at
+   least `min(2 × count, slots)` such blocks. In one row, a block with more work is at most 1 narrower (whole numbers).
 3. No word box touches art, another word box, or the edge of its block.
 4. The same input gives the same output.
 
@@ -1025,7 +1084,7 @@ Chip = { columns, rows, png | cells, words: [{ text, col, row, tone, isBold }],
 - `lines` only for Timeline: one line of characters per agent, at most 8, then the time axis. `─` in gray is thinking, `━` in white
   is tools, `x` in red is a failure, `┊` is a wait.
 - Flame has no chip in a terminal: its rows with bars are the graph. Steps are rows; the open one has its sentences in `detail`.
-- **Rows:** Agents at most 6 below the chip. When files were edited by more than one agent, the first page of All agents holds 5 and the link to them stands under them as a row
+- **Rows:** the pane and the terminal write a row's key before it, as `1) `. Agents at most 6 below the chip. When files were edited by more than one agent, the first page of All agents holds 5 and the link to them stands under them as a row
   of its own (`key` `files`). The pages `files` and `files/N` keep the chip of all agents. Flame, Timeline and Steps at most 8; in Timeline the agents' lines are the rows. The list
   of all agents pages like the others. `up` and `down` are the states of the page before and after.
 - The pane draws an answer as it is. It works out nothing: every row and block carries the state it leads to.
@@ -1268,7 +1327,8 @@ The labels of numbers below are for more than one: a 1 takes the singular (`1 to
 | Steps | `Steps of main`; `29 steps, none failed.` / `29 steps, 2 failed, 1 API error.` | none | every step: number, `didOf`, `spent(ms)` or nothing when null |
 
 - **Part lines:** Tools `17 calls, mostly Bash` (more than half; else `most often Bash`; on a tie the count alone); Context `118k tokens at the end` (running agent: `at the last request`); Files `6 files`; Skills up to three names, then `and 2
-  more`; Errors `2 calls failed`, `1 API error` or both with a comma; Checks `3 of 5 passed`. Nothing: `none`. null: `unknown`.
+  more`; Errors `2 calls failed`, `1 API error` or both with a comma; Checks the counts that
+  aren't 0, as `12 passed, 1 failed, 32 unknown`, or `45 results unknown` when no result is known. Its short form is `1 failed`, else `12 passed`, else `45 unknown`. Nothing: `none`. null: `unknown`.
 - **A box of an agent or group with agents below it** says its own numbers: `own` as `worked` (tokens: its own). Its share, like its width, holds theirs
   too, and says so: `of all work, with the agents it started` (tokens: `of all tokens, …`; `they` for more than one member).
 - **Box sentences:** "model": `Thinking, writing and waiting for the answer. This includes network delays and retries.` A tool: `Time <label>
@@ -1381,7 +1441,7 @@ loadLimits({ dataRoot, pluginRoot, folders, sessionId, live, isCurrent }) -> Lim
 saveLiveRules(dataRoot, sessionId, live) -> void // deny and ask rules only, mode 0600
 
 Limits = {
-  contents: boolean,                 // false: withhold all file contents and tool results
+  contents: boolean,                 // false: withhold all file contents and tool results (a check reads no summary)
   evidence: boolean,                 // false: hooks or mods are turned off
   notices: [string],                 // metamorph's own words, no paths, no log text
   privacy,                           // metamorph's own deny settings, as loadPrivacy returns them

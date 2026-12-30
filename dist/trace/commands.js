@@ -524,4 +524,4 @@ function wordsFor(parts) {
     return { command: hasMore ? words + MORE : words, program };
 }
 
-module.exports = { commandOf, bothOf, partsOf, COMMANDS, PROGRAMS, NO_MATCH, NOT_RUN };
+module.exports = { commandOf, bothOf, partsOf, splitParts, ODD_HEREDOC, COMMANDS, PROGRAMS, NO_MATCH, NOT_RUN };

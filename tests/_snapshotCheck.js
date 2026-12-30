@@ -39,7 +39,7 @@ const TOOL_NAMES = ["Agent", "AskUserQuestion", "Bash", "BashOutput", "CronCreat
     "TaskCreate", "TaskGet", "TaskList", "TaskOutput", "TaskStop", "TaskUpdate", "TeamCreate", "TeamDelete",
     "TodoWrite", "ToolSearch", "WebFetch", "WebSearch", "Workflow", "Write", "MCP tools", "other tools"];
 const BUILT_IN = ["general-purpose", "Explore", "Plan", "claude", "claude-code-guide", "statusline-setup",
-    "output-style-setup", "verification"];
+    "output-style-setup", "verification", "workflow-subagent", "web-fetch"];
 // Section 3.
 const COMMANDS = ["Ran a command", "Ran the tests", "Ran the build", "Ran lint", "Checked types", "Installed packages",
     "Removed packages", "Started the app", "Ran a script", "Worked with packages", "Worked with containers",

@@ -11,6 +11,7 @@ const { blocksOf, isObject } = require("./requests.js");
 const { toolLabel, modelLabel, SKILL_NAME } = require("./factsCheck.js");
 const { tokenize } = require("./shellFiles.js");
 const commands = require("./commands.js");
+const { planOf, verdict } = require("./checkResult.js");
 const { match, wholeSkill } = require("./names.js");
 
 const CONSTRUCT_OR_EXIT = /[(){}]|\[\[|\b(?:exit|if|then|fi|for|while|until|select|do|done|case|esac)\b/;
@@ -93,6 +94,9 @@ function reached(segments, ops, parts) {
     return at === -1 ? segments.length : at;
 }
 
+// The kinds of check one command's words are.
+const kindsOf = (text) => CHECKS.filter(([, pattern]) => pattern.test(text)).map(([kind]) => kind);
+
 // The checks a command runs, each with what a success and a failure of the whole command say about it.
 function checksOf(command) {
     if (typeof command !== "string")
@@ -101,7 +105,9 @@ function checksOf(command) {
     const ops = [];
     let redirect = null; // the operator whose target comes next
     let isRedirected = false; // to or from anything but another output
+    let hasHeredoc = false;
     for (const { word, op, dynamic } of tokenize(command.slice(0, MAX_COMMAND))) {
+        hasHeredoc ||= op === "<<" || op === "<<-";
         if (op === undefined) {
             // A space inside a word was quoted, so the word can't read as two. "$" stands for what only the shell knows.
             if (redirect === null)
@@ -125,15 +131,17 @@ function checksOf(command) {
         const whole = w.join(" ").trim();
         const prefix = whole.match(PREFIX)?.[0] ?? "";
         const text = whole.slice(prefix.length);
-        return { prefix, text, kinds: CHECKS.filter(([, pattern]) => pattern.test(text)).map(([kind]) => kind) };
+        return { prefix, text, kinds: kindsOf(text) };
     });
     // Most commands hold no check, and the rest of the work is only for those that do.
     if (found.every(({ kinds }) => kinds.length === 0))
         return [];
     // Bash runs nothing of a text whose constructs don't pair up.
     // Read once more only when it can matter: a long list of commands takes long to read.
-    const parts = command.length <= MAX_COMMAND && CONSTRUCT_OR_EXIT.test(command) ? commands.partsOf(command) : undefined;
-    if (parts === null)
+    const isRead = command.length <= MAX_COMMAND && (hasHeredoc || CONSTRUCT_OR_EXIT.test(command));
+    const parts = isRead ? commands.partsOf(command) : undefined;
+    // With a heredoc that can't be read (<<'E F'), lines of its body would pass for commands.
+    if (parts === null || (hasHeredoc && (isRead ? parts === undefined : commands.ODD_HEREDOC.test(command.slice(0, MAX_COMMAND)))))
         return [];
     const segments = found.map(({ prefix, text, kinds }) => {
         const variables = prefix.replace(/timeout \d+ +/g, "").split(" ").filter(Boolean);
@@ -259,7 +267,8 @@ function finalRequest(request) {
 
 // The step rules of the trace contract, without any text in the result. moments and calls are what time.js asks for;
 // they point at their steps, which get their numbers only when the whole log is read.
-function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
+// contents: file contents and tool results may be read, so a check's result may come from its summary.
+function folder(isMain, names = { agents: new Set(), skills: new Set() }, contents = false) {
     const log = { steps: [], moments: [], calls: [], requests: new Set(), spawns: new Map(), children: new Map(),
         runs: new Set(), model: null, first: null, started: null, firstQueued: null, parts: 0, pathText: 0, isOver: false,
         ids: new Set() };
@@ -329,8 +338,17 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
             // Hashed once for the call: once for each check of a long command would take quadratic time.
             const text = typeof input.command === "string" ? input.command.trim() : "";
             const hash = sha256(JSON.stringify([row.cwd, text]));
-            call.checks = checksOf(input.command).map(({ kind, passes, fails }) => ({ kind, ok: null,
-                same: `${kind} ${hash}`, passes: passes && isForeground, fails: fails && isForeground }));
+            const checks = checksOf(input.command);
+            // Read now: no text of the command is kept until the result comes.
+            const plans = contents && isForeground && checks.length > 0 ? planOf(input.command, kindsOf) : new Map();
+            call.checks = checks.map(({ kind, passes, fails }) => ({ kind, ok: null, same: `${kind} ${hash}`,
+                passes: passes && isForeground, fails: fails && isForeground }));
+            // A check the plans don't show, as one in a group, leaves no saying whose summary shows.
+            for (const [kind, list] of plans) {
+                const same = call.checks.filter((check) => check.kind === kind);
+                if (same.length === list.length)
+                    same.forEach((check, i) => check.plan = list[i]);
+            }
         }
         log.parts += call.files.length + call.checks.length;
         const id = keyOf(block.id);
@@ -383,8 +401,14 @@ function folder(isMain, names = { agents: new Set(), skills: new Set() }) {
         }
         // A cancelled, refused or hook-blocked call is an error too, but no command ran.
         const hasExitCode = block.is_error === true && EXIT_CODE.test(textOf(block.content));
-        for (const check of call.checks)
+        // A summary counts only when the command ran to its own end.
+        const isWhole = didRun && !isUnfinished && !isUnclear && (!failed || hasExitCode);
+        const resultText = isWhole && call.checks.some((check) => check.plan) ? textOf(block.content) : null;
+        for (const check of call.checks) {
             check.ok = isUnfinished ? null : !failed && check.passes ? true : hasExitCode && check.fails ? false : null;
+            check.ok ??= verdict(check.plan, resultText, failed);
+            delete check.plan;
+        }
         if (!didRun)
             call.checks = [];
         if (call.outcome !== "ok")
@@ -598,15 +622,15 @@ function keptOf(file, how, { before }) {
 // null when the log can't be read; broken counts its damaged lines. isRecent: it may still be being written.
 // logs: { before, now }, what the last build kept and what this one keeps. The caller has asked whether the log may be
 // opened, also when it is then not opened; nobody may change a log that was given.
-async function readLog(file, { isMain = false, isRecent = false, names, logs } = {}) {
-    const how = logs && JSON.stringify([isMain, isRecent, [...names.agents], [...names.skills]]);
+async function readLog(file, { isMain = false, isRecent = false, contents = false, names, logs } = {}) {
+    const how = logs && JSON.stringify([isMain, isRecent, contents, [...names.agents], [...names.skills]]);
     const kept = logs && keptOf(file, how, logs);
     if (kept) {
         logs.now.set(file, kept);
         return kept.log;
     }
     let stamp = null; // of a log that can be kept
-    const { log, onRow } = folder(isMain, names);
+    const { log, onRow } = folder(isMain, names, contents);
     let broken = 0;
     let isLastBroken = false;
     try {

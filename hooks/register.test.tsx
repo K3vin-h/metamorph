@@ -28,7 +28,7 @@ const FACTS = "This session: facts only, no text from the log";
 const BASE = { view: "agents", agent: null, part: "", step: 0, measure: "time", only: "", at: 0 };
 
 // What the stand-in program answers; a test changes it between runs.
-type Facts = {
+type Facts = { end?: string;
   reason?: string; stdout?: string; exitCode?: number; truncated?: boolean | "with --keep"; rejects?: boolean;
   title?: string; transcript?: string; gate?: Promise<void>; revision?: number; running?: boolean; ticking?: boolean; same?: boolean;
   // `once`: only the first run gives the reason. `counting`: every run is a new revision.
@@ -52,7 +52,7 @@ function answerOf(argv: string[], facts: Facts) {
   const rows = Number(after(argv, "--rows"));
   const revision = facts.revision ?? 1;
   const row = (key: string, label: string, go: object) =>
-    ({ key, label, text: "", end: "8 min", bar: 0.5, tone: "plain", go: { ...BASE, ...go }, detail: state.step ? ["Nothing unusual about this one."] : [] });
+    ({ key, label, text: "", end: facts.end ?? "8 min", bar: 0.5, tone: "plain", go: { ...BASE, ...go }, detail: state.step ? ["Nothing unusual about this one."] : [] });
   const art = argv.includes("--picture") ? { png: PNG } : { cells: btoa("\x20\0\0\0\0\0\0\x01\0\0\0\x01".repeat(columns * rows)) };
   return {
     revision, running: facts.running ?? false, ticking: facts.ticking ?? false, head: isDemo ? "Made-up data" : FACTS,
@@ -491,7 +491,7 @@ test("a name too long for its row keeps the number that tells it from the others
   await run($);
   const ui = await mounted($, clock, { bodyColumns: 50 });
 
-  const shown = (await texts(ui)).filter(t => /^\d .*8 min$/.test(t)).map(t => t.slice(2, 22));
+  const shown = (await texts(ui)).filter(t => /^\d\) .*8 min$/.test(t)).map(t => t.slice(3, 23));
   expect(shown).toEqual(["general-purpose-.. 1", "general-purpose-.. 2", "an-agent-with-a.. ×3",
     "general-.. 1, step 4", "a-name-without-a-n.."]);
   await ui.unmount();
@@ -1525,7 +1525,8 @@ for (const [bodyColumns, isUnder] of [[36, true], [52, true], [72, false]] as co
     const ui = await mounted($, clock, { bodyColumns });
     const lines = (await texts(ui)).filter(t => t.includes(WHO));
     expect(lines).toHaveLength(1);
-    if (isUnder) expect(lines[0]).toBe(`  ${WHO}`);
+    expect((await texts(ui)).some(t => t.startsWith("1) Explore 1"))).toBe(true);
+    if (isUnder) expect(lines[0]).toBe(`   ${WHO}`);
     else {
       expect(lines[0]).toContain("Explore 1");
       expect(lines[0]).toContain("━");
@@ -1533,6 +1534,29 @@ for (const [bodyColumns, isUnder] of [[36, true], [52, true], [72, false]] as co
     await ui.unmount();
   });
 }
+
+test("a row's key is written as 1) , and a long end is cut to keep the row inside the pane", async ($, on) => {
+  const end = "about 8.1 min, some time unknown, 28%";
+  const { clock } = world(on, { facts: { end, labels: ["a-name-without-a-number"] } });
+  await run($);
+  const ui = await mounted($, clock, { bodyColumns: 36 });
+  const line = (await texts(ui)).find(t => t.startsWith("1) "))!;
+  expect(line.length).toBe(36);
+  expect(line.endsWith("..")).toBe(true);
+  expect((await ui.find({ key: "row-agent-1" }))!.props.label).toBe("1) a-name-without-a-number");
+  await ui.unmount();
+});
+
+test("a line of the timeline stands behind its row's key", async ($, on) => {
+  const { clock } = world(on);
+  await run($);
+  const ui = await mounted($, clock);
+  await ui.press({ key: "view-timeline" });
+  await clock.advance(1);
+  expect((await texts(ui)).some(t => t.startsWith("1) main "))).toBe(true);
+  expect((await ui.find({ key: "row-main" }))!.props.label).toBe("1) main");
+  await ui.unmount();
+});
 
 // Claude Code moves the pane when the window gets wide or narrow, and the pane loses the keys with it.
 const seat = (placement: string, isFocused: boolean) => ({ ...PANE.props, placement, isFocused });
