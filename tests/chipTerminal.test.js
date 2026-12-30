@@ -260,7 +260,7 @@ test("in a real process: SIGINT, SIGTERM and a closed pipe", async () => {
 test("the link to the shared files has a number key and the arrows, and a file page outlives a rebuild", async () => {
     const w = world({ every: 2, build: async ({ have }) => demo({ revision: have + 1, ...(have ? {} : { revision: 1 }) }) });
     await settle();
-    assert.match(w.screen(), / 6 2 files edited by more than one agent/);
+    assert.match(w.screen(), / 6\) 2 files edited by more than one agent/);
     await w.press("\x1b[A", "\r");
     assert.match(w.screen(), /Files edited by more than one agent/);
     await w.press("1");
@@ -269,7 +269,7 @@ test("the link to the shared files has a number key and the arrows, and a file p
     assert.match(w.screen(), /file 12[\s\S]*Edited by 3 agents/);
     assert.doesNotMatch(w.screen(), /no longer/);
     await w.press("b");
-    assert.match(w.screen(), / 1 file 12/);
+    assert.match(w.screen(), / 1\) file 12/);
     w.stdin.emit("data", "q");
     await w.done;
 });
@@ -302,7 +302,7 @@ test("in a very short terminal every step can still be reached by the arrows, an
         const unseen = [];
         for (let i = 0; i < 8; i++) {
             await w.press("\x1b[B");
-            if (!new RegExp(`>${i + 1} ${i + 1} `).test(w.screen()))
+            if (!new RegExp(`>${i + 1}\\) ${i + 1} `).test(w.screen()))
                 unseen.splice(unseen.length, 0, i + 1);
             assert.ok(w.screen().split("\r\n").length <= rows);
         }
@@ -311,7 +311,7 @@ test("in a very short terminal every step can still be reached by the arrows, an
         w.stdin.emit("data", "q");
         await w.done;
         assert.deepStrictEqual(unseen, [], String(rows));
-        assert.match(opened, /\n \d 8 +Started Explore 5/, String(rows));
+        assert.match(opened, /\n \d\) 8 +Started Explore 5/, String(rows));
     }
 });
 
@@ -323,7 +323,7 @@ test("in a short terminal the arrows reach the link to the shared files", async 
     const drawn = w.screen();
     w.stdin.emit("data", "q");
     await w.done;
-    assert.match(drawn, />6 2 files edited by more than one agent/);
+    assert.match(drawn, />6\) 2 files edited by more than one agent/);
 });
 
 test("no frame is higher than the terminal, so a refused session leaves no old line to scroll back to", async () => {

@@ -769,6 +769,20 @@ test("with names off or contents withheld no name is read", () => world(async (w
     assert.ok(s.overview.notices.includes("Your agent and skill names are not shown, because this session's rules can't all be read."));
 }));
 
+test("a check's result is read from its output for main and an agent, and for neither when contents are withheld", () => world(async (w) => {
+    const command = "npm test 2>&1 | tail -20";
+    const passed = "ℹ tests 5\nℹ suites 0\nℹ pass 5\nℹ fail 0\nℹ cancelled 0\n";
+    const r = rows(w);
+    w.log(w.main, [r.use(0, "q1", ["a", "Bash", { command }]), r.at(1, f.toolResult("a", passed))]);
+    const s = rows(w, { isSidechain: true });
+    w.log(w.agent("aaa"), [s.prompt(1), s.use(2, "q2", ["b", "Bash", { command }]), s.at(3, f.toolResult("b", passed))]);
+    w.write(w.agent("aaa", "meta.json"), metaOf({ agentType: "general-purpose" }));
+    const results = async (options) => checked(await w.snapshot(options)).overview.agents.map((a) => a.checks.map((c) => c.ok));
+    assert.deepStrictEqual(await results(), [[true], [true]]);
+    // Damaged rules of the running session withhold file contents.
+    assert.deepStrictEqual(await results({ live: {} }), [[null], [null]]);
+}));
+
 test("a hidden session has no folder of names listed", () => world(async (w) => {
     named(w);
     w.config({ trace: { exclude: { projects: [w.at("repo")] } } });

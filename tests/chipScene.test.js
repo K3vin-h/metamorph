@@ -254,6 +254,27 @@ test("a long name keeps its trailing number wherever it is cut", () => {
     assert.match(screen, /gene[\w-]*\.\. 1 /);
 });
 
+test("a row's number is written as its key, and nothing of the row is lost to it", () => {
+    const { screenOf, chipSize } = require("../dist/chip/flameCells.js");
+    for (const columns of [30, 36, 40])
+        for (const view of ["agents", "flame", "steps", "timeline"]) {
+            const size = chipSize(columns, 60, view);
+            const answer = at(demo, { view, agent: view === "steps" ? "main" : null }, { ...size, rows: 0 });
+            const lines = screenOf(answer, { columns, rows: 60, cursor: 0 })
+                .map((row) => row.map((c) => c.ch ?? c[0]).join("").trimEnd());
+            const keyed = lines.filter((l) => /^[ >]\d\) /.test(l));
+            assert.strictEqual(keyed.length, answer.rows.length, `${view} ${columns}: ${lines.join("\n")}`);
+            if (view === "timeline")
+                for (const [i, line] of answer.lines.entries()) {
+                    const text = line.map((s) => s.text).join("").trimEnd();
+                    assert.ok(lines.some((l) => l.slice(4) === text), `${columns} line ${i}: ${text}`);
+                }
+            else
+                for (const [i, row] of answer.rows.entries())
+                    assert.ok(keyed[i].endsWith(row.end) || keyed[i].endsWith(".."), `${view} ${columns}: ${keyed[i]} / ${row.end}`);
+        }
+});
+
 // ---- files edited by more than one agent ----
 
 const LINK = "2 files edited by more than one agent";

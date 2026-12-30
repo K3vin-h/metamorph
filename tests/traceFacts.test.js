@@ -978,6 +978,31 @@ test("the pane is told when an open call passes 15 minutes", () => world(async (
     assert.strictEqual(later.overview.agents[0].status, "unknown");
 }));
 
+test("an agent of a built-in type is called by it, whatever the user's names and settings", () => world(async (w) => {
+    const repo = w.at("repo");
+    w.log(w.main, [at(0, f.prompt("go"), repo)]);
+    for (const type of ["claude-code-guide", "workflow-subagent", "web-fetch"]) {
+        for (const id of ["aaa", "bbb"]) {
+            w.log(w.agent(id), agentRows(repo));
+            w.write(w.agent(id, "meta.json"), metaOf({ agentType: type }));
+        }
+        const names = async () => (await w.build()).agents.slice(1).map((a) => [a.name, a.agentType]);
+        const both = [[`${type} 1`, type], [`${type} 2`, type]];
+        w.config({});
+        assert.deepStrictEqual(await names(), both);
+        w.config({ trace: { names: false } });
+        assert.deepStrictEqual(await names(), both, "names off");
+        const own = w.at("home/.claude/agents", `${type}.md`);
+        w.write(own, "mine");
+        w.config({});
+        assert.deepStrictEqual(await names(), both, "a user's file of the same name");
+        fs.rmSync(own);
+        w.config({ trace: { exclude: { agents: [type] } } });
+        const overview = await w.build();
+        assert.deepStrictEqual([overview.agents.length, overview.hidden], [1, 2], "excluded");
+    }
+}));
+
 // ---- a config folder behind a link
 
 // ~/.claude is a link to ~/dotclaude, with one agent in the session and one in a workflow.

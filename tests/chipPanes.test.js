@@ -6,7 +6,7 @@ const assert = require("node:assert");
 
 const { agentsOf, totalsOf, findBox } = require("../dist/chip/flame.js");
 const { partsOf, detailsOf } = require("../dist/chip/words.js");
-const { WEB, cellsSpace, most, chipOf, partsChip, flameOf } = require("../dist/chip/layout.js");
+const { spread, WEB, cellsSpace, most, chipOf, partsChip, flameOf } = require("../dist/chip/layout.js");
 
 const SESSIONS = [["1 agent", require("./fixtures/flame-1.json")], ["8 agents", require("../dist/chip/demo.json")],
     ["60 agents", require("./fixtures/flame-60.json")]];
@@ -107,4 +107,62 @@ test("every art on the web has its least size", () => {
         for (const p of places)
             assert.ok(p.art.every((a) => a.h >= 9 && a.w >= 9), `${name} ${p.key}: ${p.art.map((a) => `${a.w}x${a.h}`)}`);
     }
+});
+
+// A session like a real one, its agents in the order they started: [name, minutes of work]. One type of agent runs 22
+// times and has the most work, one other agent is long, main is long and many are short.
+function busy() {
+    const custom = Array.from({ length: 22 }, (_, i) => [`custom agent ${i + 1}`, 129 / 22 + (i % 2 ? 1 : -1)]);
+    const agents = [["main", 80], ["git-manager 1", 0.5], ["code-reviewer 2", 9], ["react-reviewer 1", 4.6], ["typescript-reviewer 1", 4.3],
+        ["general-purpose 4", 40], ["general-purpose 5", 16], ["git-manager 2", 0.3], ["security-reviewer 2", 9.7], ["code-reviewer 3", 7.3],
+        ["database-reviewer 1", 6.8], ["git-manager 3", 0.4], ["git-manager 4", 0.4], ["git-manager 5", 0.1], ["git-manager 6", 0.2],
+        ["git-manager 7", 0.3], ...custom, ["code-reviewer 1", 3.5], ["general-purpose 1", 0.6], ["general-purpose 2", 1.3],
+        ["general-purpose 3", 3.5], ["security-reviewer 1", 11], ["react-reviewer 2", 5.7], ["security-reviewer 3", 8.6],
+        ["typescript-reviewer 2", 2.9], ["database-reviewer 2", 7.4], ["code-reviewer 4", 7.9], ["code-reviewer 5", 5.6],
+        ["typescript-reviewer 3", 4.8], ["security-reviewer 4", 5.4]];
+    const id = (i) => (i ? `agent-${i}` : "main");
+    return {
+        overview: { agents: agents.map(([name], i) => ({ id: id(i), name, time: {}, status: "done", start: i, tools: [], errors: [] })) },
+        flame: { agents: agents.map(([, m], i) => ({ id: id(i), segments: [{ doing: "model", own: Math.round(m * 60000), ms: Math.round(m * 60000), start: 0 }] })) },
+    };
+}
+
+// What a block should get: its share of the room beside main by work time, and never under the smallest size.
+test("a busy session: every block beside main is close to the size its work asks for, the most work first", () => {
+    const { flame, overview } = busy();
+    for (const [size, space, least] of [["web", WEB, 0.8], ["100x40", cellsSpace(100, 40), 0.7], ["72x30", cellsSpace(72, 30), 0.6]]) {
+        const blocks = agentsOf(flame, overview, { most: most(space) }).slice(1).sort((a, b) => b.value - a.value);
+        const places = chipOf(agentsOf(flame, overview, { most: most(space) }), space).slice(1);
+        const area = places.map((p) => p.w * p.h);
+        const fair = spread(blocks.map((b) => b.value), area.reduce((a, b) => a + b), space.minW * space.minH);
+        // The keyboard walks the places in this order, so it is also the order on the chip.
+        assert.deepStrictEqual(places.map((p) => p.key), blocks.map((b) => b.key), size);
+        assert.ok(places.every((p, i) => !i || p.y > places[i - 1].y || (p.y === places[i - 1].y && p.x > places[i - 1].x)), size);
+        assert.deepStrictEqual(blocks.flatMap((b, i) => area[i] < least * fair[i] ? [`${b.label} ${area[i]} of ${fair[i]}`] : []), [], size);
+        assert.strictEqual(blocks[0].label, "custom agent ×22");
+        assert.ok(space !== WEB || area[0] > 1.8 * area[1], "twice the work shows");
+    }
+});
+
+test("while agents work on, the rows of the chip seldom change", () => {
+    let changes = 0, updates = 0;
+    for (let start = 0; start < 20; start++) {
+        let before = 0;
+        for (let t = 0; t < 100; t++) {
+            const work = Array.from({ length: 12 }, (_, i) => 60000 + (i * 7919 + start * 104729) % 120000 + t * 2000);
+            const blocks = [600000, ...work].map((value, i) => ({ key: i ? `agent-${i}` : "main", label: i ? `coder ${i}` : "main", value, parts: [] }));
+            const rows = new Set(chipOf(blocks, WEB).slice(1).map((p) => p.y)).size;
+            changes += before && rows !== before ? 1 : 0;
+            before = rows;
+            updates++;
+        }
+    }
+    assert.ok(changes < updates / 50, `${changes} of ${updates}`);
+});
+
+test("the short line of checks that all have no result fits the narrowest chips", () => {
+    const parts = partsOf({ ...require("../dist/chip/demo.json").snapshot.overview.agents[0],
+        checks: Array(450).fill({ ok: null }) });
+    for (const space of [cellsSpace(36, 10), cellsSpace(36, 18), cellsSpace(48, 14)])
+        assert.match(partsChip(parts, space)[5].words.map((w) => w.text).join(" | "), /^Checks \| 450 (results )?unknown$/, `${space.w}x${space.h}`);
 });

@@ -15,7 +15,7 @@ const TONES = { gray: INK.line, white: INK.strong, bad: INK.bad, dim: INK.dim, n
 function chipSize(columns, rows, view = "agents") {
     // A line of the timeline stands behind the number of its row.
     if (view !== "agents" || columns < 36 || rows < 14)
-        return { columns: view === "timeline" ? columns - 3 : columns, rows: 0 };
+        return { columns: view === "timeline" ? columns - 4 : columns, rows: 0 };
     if (columns >= BESIDE) {
         const wide = Math.min(64, columns - 48);
         return { columns: wide, rows: Math.min(rows - 3, Math.round(wide / 2)) };
@@ -43,20 +43,20 @@ function wrap(text, max) {
 const plain = (text, max, fg = null) => wrap(text, max).map((line) => [[line, fg]]);
 
 function rowLines(row, i, { columns, labelWide, cursor }) {
-    const head = `${cursor === i ? ">" : " "}${i + 1} `;
+    const head = `${cursor === i ? ">" : " "}${i + 1}) `;
     const ink = row.tone === "bad" ? INK.bad : null;
     const detail = row.detail.flatMap((text) => plain(text, columns - 4, INK.gray)).map((line) => [["    ", null], ...line]);
     const above = row.head ? [[[row.head, INK.line]]] : [];
     // A row that is only words may run on: an agent's bar in the timeline, or a link.
     if (!row.text && !row.end && row.bar === null) {
         const [first = [["", null]], ...rest] = plain(row.label, columns - head.length, ink);
-        return [...above, [[head, ink], ...first], ...rest.map((line) => [["   ", null], ...line]), ...detail];
+        return [...above, [[head, ink], ...first], ...rest.map((line) => [[" ".repeat(head.length), null], ...line]), ...detail];
     }
     const label = cutName(row.label, labelWide).padEnd(labelWide);
     let room = columns - head.length - label.length - 1;
-    const end = cut(row.end, room);
+    const end = cut(row.end, room - 1); // a space stands on each side of an empty middle
     room -= end.length + (end ? 1 : 0);
-    const barOf = (hasText) => row.bar === null || room < 8 ? 0 : Math.min(BAR, hasText ? room >> 1 : room);
+    const barOf = (hasText) => row.bar === null || room < 8 ? 0 : Math.min(BAR, hasText ? (room + 1) >> 1 : room);
     const spaceBeside = (bar) => Math.max(0, room - bar - (bar ? 1 : 0));
     // Words that are never to be cut stand under their row when they don't fit in it, and the bar keeps its width.
     const isUnder = row.isWhole && row.text.length > spaceBeside(barOf(true));
@@ -149,7 +149,7 @@ function screenOf(answer, { columns, rows, keys = false, cursor = -1 }) {
 
     const isOverview = answer.state.view === "timeline" && !answer.state.agent && !answer.state.part;
     const graph = (answer.lines || []).map((line, i) => {
-        const number = isOverview && i < answer.rows.length ? `${cursor === i ? ">" : " "}${i + 1} ` : "   ";
+        const number = isOverview && i < answer.rows.length ? `${cursor === i ? ">" : " "}${i + 1}) ` : "    ";
         return [[number, null], ...line.map((s) => [s.text, TONES[s.tone]])];
     });
     const { lines, focus } = detailLines(answer, wide, cursor, graph);

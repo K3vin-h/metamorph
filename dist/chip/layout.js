@@ -7,6 +7,8 @@
     const MAIN_LEAST = 0.3, MAIN_MOST = 0.6;
     const PART_LEAST = 9; // the lowest art of one part of a block, as pattern.js draws nothing lower; 1 in characters
     const ROOT_HIGH = 48, AGENTS_HIGH = 112; // flame rows of the web chip
+    const FEW = 8; // so many blocks may stand beside main wherever their smallest sizes fit
+    const NEAR = 1.5; // a block that lacks up to a third of its fair area is near enough
     const NARROW = new Set("ilj.,:- ");
     const BROAD = new Set("mwMW×");
 
@@ -183,10 +185,13 @@
         return place;
     }
 
-    // Rows of the blocks beside main: the number of rows whose blocks are closest to square.
+    // Rows of the blocks beside main, in the order given: the number of rows whose blocks are closest to square. Over
+    // `FEW` one that leaves no block far under its fair area comes first; `NEAR`, so that the rows of a running session
+    // don't change with every second of work.
     function rowsOf(blocks, area, space) {
         const columns = Math.floor(area.w / space.minW);
         const values = blocks.map((b) => b.value || 0);
+        const fair = blocks.length > FEW ? spread(values, area.w * area.h, space.minW * space.minH) : null;
         let best = null;
         const most = Math.min(blocks.length, Math.floor(area.h / space.minH));
         for (let count = Math.ceil(blocks.length / columns); count <= most; count++) {
@@ -215,13 +220,17 @@
                 y += heights[i];
             });
             const worst = rects.reduce((n, r) => Math.max(n, r.w / r.h, r.h / r.w), 0);
-            if (!best || worst < best.worst)
-                best = { rects, worst };
+            const under = fair ? rects.reduce((n, r, i) => Math.max(n, fair[i] / (r.w * r.h)), NEAR) : 0;
+            if (!best || (under - best.under || worst - best.worst) < 0)
+                best = { rects, under, worst };
         }
         return best.rects;
     }
 
-    const most = (space) => Math.floor((space.w - Math.floor(MAIN_LEAST * space.w)) / space.minW) * Math.floor(space.h / space.minH);
+    // The smallest blocks that fit beside main at its narrowest. Only half of that many may stand there, so that there
+    // is room left to share by work time; `FEW` may wherever they fit.
+    const slots = (space) => Math.floor((space.w - Math.floor(MAIN_LEAST * space.w)) / space.minW) * Math.floor(space.h / space.minH);
+    const most = (space) => Math.min(slots(space), Math.max(FEW, Math.floor(slots(space) / 2)));
 
     function chipOf(blocks, space) {
         const main = blocks.find((b) => b.key === "main");
@@ -240,13 +249,17 @@
         if (main) {
             const sum = total(blocks.map((b) => b.value));
             const share = sum ? (main.value || 0) / sum : 1 / blocks.length;
-            const room = space.w - Math.ceil(others.length / Math.floor(space.h / space.minH)) * space.minW;
+            // Over `FEW`, main leaves the others twice their smallest sizes, so that work time shows among them.
+            const need = others.length > FEW ? Math.min(2 * others.length, slots(space)) : others.length;
+            const room = space.w - Math.ceil(need / Math.floor(space.h / space.minH)) * space.minW;
             taken = Math.min(room, Math.floor(MAIN_MOST * space.w),
                 Math.max(Math.floor(MAIN_LEAST * space.w), Math.floor(share * space.w)));
             places.push(agentPlace(main, { ...whole, w: taken }, space));
         }
-        const rects = rowsOf(others, { ...whole, x: taken, w: space.w - taken }, space);
-        return [...places, ...others.map((b, i) => agentPlace(b, rects[i], space))];
+        // Many are placed by their work: in the order of the list, a long one would share a row with short ones.
+        const inRows = others.length > FEW ? [...others].sort((a, b) => (b.value || 0) - (a.value || 0)) : others;
+        const rects = rowsOf(inRows, { ...whole, x: taken, w: space.w - taken }, space);
+        return [...places, ...inRows.map((b, i) => agentPlace(b, rects[i], space))];
     }
 
     // One agent's six parts, two beside each other.

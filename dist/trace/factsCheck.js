@@ -33,7 +33,7 @@ const TOOLS = new Set(["Agent", "AskUserQuestion", "Bash", "BashOutput", "CronCr
     "TaskCreate", "TaskGet", "TaskList", "TaskOutput", "TaskStop", "TaskUpdate", "TeamCreate", "TeamDelete",
     "TodoWrite", "ToolSearch", "WebFetch", "WebSearch", "Workflow", "Write"]);
 const AGENT_TYPES = new Set(["general-purpose", "Explore", "Plan", "claude", "claude-code-guide", "statusline-setup",
-    "output-style-setup", "verification"]);
+    "output-style-setup", "verification", "workflow-subagent", "web-fetch"]);
 const STEP_TYPES = new Set(["prompt", "notice", "reply", "tool", "skill", "subagent", "error", "summary"]);
 const SKILL_NAME = "name not shown";
 

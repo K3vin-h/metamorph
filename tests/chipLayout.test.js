@@ -76,9 +76,12 @@ function checkFills(places, area, at) {
     });
 }
 
+// Gives the places in the order of the blocks; many are placed by their work.
 function checkChip(blocks, space, at) {
-    const places = chipOf(blocks, space);
-    assert.deepStrictEqual(places.map((p) => p.key), blocks.map((b) => b.key), at);
+    const made = chipOf(blocks, space);
+    assert.strictEqual(made.length, blocks.length, at);
+    const places = blocks.map((b) => made.find((p) => p.key === b.key));
+    if (blocks[0]?.key === "main") assert.strictEqual(made[0].key, "main", at);
     if (!blocks.length) return places;
     checkFills(places, { x: 0, y: 0, w: space.w, h: space.h }, at);
     for (const p of places) {
@@ -174,10 +177,11 @@ test("width of text", () => {
 });
 
 test("how many blocks fit beside main", () => {
-    assert.strictEqual(most(WEB), 32);
+    assert.strictEqual(most(WEB), 16); // half of the 32 smallest blocks that fit beside main
     assert.deepStrictEqual(cellsSpace(52, 20), { w: 50, h: 18, minW: 10, minH: 4, isText: true });
     const r = random(2);
-    assert.throws(() => chipOf(blocksOf(r, 33), WEB));
+    assert.throws(() => chipOf(blocksOf(r, 17), WEB));
+    assert.deepStrictEqual([cellsSpace(36, 20), cellsSpace(100, 40), cellsSpace(22, 10)].map(most), [8, 27, 2]); // up to 8 wherever they fit
 });
 
 test("one block fills the chip, and none gives nothing", () => {
@@ -402,4 +406,22 @@ test("a part with a lost call keeps its mark beside about, and joined parts say 
     assert.ok(seen.includes("AskUserQuestion about 6 min+"), seen.join("|"));
     const parts = ["a", "b", "c", "d", "e", "f", "g", "h"].map((n) => part(n, { about: n === "h" }));
     assert.ok(texts(parts, cellsSpace(60, 14)).some((t) => /more about /.test(t)), texts(parts, cellsSpace(60, 14)).join("|"));
+});
+
+test("over 8 beside main, the smallest sizes leave room to share, and in a row more work is not narrower", () => {
+    const r = random(20261229);
+    for (let i = 0; i < 1500; i++) {
+        const space = i % 2 ? WEB : cellsSpace(r.int(36, 130), r.int(14, 50));
+        const slots = Math.floor((space.w - Math.floor(0.3 * space.w)) / space.minW) * Math.floor(space.h / space.minH);
+        const others = r.int(1, most(space));
+        const blocks = blocksOf(r, others);
+        if (i % 3 === 0) blocks[0].value = 1000 * 90 * MIN; // main has nearly all the work
+        const [main, ...places] = checkChip(blocks, space, `${i}`);
+        if (others > 8)
+            assert.ok((space.w - main.w) * space.h >= Math.min(2 * others, slots) * space.minW * space.minH, `${i}: ${others} in ${space.w - main.w}x${space.h}`);
+        places.forEach((p, a) => places.forEach((q, b) => {
+            if (p.y === q.y && blocks[a + 1].value > blocks[b + 1].value)
+                assert.ok(p.w >= q.w - 1, `${i}: ${p.w} < ${q.w}`); // 1: whole numbers
+        }));
+    }
 });

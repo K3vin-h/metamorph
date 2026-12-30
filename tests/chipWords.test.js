@@ -231,7 +231,7 @@ test("the six parts say unknown as unknown and nothing as none", () => {
     assert.deepStrictEqual(value({
         tools: [{ tool: "Read", calls: 3, own: 9 }, { tool: "Bash", calls: 14, own: 1 }], files: [{}, {}], errors: [{ tool: "Bash" }, { tool: "Bash" }, { tool: null }],
         skills: ["planner", "check", "test", "fix", "land"].map((skill) => ({ skill })), checks: [{ ok: true }, { ok: true }, { ok: true }, { ok: false }, { ok: null }],
-    }), ["17 calls, mostly Bash", "118k tokens at the end", "2 files", "planner, check, test and 2 more", "2 calls failed, 1 API error", "3 of 5 passed"]);
+    }), ["17 calls, mostly Bash", "118k tokens at the end", "2 files", "planner, check, test and 2 more", "2 calls failed, 1 API error", "3 passed, 1 failed, 1 unknown"]);
     const [tools, , , , errors] = partsOf(row("main", { errors: [{ tool: null }] }));
     assert.deepStrictEqual([tools.isEmpty, tools.isBad, errors.value, errors.isBad], [true, false, "1 API error", true]);
     assert.strictEqual(partsOf(row("main", { tools: null }))[0].isEmpty, false);
@@ -680,7 +680,22 @@ test("the parts have a short form, and a failure stays in it", () => {
         errors: [{ tool: "Bash" }, { tool: null }], checks: [{ ok: true }, { ok: false }, { ok: false }],
     }), ["24 calls", "118k", "2 files", "3 skills", "1 failed", "2 failed"]);
     assert.deepStrictEqual(short_({ tools: null, context: null, requests: null, files: null, skills: null, errors: [{ tool: null }], checks: [{ ok: true }] }),
-        ["unknown", "unknown", "unknown", "unknown", "1 API error", "1 of 1"]);
+        ["unknown", "unknown", "unknown", "unknown", "1 API error", "1 passed"]);
+});
+
+test("the checks line lists only what there is, and never reads unknown as failed", () => {
+    const checks = (passed, failed, unknown) => partsOf(row("main", { checks: [[true, passed], [false, failed], [null, unknown]]
+        .flatMap(([ok, n]) => Array(n).fill({ ok })) }))[5];
+    for (const [counts, value, short] of [
+        [[12, 1, 32], "12 passed, 1 failed, 32 unknown", "1 failed"],
+        [[12, 0, 0], "12 passed", "12 passed"],
+        [[12, 0, 33], "12 passed, 33 unknown", "12 passed"],
+        [[0, 3, 0], "3 failed", "3 failed"],
+        [[0, 3, 2], "3 failed, 2 unknown", "3 failed"],
+        [[0, 0, 45], "45 results unknown", "45 unknown"],
+        [[0, 0, 1], "1 result unknown", "1 unknown"],
+    ])
+        assert.deepStrictEqual([checks(...counts).value, checks(...counts).short], [value, short], String(counts));
 });
 
 test("a length that isn't known is never what was worked for", () => {

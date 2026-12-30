@@ -510,19 +510,19 @@ function cutName(text: string, max: number) {
 // A row as one line: its number, what it is, a bar and its end. Cut to the pane, but words that are never cut and don't
 // fit come second, for a line of their own.
 function rowText(row: PaneRow, n: number, labelWide: number, width: number): [string[], string] {
-  if (!row.text && !row.end && row.bar === null) return [[`${n} ${row.label}`], ""];
+  if (!row.text && !row.end && row.bar === null) return [[`${n}) ${row.label}`], ""];
   const label = cutName(row.label, labelWide).padEnd(labelWide);
-  let room = width - label.length - 3;
-  const end = cutName(row.end, room);
+  let room = width - label.length - 4;
+  const end = cutName(row.end, room - 1);
   room -= end.length + 1;
-  const barOf = (hasText: boolean) => (row.bar === null || room < 8 ? 0 : Math.min(BAR, hasText ? room >> 1 : room));
+  const barOf = (hasText: boolean) => (row.bar === null || room < 8 ? 0 : Math.min(BAR, hasText ? (room + 1) >> 1 : room));
   const isUnder = row.isWhole === true && row.text.length > Math.max(0, room - barOf(true) - (barOf(true) ? 1 : 0));
   const words = isUnder ? "" : row.text;
   const bar = barOf(Boolean(words));
   const filled = bar ? Math.round((row.bar ?? 0) * bar) : 0;
   const rest = Math.max(0, room - bar - (bar ? 1 : 0));
   const text = cutName(words, rest).padEnd(rest);
-  const line = [`${n} ${label} `, text ? `${text}${bar ? " " : ""}` : "", "━".repeat(filled), "─".repeat(bar - filled), ` ${end}`];
+  const line = [`${n}) ${label} `, text ? `${text}${bar ? " " : ""}` : "", "━".repeat(filled), "─".repeat(bar - filled), ` ${end}`];
   return [line, isUnder ? row.text : ""];
 }
 
@@ -671,11 +671,11 @@ export const register: Register = on => {
       return (
       <Box flexDirection="column">
         {row.head !== undefined && <Text dimColor>{plain(row.head)}</Text>}
-        <Button key={`row-${row.key}`} plain label={plain(`${i + 1} ${row.label}`)} onPress={() => open($, row.go)}>
+        <Button key={`row-${row.key}`} plain label={plain(`${i + 1}) ${row.label}`)} onPress={() => open($, row.go)}>
           <Text {...(row.tone === "bad" ? { color: COLORS.bad } : {})}>{line.map(plain).join("")}</Text>
         </Button>
-        {under !== "" && <Text {...(row.tone === "bad" ? { color: COLORS.bad } : {})}>{`  ${plain(under)}`}</Text>}
-        {row.detail.map(text => <Text dimColor>{`  ${plain(text)}`}</Text>)}
+        {under !== "" && <Text {...(row.tone === "bad" ? { color: COLORS.bad } : {})}>{`   ${plain(under)}`}</Text>}
+        {row.detail.map(text => <Text dimColor>{`   ${plain(text)}`}</Text>)}
       </Box>
       );
     };
@@ -731,8 +731,8 @@ export const register: Register = on => {
             {answer.state.view === "timeline" && (answer.lines ?? []).map((line, i) => {
               const row = isOverview ? answer.rows[i] : undefined;
               return row ? (
-                <Button key={`row-${row.key}`} plain label={plain(`${i + 1} ${row.label}`)} onPress={() => open($, row.go)}>
-                  <Text><Text dimColor>{`${i + 1}  `}</Text>{segments(line)}</Text>
+                <Button key={`row-${row.key}`} plain label={plain(`${i + 1}) ${row.label}`)} onPress={() => open($, row.go)}>
+                  <Text><Text dimColor>{`${i + 1}) `}</Text>{segments(line)}</Text>
                 </Button>
               ) : (
                 <Text>{"   "}{segments(line)}</Text>

@@ -43,7 +43,7 @@ Give two session IDs to **compare** them side by side.
 
 ## Views
 
-**Agents:** a chip with one block for each agent, sized by its work time. Open one to see its tools, context, files, skills, errors and checks.
+**Agents:** a chip with blocks for the agents, sized roughly by work time (a very short one still has a smallest size). Many agents of one type share a block. Open one to see its tools, context, files, skills, errors and checks.
 
 | All agents | One agent |
 |---|---|
